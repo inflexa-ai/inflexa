@@ -22,6 +22,7 @@ import { createNoopLogger } from "../../lib/console-logger.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
 import type { Logger } from "../../lib/logger.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../../provenance/seam.js";
+import type { WritingTool } from "../../provenance/turn-call.js";
 import { snapshotEntry } from "../../report-model/reference-resolver.js";
 import type { DerivationRecord, DerivationSource, ReportSessionStateStore } from "../../state/report-session-state.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
@@ -157,7 +158,7 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
         });
 
     return defineTool({
-        id: "write_derived",
+        id: "write_derived" satisfies WritingTool,
         description:
             "Pin one derived table to this session, and give its path for a block to bind. " +
             "Name each pinned table that the script read in `inputs`. A name that this session already holds is refused, thus a second derivation of one table takes a new name.",

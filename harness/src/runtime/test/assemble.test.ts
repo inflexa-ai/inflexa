@@ -31,6 +31,8 @@ import { assembleCoreRuntime, createThreadAgentResolver, type CoreRuntime, type 
 import { fixedTurnAgent, type TurnAgent } from "../../agents/turn-agent.js";
 import type { ThreadType } from "../../memory/thread-store.js";
 import * as leasesModule from "../../sandbox/leases.js";
+import * as downloadModule from "../../tools/downloads/download.js";
+import * as sandboxStepModule from "../../workflows/sandbox-step.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
@@ -185,6 +187,28 @@ describe("the tool output store of the composition", () => {
             expect(module.mock.calls.map(([config]) => config.confirmAccess)).toEqual([confirmAccess]);
         } finally {
             module.mockRestore();
+            registrations.restore();
+        }
+    });
+
+    it("gives the recorder of the boot to the download tool of a chat and of a step", async () => {
+        const registrations = takeRegistrations();
+        const downloads = spyOn(downloadModule, "createDownloadTool");
+        const steps = spyOn(sandboxStepModule, "registerSandboxStep");
+        try {
+            const notHere = (): never => {
+                throw new Error("no fact comes in this case");
+            };
+            const recorder = { record: notHere, recordIn: notHere, recordOnce: notHere };
+            const projectDownloads = { port: { folderOf: notHere, filesComplete: notHere } };
+            const runtime = assembleCoreRuntime({ ...coreDeps(), projectDownloads }, recorder);
+            await runtime.agents.forThread("conversation")._unsafeUnwrap().forTurn(testTurnScope());
+
+            expect(downloads.mock.calls.map(([deps]) => deps.provRecorder)).toEqual([recorder]);
+            expect(steps.mock.calls.map(([deps]) => deps.agentDeps.downloads?.provRecorder)).toEqual([recorder]);
+        } finally {
+            downloads.mockRestore();
+            steps.mockRestore();
             registrations.restore();
         }
     });

@@ -31,6 +31,9 @@ import type { Querier } from "../state/db.js";
 import type { BackgroundSummary, ToolContext } from "../tools/define-tool.js";
 import { excerptOf, keptTextOf } from "../loop/tool-output.js";
 import { currentRootTurn, withRootTurn } from "../loop/turn-credentials.js";
+import type { ProvFact } from "../provenance/event-map.js";
+import type { ProvFactKeeper } from "../provenance/recorder.js";
+import { writesFiles } from "../provenance/turn-call.js";
 import { createToolOutputStore } from "../state/tool-outputs.js";
 import { putCallPart } from "./call-parts.js";
 import {
@@ -45,8 +48,9 @@ import {
     cancelChildCall,
     interruptChildCalls,
     liveChildCalls,
+    type AlsoOfEndedCalls,
     type CallState,
-    type SweptCall,
+    type EndedCall,
     type ProcessIdentity,
 } from "./call-rows.js";
 import { placeholderText, type CallEndKind } from "./kinds.js";
@@ -118,8 +122,31 @@ export type BackgroundCallsDeps = {
     readonly deadlineMs?: number;
     /** Starts a turn for an item that wakes a free thread. Absent: the item waits for the next turn. */
     readonly wake?: (threadId: string) => Promise<void>;
+    /** Absent on a host with no provenance log. */
+    readonly provRecorder?: Pick<ProvFactKeeper, "recordIn">;
     readonly logger?: Logger;
 };
+
+/**
+ * Keeps a gap for each ended call that had no process, when its tool writes files: such a call can have a file with no fact.
+ * The gaps have no order, thus each other writer of a gap of a call must keep it alone in its transaction, else the two
+ * transactions can wait for each other.
+ */
+export function keepGapsOf(provRecorder: Pick<ProvFactKeeper, "recordIn"> | undefined): AlsoOfEndedCalls | undefined {
+    return (
+        provRecorder &&
+        ((client, calls) =>
+            provRecorder.recordIn(
+                client,
+                calls.flatMap(({ tool, analysisId, threadId, turnId, toolCallId }): ProvFact[] =>
+                    // Only the loop of a chat turn has background calls, thus none of them is in a run.
+                    writesFiles(tool) && analysisId !== null
+                        ? [{ type: "call_interrupted", analysisId, threadId, turnId, runId: null, callId: toolCallId }]
+                        : [],
+                ),
+            ))
+    );
+}
 
 /** The facts of the turn of a call. */
 export type TurnOfCall = { readonly turnId: string; readonly threadId: string; readonly rootSource: EventSource };
@@ -144,7 +171,11 @@ export type BackgroundCalls = {
     stopHere(callId: string): boolean;
     /** Mark each call with no process, and each promoted child whose workflow ended with no end, as `interrupted`. Gives the count of the calls. */
     sweep(): Promise<number>;
-    /** Wait for the calls of this process to end, up to the time. */
+    /**
+     * Wait for the calls of this process to end, up to the time. On a host with a provenance log, a write that is still there
+     * then ends with no record, because its file can have no fact after the stop of the recorder. The next sweep ends its row,
+     * with its gap.
+     */
     drain(timeoutMs: number): Promise<void>;
     /** The promote of a call of a tool that starts a child workflow. */
     forChild(args: { readonly turn: TurnOfCall; readonly tool: string; readonly toolCallId: string; readonly cut: ChildCut }): ChildPromotion;
@@ -236,6 +267,7 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
     const outputs = createToolOutputStore(deps.pool);
     // The calls of this process that can still stop, and the end of each one.
     const live = new Map<string, { readonly controller: AbortController; readonly ended: Promise<void> }>();
+    let isDrained = false;
 
     const itemOf = (
         kind: CallEndKind,
@@ -285,6 +317,7 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
         settled.abort();
         unsubscribe?.();
         await renew;
+        if (isDrained && deps.provRecorder !== undefined && writesFiles(call.tool)) return;
         const usage = hasReportedUsage(call.usage) ? { ...call.usage } : undefined;
         const base: ItemPayload = { callId: call.callId, shortId: call.shortId, tool: call.tool };
         if (usage !== undefined) base.usage = usage;
@@ -420,9 +453,9 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
 
         async sweep() {
             const identity = deps.identity();
-            const interruptedItem = (call: SweptCall): InboxItemInput =>
+            const interruptedItem = (call: EndedCall): InboxItemInput =>
                 itemOf("call.interrupted", call, { callId: call.callId, shortId: call.shortId, tool: call.tool });
-            const swept = await sweepInterrupted(deps.pool, identity, interruptedItem);
+            const swept = await sweepInterrupted(deps.pool, identity, interruptedItem, keepGapsOf(deps.provRecorder));
             if (swept.isErr()) {
                 logger.warn("the sweep of the background calls failed", { op: swept.error.op });
                 return 0;
@@ -525,8 +558,8 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
 
         async drain(timeoutMs) {
             const ends = [...live.values()].map((call) => call.ended);
-            if (ends.length === 0) return;
-            await Promise.race([Promise.all(ends), sleep(timeoutMs)]);
+            if (ends.length > 0) await Promise.race([Promise.all(ends), sleep(timeoutMs)]);
+            isDrained = true;
         },
     };
 }

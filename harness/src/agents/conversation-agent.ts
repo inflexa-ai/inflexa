@@ -85,6 +85,7 @@ import type { ResolveReportAsset } from "../report-render/assets.js";
 import type { RunAuthorizer } from "../execution/run-authorizer.js";
 import type { EndDeadRun } from "../execution/run-canceler.js";
 import type { RunLauncher } from "../execution/run-launcher.js";
+import type { ProvFactKeeper } from "../provenance/recorder.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
 import type { NameSessionFiles, SyncSessionFile } from "../workspace/session-files.js";
 import { createStartReportSessionTool } from "../tools/start-report-session.js";
@@ -216,6 +217,8 @@ export type ConversationAgentDeps = EnvironmentStorePaths & {
      * `write-file` session event for each successful write.
      */
     readonly provenance?: ProvenanceSeam;
+    /** Keeps the facts of the files and the report sessions of a chat. The assembly gives it. Absent on a host with no provenance log. */
+    readonly provRecorder?: ProvFactKeeper;
     /**
      * The notice of each file that the agent writes: a derived file or a script of `run_script`, owned by the thread,
      * and a `write_file` or `edit_file` write, owned by the analysis. In the assembled runtime it writes the ledger row,
@@ -320,6 +323,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
     const mutator = createSessionWorkspaceMutator({
         resolveWorkspaceRoot: deps.resolveWorkspaceRoot,
         provenance: deps.provenance,
+        provRecorder: deps.provRecorder,
         syncSessionFile: deps.syncSessionFile,
         logger: deps.logger,
     });
@@ -329,6 +333,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
         resolveWorkspaceRoot: deps.resolveWorkspaceRoot,
         sessionDir: conversationSessionDir,
         provenance: deps.provenance,
+        provRecorder: deps.provRecorder,
         syncSessionFile: deps.syncSessionFile,
         nameSessionFiles: deps.nameSessionFiles,
         logger: deps.logger,
@@ -474,6 +479,7 @@ export function createConversationAgent(deps: ConversationAgentDeps): Conversati
                 pool,
                 anchorSession: deps.anchorReportSession,
                 provenance: deps.provenance,
+                provRecorder: deps.provRecorder,
                 memory,
                 logger: deps.logger,
             }),

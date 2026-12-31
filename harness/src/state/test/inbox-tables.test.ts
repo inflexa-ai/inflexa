@@ -56,7 +56,12 @@ describe("the tables of the inbox and of the background calls", () => {
              SELECT 'live-' || g, 'l' || g, 't-live', 'turn', 'c', 'lookup', 'memory', 'running', 'host-c', 'now', clock_timestamp() + interval '1 hour'
                FROM generate_series(1, 8) AS g`,
         );
-        await pool.query("ANALYZE cortex_background_calls");
+        // The sweep reads the analysis of each thread, and the planner reads a small table as a whole.
+        await pool.query(
+            `INSERT INTO cortex_analysis_threads (thread_id, analysis_id, user_id)
+             SELECT id, 'a', 'u' FROM unnest(ARRAY['t-live', 't-old']) AS id UNION ALL SELECT 't-' || g, 'a', 'u' FROM generate_series(1, 2000) AS g`,
+        );
+        await pool.query("ANALYZE cortex_background_calls, cortex_analysis_threads");
         const sweep = ["host-x", "incarnation-x"];
         for (const [sql, params] of [
             [SWEEP_THREADS_SQL, sweep],

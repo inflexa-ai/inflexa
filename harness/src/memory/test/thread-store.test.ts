@@ -8,10 +8,12 @@ import { withSchema } from "../../__tests__/setup/postgres.js";
 import { createThreadStore, type ThreadStore, type ThreadType } from "../thread-store.js";
 import { conversationRecordTurn, createThreadHistory } from "../thread-history.js";
 import { archiveThreadRow } from "../__fixtures__/archive-thread.js";
+import { tryQuery } from "../../lib/db-result.js";
 import { presentAt, presentFind } from "../../lib/present.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { createReportSessionStateStore } from "../../state/report-session-state.js";
 import { createReportVersionStore } from "../../state/report-versions.js";
+import { countOf, makeNotes, notesOf, REFUSED, refuseCommits, writeNote, writeNoteAndFail } from "../../state/test/__fixtures__/act-notes.js";
 import { citedSnapshot, validDocument, validDraftDocument } from "../../state/test/__fixtures__/report-docs.js";
 import type { ReportView } from "../../contracts/report-view.js";
 import { refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
@@ -140,6 +142,73 @@ describe("createThread says which call wrote the row", () => {
 
         expect(made.map(({ thread }) => thread.threadId)).toEqual(["t-race", "t-race"]);
         expect(made.filter(({ created }) => created)).toHaveLength(1);
+    });
+});
+
+describe.each([
+    ["with no first turn", undefined, 0],
+    ["with a first turn", conversationRecordTurn("The brief."), 1],
+])("a function that a create runs in its transaction, %s", (_name, firstTurn, messages) => {
+    const input = { threadId: "t-also", analysisId: ANALYSIS_A, userId: "u1", type: "report", firstTurn };
+
+    beforeEach(async () => {
+        await makeNotes(pool);
+    });
+
+    it("gets the written thread after its first turn, and commits with it", async () => {
+        const { thread, created } = (
+            await store.createThread({
+                ...input,
+                also: (client, made) =>
+                    tryQuery("test.messages", async () => {
+                        const { rows } = await client.query<{ count: number }>("SELECT count(*)::int AS count FROM messages WHERE thread_id = $1", [
+                            made.threadId,
+                        ]);
+                        expect(presentAt(rows, 0).count).toBe(messages);
+                        // Another connection sees no row yet, thus the create has not committed.
+                        expect(await countOf(pool, "cortex_analysis_threads")).toBe(0);
+                    }).andThen(() => writeNote(client, `${made.threadId} of ${made.userId} at ${made.createdAt.toISOString()}`)),
+            })
+        )._unsafeUnwrap();
+
+        expect(created).toBe(true);
+        expect(await notesOf(pool)).toEqual([`t-also of u1 at ${thread.createdAt.toISOString()}`]);
+        expect(await countOf(pool, "messages")).toBe(messages);
+    });
+
+    it("rolls the create back when it fails, and the create gives its error", async () => {
+        const made = await store.createThread({ ...input, also: (client) => writeNoteAndFail(client, "made") });
+
+        expect(made._unsafeUnwrapErr()).toBe(REFUSED);
+        for (const table of ["cortex_analysis_threads", "messages", "notes"]) expect(await countOf(pool, table)).toBe(0);
+    });
+
+    it("leaves nothing when the create fails after it", async () => {
+        await refuseCommits(pool, "cortex_analysis_threads");
+        let ran = 0;
+        const made = await store.createThread({
+            ...input,
+            also: (client) => {
+                ran += 1;
+                return writeNote(client, "made");
+            },
+        });
+
+        expect(made._unsafeUnwrapErr()).toMatchObject({ type: "mutation_failed", op: "thread-store.createThread:commit" });
+        expect(ran).toBe(1);
+        for (const table of ["cortex_analysis_threads", "messages", "notes"]) expect(await countOf(pool, table)).toBe(0);
+    });
+
+    it("runs only in the create that wrote the row, also for two creates at the same time", async () => {
+        const create = async (note: string) => (await store.createThread({ ...input, also: (client) => writeNote(client, note) }))._unsafeUnwrap();
+
+        const made = await Promise.all([create("one of two"), create("one of two")]);
+        const later = await create("later");
+
+        expect(made.filter(({ created }) => created)).toHaveLength(1);
+        expect(later.created).toBe(false);
+        expect(await notesOf(pool)).toEqual(["one of two"]);
+        expect(await countOf(pool, "messages")).toBe(messages);
     });
 });
 

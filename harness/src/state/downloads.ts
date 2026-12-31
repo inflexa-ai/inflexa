@@ -10,7 +10,7 @@
  *
  * Order of the row locks (`unlisted-keys.ts` gives the order of each writer). A write takes the advisory lock of each index
  * root of its rows, then the profile row of each one, then in one statement each row that it deletes or replaces, by
- * `file_key COLLATE "C"`, before its first change. Its inserts follow the same order, and the kept keys come last.
+ * `file_key COLLATE "C"`, before its first change. Its inserts follow the same order, then the kept keys, and `also` runs last.
  */
 
 import { okAsync, type ResultAsync } from "neverthrow";
@@ -101,8 +101,15 @@ function holdRoots(client: TransactionQuerier, indexRootIds: readonly string[]):
  * The batch goes in as a whole or not at all: a failure or a stop leaves the rows that were there. The writes of one
  * index root go one at a time, thus two writes of one request leave the rows of the later one. The lock is not on the
  * request, because a write can take the file of a different request, and two such writes then deadlock.
+ *
+ * `also` runs in the transaction after the rows, and its `err` rolls them back. With no row it runs alone, because the
+ * files of a download can all have no key.
  */
-export function writeDownloads(pool: Connectable, rows: readonly DownloadRow[]): ResultAsync<void, DbError> {
+export function writeDownloads(
+    pool: Connectable,
+    rows: readonly DownloadRow[],
+    also?: (client: TransactionQuerier) => ResultAsync<void, DbError>,
+): ResultAsync<void, DbError> {
     const accepted = rows.filter((row) => isItemPath(row.path) && isFileKey(row.fileKey));
     // The byte order of UTF-8 is the order of the collation `C`; the order of `<` on strings is not.
     const latest = [...new Map(accepted.map((row) => [row.fileKey, row] as const)).values()].sort((a, b) =>
@@ -110,7 +117,7 @@ export function writeDownloads(pool: Connectable, rows: readonly DownloadRow[]):
     );
     const requests = [...new Map(rows.map((row) => [JSON.stringify([row.indexRootId, row.requestKey, row.requestPath]), row] as const)).values()];
     const indexRootIds = [...new Set(rows.map((row) => row.indexRootId))];
-    if (rows.length === 0) return okAsync(undefined);
+    if (rows.length === 0) return also === undefined ? okAsync(undefined) : withTransaction(pool, "downloads.write", also);
 
     return withTransaction(pool, "downloads.write", (client) => {
         // One statement over the whole batch: a lock for each page would not follow the order of the keys.
@@ -189,7 +196,7 @@ export function writeDownloads(pool: Connectable, rows: readonly DownloadRow[]):
             .andThen(replace)
             .andThen(() => eachPage(latest, insert))
             .andThen(keep)
-            .map(() => undefined);
+            .andThen((): ResultAsync<void, DbError> => also?.(client) ?? okAsync(undefined));
     });
 }
 

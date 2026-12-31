@@ -21,7 +21,9 @@ import { computeSha256, computeSha256File } from "../../lib/fs-helpers.js";
 import { tryFs } from "../../lib/fs-result.js";
 import type { Logger } from "../../lib/logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
+import type { ProvFactKeeper } from "../../provenance/recorder.js";
 import { bindSessionEmit, type ProvenanceSeam, type SessionProvenanceEvent } from "../../provenance/seam.js";
+import { type CallOfTool, turnCallOf } from "../../provenance/turn-call.js";
 import { isSafeId, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
 import { nameWrittenFiles, syncWrittenFile, type NameSessionFiles, type SyncSessionFile } from "../../workspace/session-files.js";
 import { confinedWrite } from "../workspace/mutator.js";
@@ -70,7 +72,7 @@ export type ScriptRunRecord = {
 
 export type ScriptScratch = {
     /** Save the code of one script before it runs. Gives `undefined` when the scope of the session names no thread. */
-    saveScript(args: { readonly session: AgentSession; readonly invocationId: string; readonly code: string }): Promise<ScratchFile | undefined>;
+    saveScript(args: { readonly ctx: CallOfTool; readonly code: string }): Promise<ScratchFile | undefined>;
     /** Write one derived file. A refusal is data that the script reads as a failed call. */
     writeDerived(args: {
         readonly session: AgentSession;
@@ -91,6 +93,8 @@ export type ScriptScratchDeps = {
     readonly sessionDir: (threadId: string) => string;
     /** The provenance seam. An unbound session emit records nothing, and the scripts run the same. */
     readonly provenance?: ProvenanceSeam;
+    /** Absent on a host with no provenance log. */
+    readonly provRecorder?: Pick<ProvFactKeeper, "record">;
     /** The notice of each file that lands, owned by the thread of the session: the host copy, and in the assembled runtime the ledger row. */
     readonly syncSessionFile?: SyncSessionFile;
     /** The store of the names of the files. Unbound: a list shows the name of each file only. */
@@ -137,6 +141,7 @@ async function directoryBytes(absolute: string): Promise<number> {
 export function createScriptScratch(deps: ScriptScratchDeps): ScriptScratch {
     const logger = (deps.logger ?? createNoopLogger()).named("script-scratch");
     const observe = bindSessionEmit(deps.provenance, logger);
+    const { provRecorder } = deps;
 
     async function land(
         session: AgentSession,
@@ -167,10 +172,19 @@ export function createScriptScratch(deps: ScriptScratchDeps): ScriptScratch {
     return {
         nameFiles: (names) => nameWrittenFiles(deps.nameSessionFiles, logger, names),
 
-        async saveScript({ session, invocationId, code }) {
-            const { threadId } = analysisScopeOf(session.scope);
+        async saveScript({ ctx, code }) {
+            const { session, invocationId } = ctx;
+            const { analysisId, threadId } = analysisScopeOf(session.scope);
             if (threadId === undefined) return undefined;
-            const saved = await land(session, threadId, `${deps.sessionDir(threadId)}/scripts`, scriptFileName(invocationId), code, invocationId);
+            const [dir, name] = [`${deps.sessionDir(threadId)}/scripts`, scriptFileName(invocationId)];
+            if (provRecorder !== undefined) {
+                const existing = await existingAt(join(await deps.resolveWorkspaceRoot(analysisId), dir, name));
+                // An earlier run of the call did not end, and this run can take another path, thus nobody knows each file of that run.
+                // A later turn with the same call id and the same code gets this gap too, because the file does not name its turn.
+                if (existing.kind === "file" && existing.hash === computeSha256(Buffer.from(code, "utf8")))
+                    unwrapOrThrow(await provRecorder.record([{ type: "call_interrupted", ...turnCallOf(ctx) }]));
+            }
+            const saved = await land(session, threadId, dir, name, code, invocationId);
             if ("refused" in saved) throw new Error(saved.refused);
             return saved;
         },

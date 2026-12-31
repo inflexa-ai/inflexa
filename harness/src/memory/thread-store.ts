@@ -21,7 +21,7 @@ import { randomUUID } from "node:crypto";
 
 import { type ResultAsync, errAsync, okAsync } from "neverthrow";
 
-import { type DbError, type Connectable, tryMutation, tryQuery, withTransaction } from "../lib/db-result.js";
+import { type DbError, type Connectable, type TransactionQuerier, tryMutation, tryQuery, withTransaction } from "../lib/db-result.js";
 import { presentFirst } from "../lib/present.js";
 import type { DomainError } from "../lib/result.js";
 import type { Querier } from "../state/db.js";
@@ -113,6 +113,11 @@ export type CreateThreadInput = {
      * thus a second create with the same id gives the thread with one turn.
      */
     readonly firstTurn?: ConversationTurn;
+    /**
+     * Runs in the transaction of the create, after the row and the first turn, and its `err` rolls them back. Only the
+     * create that wrote the row runs it.
+     */
+    readonly also?: (client: TransactionQuerier, thread: Thread) => ResultAsync<void, DbError>;
     /** The user id of the person who owns the thread. A create that finds the row keeps the stored value. */
     readonly userId: string;
 };
@@ -380,12 +385,18 @@ export function createThreadStore(pool: ThreadStorePool): ThreadStore {
      * returned row.
      */
     function insertThread(input: CreateThreadInput): ResultAsync<MadeThread, DbError> {
-        const { firstTurn } = input;
-        if (firstTurn === undefined) return insertRow(pool, input);
+        const { firstTurn, also } = input;
+        if (firstTurn === undefined && also === undefined) return insertRow(pool, input);
         return withTransaction(pool, "thread-store.createThread", (client) =>
-            insertRow(client, input).andThen((made) =>
-                made.created ? appendTurnIn(client, made.thread.threadId, firstTurn).map(() => made) : okAsync<MadeThread, DbError>(made),
-            ),
+            insertRow(client, input).andThen((made) => {
+                const { thread, created } = made;
+                if (!created) return okAsync<MadeThread, DbError>(made);
+                const writeTurn = (): ResultAsync<void, DbError> =>
+                    firstTurn === undefined ? okAsync(undefined) : appendTurnIn(client, thread.threadId, firstTurn);
+                return writeTurn()
+                    .andThen((): ResultAsync<void, DbError> => also?.(client, thread) ?? okAsync(undefined))
+                    .map(() => made);
+            }),
         );
     }
 

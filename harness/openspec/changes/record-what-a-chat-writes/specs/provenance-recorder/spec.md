@@ -4,9 +4,9 @@
 
 ### Requirement: The log has each file that a chat wrote
 
-On a host with a log, each write of a file tool in a chat MUST be an entry with the turn, the call, the person, and the model. The harness MUST keep the fact after the file is in its place and before the call gives its result. A stop of the turn, a move of the call to the background, or the end of its script MUST NOT lose the fact. A nested call of a script MUST have the turn of its script, and a call of a sub-agent MUST have the turn of the sub-agent.
+On a host with a log, each write of a file tool in a chat MUST be an entry with the turn, the call, the person, and the model. The harness MUST keep the fact after the file is in its place and before the call gives its result. A stop of the turn, a move of the call to the background, or the end of its script MUST NOT lose the fact. A nested call of a script MUST have the turn of its script and its own start, and a call of a sub-agent MUST have the turn of the sub-agent.
 
-A write that did not change the place of a file MUST NOT be an entry. On a host with no log, the harness MUST keep no fact, and no call has another result.
+A write that did not change the place of a file MUST NOT be an entry. On a host with no log, the harness MUST keep no fact.
 
 #### Scenario: A write in each place of a chat
 
@@ -30,7 +30,7 @@ A write that did not change the place of a file MUST NOT be an entry. On a host 
 
 #### Scenario: A crash after a write
 
-- **WHEN** the process stops after the file is in its place and before the fact is kept, and the call runs again
+- **WHEN** the process stops after the file is in its place and before the fact is kept, and the call runs again and can write the file
 - **THEN** the log has the entry one time, for a new file and for an edit
 
 #### Scenario: Another writer after a crash of an edit
@@ -38,16 +38,31 @@ A write that did not change the place of a file MUST NOT be an entry. On a host 
 - **WHEN** the process stops after an edit, and another writer changes the file before the edit runs again
 - **THEN** the edit fails, and the log has a gap for its call, because nobody knows if it wrote the file
 
+#### Scenario: A removed file after a crash of an edit
+
+- **WHEN** the process stops after an edit, and another writer removes the file before the edit runs again
+- **THEN** the log has a gap for the call of the edit
+
+#### Scenario: A script that runs again
+
+- **WHEN** the process stops while a script runs, and the script runs again
+- **THEN** the log has a gap for the call of the script, and an entry for each write of the second run
+
 ### Requirement: The log has each download
 
-On a host with a log, each request of a download that placed a file MUST be one entry with each placed file, its version, and its source. The fact MUST be kept in the transaction of the record of the source, thus no record of a source exists without its entry. A file with no permanent key has no record of its source, and it MUST be in the entry. A download of a step belongs to its run, and a download of a chat belongs to the chat.
+On a host with a log, each request of a download that placed a file MUST be in the log with each placed file, its version, and its source. A request with many files MUST be more than one entry, because the process does no other work while it makes an entry. The entries MUST be kept in the transaction of the record of the source, thus no record of a source exists without its entry. A file with no permanent key has no record of its source, and it MUST be in an entry. A download of a step belongs to its run, and a download of a chat belongs to the chat.
 
-When the project took the files and the harness could not record them, the log MUST have a gap for the call.
+When a file came into the folder of the project and the harness has no fact of it, the log MUST have a gap for the call. This is also true when the host gave a place for some of the files and said nothing of the others. A download that stops before its first file, or whose files the host refused, MUST NOT be a gap.
 
 #### Scenario: A download of a chat
 
 - **WHEN** a chat downloads two files from two addresses in one call
 - **THEN** the log has two entries with the person, the model, and the source of each file
+
+#### Scenario: A large archive
+
+- **WHEN** a download extracts an archive with more than 1,000 files
+- **THEN** no entry has more than 1,000 files, and each file is in one entry of the call
 
 #### Scenario: A file with no key
 
@@ -78,6 +93,11 @@ On a host with a log, the start of a conversation MUST be an entry when the conv
 - **WHEN** the host makes a conversation with its own store, and then a person opens a turn in it
 - **THEN** the log has the start of the conversation
 
+#### Scenario: A conversation that only a run wakes
+
+- **WHEN** a notification starts a turn in a conversation whose start the log does not have
+- **THEN** the log has the start of the conversation
+
 #### Scenario: A report session that rolls back
 
 - **WHEN** the transaction that makes a report session rolls back
@@ -88,9 +108,14 @@ On a host with a log, the start of a conversation MUST be an entry when the conv
 - **WHEN** a chat starts a planner
 - **THEN** the log has no start of a session for the thread of the planner
 
+#### Scenario: A report session from before the log
+
+- **WHEN** a report session has no start in the log, and a person opens a turn in it
+- **THEN** the log has no start of it, because nobody knows its model
+
 ### Requirement: A call that lost its process is a gap
 
-A background call that has no process and that can write files MUST be a gap, kept in the transaction that ends the call. A call of another tool and a call of a sub-agent MUST NOT be a gap. After the harness stopped its recorder, the harness MUST NOT keep an end of a background call, because the call can have a file with no fact.
+A background call that has no process and that can write files MUST be a gap, kept in the transaction that ends the call. A call of another tool and a call of a sub-agent MUST NOT be a gap. After the harness stopped its recorder, the harness MUST NOT keep an end of a background call that writes files, because the call can have a file with no fact.
 
 #### Scenario: A write whose process stopped
 

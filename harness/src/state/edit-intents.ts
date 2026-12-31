@@ -5,14 +5,16 @@ import { z } from "zod";
 import type { Querier } from "./db.js";
 
 import { tryMutation, tryQuery } from "../lib/db-result.js";
+import { Sha256Schema } from "../provenance/file-name.js";
+import { MUTATE_TOOL_NAMES } from "../provenance/turn-call.js";
 import type { EditFileOk, EditIntent, EditIntentStore } from "../tools/workspace/edit-file.js";
-import { MUTATE_TOOL_NAMES, type WriteRecord } from "../tools/workspace/mutator.js";
+import type { WriteRecord } from "../tools/workspace/mutator.js";
 
 const WriteRecordSchema: z.ZodType<WriteRecord> = z.object({
     analysisId: z.string(),
     threadId: z.string().optional(),
     path: z.string(),
-    hash: z.string(),
+    hash: Sha256Schema,
     size: z.number(),
     toolName: z.enum(MUTATE_TOOL_NAMES),
     invocationId: z.string(),

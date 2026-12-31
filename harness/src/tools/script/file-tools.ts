@@ -28,6 +28,7 @@ import { CHART_EXPORT_SIZES, SCATTER_CROWD_ROWS } from "../../report-render/desi
 import { loadChartRuntime, plottedPoints, renderChartSvg } from "../../report-render/chart-export.js";
 import type { RegionCount } from "../../report-render/view-rows.js";
 import { parseUnknownRecord, UnknownArraySchema } from "../../lib/unknown-containers.js";
+import type { WritingTool } from "../../provenance/turn-call.js";
 import { projectFileHash } from "../../provenance/types.js";
 import type { WorkspaceRead, WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
@@ -636,7 +637,7 @@ function written(file: ScratchFile): WrittenOutput {
 
 function createWriteDerivedTool(deps: ScriptFileToolsDeps): Tool<z.infer<typeof writeDerivedInput>, WrittenOutput> {
     return defineTool({
-        id: "write_derived",
+        id: "write_derived" satisfies WritingTool,
         description:
             "Save a file that the script derived, in the derived directory of this conversation. The user gets a card of it: nothing is open until they open it, thus the values that they asked for go into your reply too. A chart of the file takes the place of that card, thus `show` the file too when they asked for the file. " +
             "The file lands in that directory only, never at a path that the user names: for such a path, return the content and write it with `write_file`. " +
@@ -679,7 +680,7 @@ function datasetRows(spec: Record<string, unknown>): number {
 
 export function createRenderChartTool(deps: ScriptFileToolsDeps): Tool<z.infer<typeof renderChartInput>, WrittenOutput> {
     return defineTool({
-        id: "render_chart",
+        id: "render_chart" satisfies WritingTool,
         description:
             "Render an ECharts option to an SVG file at a journal column width, in the derived directory of this conversation, for a document. " +
             "To show a chart of a table in the chat, use `show`.",

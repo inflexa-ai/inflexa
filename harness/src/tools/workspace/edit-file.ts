@@ -268,35 +268,32 @@ export function createEditFileTool(deps: EditFileDeps): Tool<z.infer<typeof Edit
                 });
             }
 
-            const read = unwrapOrThrow(
-                await deps.workspaceFilesystem.readFile({
-                    session: ctx.session,
-                    path,
-                    workingDir: deps.workingDir,
-                }),
-            );
+            const key = stepKey();
+            const intent = key === undefined ? null : unwrapOrThrow(await deps.intents.get(key));
+            const found = await deps.workspaceFilesystem.readFile({ session: ctx.session, path, workingDir: deps.workingDir });
+            const content = found.isOk() && found.value.kind === "ok" ? found.value.content : null;
+            const currentHash = content === null ? null : computeSha256(content);
+            if (intent !== null && content !== null && currentHash === intent.hashAfter) {
+                await deps.mutator.keepEarlierRun(ctx, { writes: intent.callRecord, content });
+                return ok(withToolCallRecord(intent.result, intent.callRecord));
+            }
+            // Before each return below, because the earlier run can have written a file that is not there now.
+            const isLost = intent !== null && currentHash !== intent.hashBefore;
+            if (isLost) await deps.mutator.keepEarlierRun(ctx, null);
+            const read = unwrapOrThrow(found);
             if (read.kind === "not_found") return ok({ status: "file_not_found" as const, path });
             if (read.kind === "out_of_scope") return ok({ status: "out_of_scope" as const, path });
             if (read.kind === "changed")
                 return err({ error: `The file ${path} changes now, thus the edit was not applied. Read it again before you edit it.`, retryable: true });
 
-            const currentHash = computeSha256(read.content);
-            const key = stepKey();
-            if (key !== undefined) {
-                const intent = unwrapOrThrow(await deps.intents.get(key));
-                if (intent !== null && currentHash === intent.hashAfter) return ok(withToolCallRecord(intent.result, intent.callRecord));
-                if (intent !== null && currentHash !== intent.hashBefore) {
-                    return err({
-                        error: `The file ${path} changed after an earlier run of this edit, thus the edit was not applied. Read the file again before you edit it.`,
-                        retryable: false,
-                    });
-                }
-            }
+            if (isLost)
+                return err({
+                    error: `The file ${path} changed after an earlier run of this edit, thus the edit was not applied. Read the file again before you edit it.`,
+                    retryable: false,
+                });
 
-            const content = read.content.toString("utf8");
-            const replaced = useRegex
-                ? replaceRegex(content, old_string, new_string, expected_matches)
-                : replaceString(content, old_string, new_string, replaceAll);
+            const text = read.content.toString("utf8");
+            const replaced = useRegex ? replaceRegex(text, old_string, new_string, expected_matches) : replaceString(text, old_string, new_string, replaceAll);
             if (replaced.kind === "not_found") return ok({ status: "not_found" as const, path });
             if (replaced.kind === "not_unique") {
                 return ok({ status: "not_unique" as const, path, occurrences: replaced.count });
@@ -326,7 +323,7 @@ export function createEditFileTool(deps: EditFileDeps): Tool<z.infer<typeof Edit
                 key: stepKey,
                 analysisId: scopeResource(ctx.session.scope).resourceId,
                 path: landed.path,
-                hashBefore: currentHash,
+                hashBefore: computeSha256(read.content),
                 hashAfter: landed.record.hash,
                 result,
                 callRecord,
@@ -336,8 +333,7 @@ export function createEditFileTool(deps: EditFileDeps): Tool<z.infer<typeof Edit
                 path,
                 content: replaced.content,
                 toolName: "edit_file",
-                invocationId: ctx.invocationId,
-                session: ctx.session,
+                ctx,
                 beforeLand: async (landed) => {
                     if (key !== undefined) unwrapOrThrow(await deps.intents.put(intentOf(key, landed, resultOf(landed), [landed.record])));
                 },

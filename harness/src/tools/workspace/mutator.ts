@@ -50,8 +50,12 @@ import { errnoOf, isAbsent, tryFs, tryFsWrite } from "../../lib/fs-result.js";
 import type { Logger } from "../../lib/logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { ProvenanceCollector } from "../../provenance/collector.js";
+import type { ProvFact } from "../../provenance/event-map.js";
+import { fileOf, type Sha256 } from "../../provenance/file-name.js";
+import type { ProvFactKeeper } from "../../provenance/recorder.js";
 import type { TemplateRender } from "../../provenance/types.js";
 import { bindSessionEmit, type ProvenanceSeam, type SessionProvenanceEvent } from "../../provenance/seam.js";
+import { type CallOfTool, type MUTATE_TOOL_NAMES, turnCallOf } from "../../provenance/turn-call.js";
 import { NO_SYMLINK_FLAG, openBelow, pathThrough, type OpenedBelow } from "../../workspace/confined-open.js";
 import type { FileLooks, LookAtFiles } from "../../workspace/file-looks.js";
 import { syncWrittenFile, type SyncSessionFile } from "../../workspace/session-files.js";
@@ -83,7 +87,7 @@ export type WriteRecord = {
     threadId?: string;
     /** Analysis-root-relative, forward-slashed. */
     readonly path: string;
-    readonly hash: string;
+    readonly hash: Sha256;
     readonly size: number;
     readonly toolName: MutateToolName;
     readonly invocationId: string;
@@ -105,8 +109,6 @@ export type WriteOutcome = LandedWrite | Exclude<WriteFileResult, { status: "ok"
  * (`inflexa:tool` in the signed document) — the seam records the write without
  * inspecting its caller.
  */
-export const MUTATE_TOOL_NAMES = ["write_file", "edit_file", "run_template", "execute_command"] as const;
-
 export type MutateToolName = (typeof MUTATE_TOOL_NAMES)[number];
 
 export type WorkspaceMutatorDeps = {
@@ -134,14 +136,13 @@ export type WorkspaceMutator = {
      * (absolute `/{analysisId}/...`), confine the result to the working
      * directory, and land `content` on the host filesystem. `toolName` names
      * the invoking tool so a successful write is attributed to it in
-     * provenance. `invocationId` is the tool call's loop id — pass the tool
-     * context's `invocationId`: it rides the provenance record so the write's
-     * call activity gets a deterministic identity. `session` is the calling
-     * agent's session — pass the tool context's `session`: the step-scoped
-     * realization ignores it, the session-scoped one resolves its coordinates
-     * and its provenance attribution from it.
+     * provenance. `ctx` is the context of the tool call: its `invocationId`
+     * rides the provenance record so the write's call activity gets a
+     * deterministic identity, and the session-scoped realization resolves its
+     * coordinates and its provenance attribution from its `session`.
      *
-     * Records nothing: a successful write gives back its record for `recordWrite`.
+     * A successful write gives back its record for `recordWrite`. On a host with
+     * a provenance log, a write of a session keeps its fact before it gives back.
      *
      * `beforeLand` runs when the new bytes wait in the temporary file and the
      * target is still unchanged. It gets the outcome that the write gives back.
@@ -151,8 +152,7 @@ export type WorkspaceMutator = {
         readonly path: string;
         readonly content: string;
         readonly toolName: MutateToolName;
-        readonly invocationId: string;
-        readonly session: AgentSession;
+        readonly ctx: CallOfTool;
         readonly beforeLand?: (write: LandedWrite) => Promise<void>;
         /** The facts of the render, when the content is a rendered template script. The record of the write carries them. */
         readonly template?: TemplateRender;
@@ -162,6 +162,12 @@ export type WorkspaceMutator = {
      * fold, thus the record reaches process-local state on each replay too.
      */
     recordWrite(record: WriteRecord, by: AnsweredBy, session: AgentSession): void;
+    /**
+     * Do what follows a landing for an earlier run of the call, which a crash cut before it: the facts and the notice of the
+     * writes that landed with `content`, or `null` when nobody knows if one did. A write of a step does nothing here, because
+     * its step does it at its end.
+     */
+    keepEarlierRun(ctx: CallOfTool, landed: { readonly writes: readonly WriteRecord[]; readonly content: Uint8Array } | null): Promise<void>;
 };
 
 /** The file calls of a landing. A test wraps them to change the disk between two calls. */
@@ -500,7 +506,7 @@ export async function confinedWrite(args: {
 
 export function createWorkspaceMutator(deps: WorkspaceMutatorDeps): WorkspaceMutator {
     return {
-        async writeFile({ path, content, toolName, invocationId, beforeLand, template }) {
+        async writeFile({ path, content, toolName, ctx: { invocationId }, beforeLand, template }) {
             const landedWrite = (landed: ConfinedWriteOk): LandedWrite => {
                 // `invocationId` is replay-stable: the model turn that minted the tool
                 // call is a durably cached step, so a re-execution replays the same id.
@@ -548,6 +554,7 @@ export function createWorkspaceMutator(deps: WorkspaceMutatorDeps): WorkspaceMut
                 record.looks,
             );
         },
+        keepEarlierRun: () => Promise.resolve(),
     };
 }
 
@@ -563,6 +570,8 @@ export type SessionWorkspaceMutatorDeps = {
      * proceeds unchanged.
      */
     readonly provenance?: ProvenanceSeam;
+    /** Absent on a host with no provenance log. */
+    readonly provRecorder?: Pick<ProvFactKeeper, "record">;
     /** The notice of each file that lands, owned by the thread of the session. See `withSessionItems`. */
     readonly syncSessionFile?: SyncSessionFile;
     readonly logger?: Logger;
@@ -586,12 +595,29 @@ export type SessionWorkspaceMutatorDeps = {
 export function createSessionWorkspaceMutator(deps: SessionWorkspaceMutatorDeps): WorkspaceMutator {
     const logger = (deps.logger ?? createNoopLogger()).named("workspace-mutator");
     const observe = bindSessionEmit(deps.provenance, logger);
+    const { provRecorder } = deps;
+    const keep = async (facts: () => readonly ProvFact[]): Promise<void> => {
+        if (provRecorder !== undefined) unwrapOrThrow(await provRecorder.record(facts()));
+    };
+    const threadOf = (session: AgentSession): string => {
+        const { threadId } = analysisScopeOf(session.scope);
+        // A host stores a file outside a run for its thread, thus a write with no thread must not land.
+        if (threadId === undefined) throw new Error("a session write needs the thread of its session");
+        return threadId;
+    };
+    const followLanding = async (ctx: CallOfTool, { analysisId, path, hash, size, toolName }: WriteRecord, content: Uint8Array): Promise<void> => {
+        const file = fileOf({ analysisId, path }, { kind: "written", hash, size, isLast: true });
+        await keep(() => [{ type: "turn_file_written", ...turnCallOf(ctx), tool: toolName, file }]);
+        const owner = { kind: "thread", threadId: threadOf(ctx.session) } as const;
+        await syncWrittenFile(deps.syncSessionFile, logger, { session: ctx.session, owner, path, hash, size, content });
+    };
     return {
-        async writeFile({ path, content, toolName, invocationId, session, beforeLand }) {
+        async writeFile({ path, content, toolName, ctx, beforeLand }) {
+            const { invocationId, session } = ctx;
             const scope = analysisScopeOf(session.scope);
-            const { threadId } = scope;
-            // A host stores a file outside a run for its thread, thus a write with no thread must not land.
-            if (threadId === undefined) throw new Error("a session write needs the thread of its session");
+            const threadId = threadOf(session);
+            // A call that can have no fact throws here, before its file lands.
+            if (provRecorder !== undefined) turnCallOf(ctx);
             const landedWrite = (landed: ConfinedWriteOk): LandedWrite => {
                 const record: WriteRecord = {
                     analysisId: scope.analysisId,
@@ -620,14 +646,7 @@ export function createSessionWorkspaceMutator(deps: SessionWorkspaceMutatorDeps)
             });
             if (landed.status !== "ok") return { ...landed, path };
             const write = landedWrite(landed);
-            await syncWrittenFile(deps.syncSessionFile, logger, {
-                session,
-                owner: { kind: "thread", threadId },
-                path: write.record.path,
-                hash: write.record.hash,
-                size: write.record.size,
-                content: landed.bytes,
-            });
+            await followLanding(ctx, write.record, landed.bytes);
             return write;
         },
         recordWrite(record, by, session) {
@@ -643,6 +662,10 @@ export function createSessionWorkspaceMutator(deps: SessionWorkspaceMutatorDeps)
             };
             if (record.threadId !== undefined) event.threadId = record.threadId;
             observe(event, session);
+        },
+        async keepEarlierRun(ctx, landed) {
+            if (landed === null) return keep(() => [{ type: "call_interrupted", ...turnCallOf(ctx) }]);
+            for (const write of landed.writes) await followLanding(ctx, write, landed.content);
         },
     };
 }

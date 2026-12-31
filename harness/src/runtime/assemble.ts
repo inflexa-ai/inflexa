@@ -161,6 +161,7 @@ export type RegisteredWorkflows = {
  * - an anchor over a different session runtime
  * - a store that only half the agent tree keeps its texts in
  * - a file sync that only half the agent tree writes through
+ * - a recorder of the provenance log, which only the boot makes
  */
 export type ConversationAssemblyDeps = Omit<
     ConversationAgentDeps,
@@ -172,6 +173,7 @@ export type ConversationAssemblyDeps = Omit<
     | "toolOutputStore"
     | "resolveReportAsset"
     | "registerSubAgent"
+    | "provRecorder"
     | "syncSessionFile"
     | "nameSessionFiles"
     | "downloads"
@@ -585,6 +587,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps, provRecorder?: ProvFa
                   resolveProjectView: deps.resolveProjectView,
                   readAccess: conversation.workspaceFs.readAccess,
                   provenance: deps.provenance,
+                  provRecorder,
                   logger: conversation.logger,
               };
     const sandboxStep = registerSandboxStep({
@@ -712,6 +715,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps, provRecorder?: ProvFa
         // The start tool passes it to the spawn, which emits the creation of a
         // report session. The same seam reaches the report agent below.
         provenance: deps.provenance,
+        provRecorder,
         syncSessionFile,
         nameSessionFiles,
         registerSubAgent: registerPausingSubAgent,
@@ -794,6 +798,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps, provRecorder?: ProvFa
         pool: conversation.pool,
         logger: conversation.logger,
         provenance: deps.provenance,
+        provRecorder,
         resolveProjectView: deps.resolveProjectView,
         listPinnedFindings: deps.listPinnedFindings,
         readAccess: conversation.workspaceFs.readAccess,

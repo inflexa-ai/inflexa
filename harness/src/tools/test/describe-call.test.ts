@@ -116,6 +116,7 @@ const notDrivenIntents: EditIntentStore = {
 const notDrivenMutator: WorkspaceMutator = {
     writeFile: () => refuse("mutator.writeFile"),
     recordWrite: () => refuse("mutator.recordWrite"),
+    keepEarlierRun: () => refuse("mutator.keepEarlierRun"),
 };
 
 /** Run a tool's hook, asserting it declares one. */
