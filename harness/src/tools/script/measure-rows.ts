@@ -11,9 +11,10 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { outlineCount, type CellGroupsPlace } from "../../contracts/file-regions.js";
+import { ReadSampleSchema, type ReadSample } from "../../contracts/read-sample.js";
 import { MAX_VIEW_FILTERS, RowConditionSchema, type RowCondition } from "../../contracts/view.js";
 import { allWithConcurrency } from "../../lib/async-utils.js";
-import { ReadSampleSchema, type DataReaderFilter } from "../../workspace/data-reader.js";
+import type { DataReaderFilter } from "../../workspace/data-reader.js";
 import { defineTool, type Tool, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import {
     allParts,
@@ -71,7 +72,7 @@ type Facts = {
         | { readonly kind: "table"; readonly table: string };
     readonly rows: number;
     readonly columns: readonly z.infer<typeof ColumnSchema>[];
-    readonly readSample?: z.infer<typeof ReadSampleSchema>;
+    readonly readSample?: ReadSample;
 };
 
 const NamesSchema = z.object({ names: answerList(z.string()) });

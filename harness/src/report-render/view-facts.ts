@@ -5,8 +5,8 @@
 
 import { z } from "zod";
 
+import { ReadSampleSchema } from "../contracts/read-sample.js";
 import { pairSafeIndex } from "../lib/text.js";
-import { ReadSampleSchema } from "../workspace/data-reader.js";
 
 /** The members of a view that the picture does not show yet. */
 export const LEFT_OUT = ["axes", "camera", "labels", "look", "selection", "tests"] as const;
