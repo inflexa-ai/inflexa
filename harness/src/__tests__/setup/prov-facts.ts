@@ -29,13 +29,14 @@ const leaveOut = (): "leave-out" => "leave-out";
 
 /** The filter of a host whose log keeps no text. */
 export const keepNoText: PhiFilter = {
-    version: "no-text-1",
+    version: "no-text-2",
     decide: {
         "inflexa:args": leaveOut,
         "inflexa:command": leaveOut,
         "inflexa:name": leaveOut,
         "inflexa:planSummary": leaveOut,
         "inflexa:slug": leaveOut,
+        "inflexa:templateLabel": leaveOut,
         "inflexa:templateOverrides": leaveOut,
         "inflexa:templateSettings": leaveOut,
         "inflexa:title": leaveOut,
@@ -54,7 +55,7 @@ export function factsWithTexts(analysisId: string, text: string): ProvFact[] {
     const written = { path: `runs/${runId}/qc/scripts/de.R`, hash, size: 1, identity: { analysisId, runId } };
     const template: TemplateRender = {
         template: "tpl@1",
-        label: "DE",
+        label: `The DE of ${text}`,
         settings: [
             { name: "note", value: `for ${text}`, source: "agent" },
             { name: "groups", value: ["control", text], source: "agent" },
