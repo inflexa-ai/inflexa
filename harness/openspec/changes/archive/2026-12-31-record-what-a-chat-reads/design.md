@@ -117,7 +117,7 @@ A script with 5,000 reads gives 3 entries, and one with 20,000 gives 9. None of 
 
 - Each call of a tool in a turn asks the database for its time, also a call that reads nothing → no flag says which tool reads, and a wrong flag would lose the name of a file. The question takes 0.3 ms.
 - `edit_file` reads the file that it changes, and the log has no read for it → its entry has the file after the edit, and a step has the same limit.
-- `look_at_block`, `preview_report`, and `list_pinned_artifacts` give no read → they show the pinned files and the blocks of the report, and the entries of the report name these files (the next change). The spec names this exception.
+- `look_at_block`, `preview_report`, `list_pinned_artifacts`, and `record_report_version` give no read → no entry names the pinned files that they opened. The next change (`record-the-acts-of-a-report`) gives these reads.
 - A table search gives a path and a description and opens no file → no read.
 - The process stops after the entry of a script and before DBOS has its result → the second run can keep a second entry with other files, and the gap says that the call ran two times. Each of them is true.
 - In a step, the parts of an entry are the ones of the record of the host, also when a tool read the whole file → the record says what the machine received, and the standing spec takes the parts from it only.
