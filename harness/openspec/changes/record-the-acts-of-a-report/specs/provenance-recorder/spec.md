@@ -6,7 +6,7 @@ On a host with a log, each act of a report session MUST be an entry with the per
 
 The harness MUST keep the entry in the transaction that writes the act. An act that is refused, that meets a conflict, or that rolls back MUST have no entry. When the database cannot keep the entry, the act MUST NOT stand, and the agent gets an error. A second run of a call MUST NOT add an entry.
 
-The view that a record saves for the person has no entry of its own, because the version has its entry. On a host with no log, no act has one more transaction, and each call has the same result.
+The view that a record saves for the person has no entry of its own, because the version has its entry. On a host with no log, the log MUST add no transaction to an act, and each call has the same result.
 
 #### Scenario: A section with two blocks
 

@@ -45,7 +45,7 @@ import type { ThreadStore } from "../memory/thread-store.js";
 import type { ReferenceResolver, ReportResolverScope } from "../report-model/reference-resolver.js";
 import type { ReportVersionStore } from "../state/report-versions.js";
 import type { ReportSessionStateGateway } from "../tools/report-authoring/authoring-tools.js";
-import { createReportAuthoringTools } from "../tools/report-authoring/authoring-tools.js";
+import { createReportAuthoringTools, refuseSecondRunOf } from "../tools/report-authoring/authoring-tools.js";
 import type { ProvFactKeeper } from "../provenance/recorder.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
 import type { NameSessionFiles, SyncSessionFile } from "../workspace/session-files.js";
@@ -221,6 +221,7 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
             scriptTools: [...scriptTools, ...equipment.connectorTools, ...equipment.mcp.script],
             scriptRuntime: deps.scriptRuntime,
             scriptScratch,
+            refuseScript: refuseSecondRunOf(gateway),
             maxIterations: REPORT_SESSION_MAX_ITERATIONS,
             compaction: REPORT_SESSION_COMPACTION,
             providerOptions: REPORT_SESSION_PROVIDER_OPTIONS,

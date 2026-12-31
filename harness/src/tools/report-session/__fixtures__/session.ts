@@ -53,6 +53,7 @@ export function memorySession(
                         : { outcome: "absent" },
                 ),
             persist: () => Promise.resolve({ outcome: "persisted" }),
+            claimScript: () => Promise.resolve({ outcome: "claimed", changes: [] }),
             saveRenderedView: (thread, view) =>
                 written(thread, () => {
                     rendered = view;

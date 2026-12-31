@@ -94,6 +94,7 @@ function makeFakeGateway(): FakeGateway {
         persist(): Promise<SessionStatePersist> {
             return Promise.resolve({ outcome: "persisted" });
         },
+        claimScript: () => Promise.resolve({ outcome: "claimed", changes: [] }),
         saveRenderedView(): Promise<StampResult> {
             return Promise.resolve({ outcome: "stamped" });
         },

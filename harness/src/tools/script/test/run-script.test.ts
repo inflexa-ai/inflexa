@@ -291,7 +291,13 @@ describe("run_script", () => {
         const unused = (): never => {
             throw new Error("describe reaches no gateway");
         };
-        const { add_block, change_block } = createReportAuthoringTools({ load: unused, persist: unused, saveRenderedView: unused, stampSeenChart: unused });
+        const { add_block, change_block } = createReportAuthoringTools({
+            load: unused,
+            persist: unused,
+            claimScript: unused,
+            saveRenderedView: unused,
+            stampSeenChart: unused,
+        });
         return [add_block, change_block];
     };
 

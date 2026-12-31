@@ -4,6 +4,8 @@
 
 - [x] 1.1 A test in a real chat turn with background calls and no `stepKey`: the turn stops after the commit of the act and before the record of its step, then it recovers. For `start_report_session`, `add_block`, `remove_block`, and `record_report_version` (Y3). Each one fails first, and the report has the output.
 - [x] 1.2 The key comes from `callKeyOf` and `ctx.turn`. The option `stepKey` of the three tools and `toolCallId` of the derivation record go away. The tests of 1.1 pass, and a test has one call id in two turns.
+- [x] 1.3 A script that changed the session does not run again. Red first, in a real chat turn: a script with a guard, one that tries a lookup again, one whose refused edit a table makes possible. Random scripts, each one stopped after each of its calls (Y3).
+- [x] 1.4 Each run of a script claims the session, thus an earlier run that still lives changes nothing more. Red first: the random scripts, with a second run that starts at each call of a first one that still lives (Y11). The texts that an agent reads after a lost call (Y12).
 
 ## 2. The transactions
 

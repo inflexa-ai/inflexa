@@ -21,8 +21,9 @@
  * checkpoint of its step, gives the stored result. Thus a rerun of `add_block` does not refuse its own block id, and a
  * rerun of `remove_block` does not refuse its own removed target.
  *
- * An edit of a script stores nothing: the second run of the script reads the draft that the first run changed, and it can
- * take another path. Thus no edit of the second run is the rerun of an edit of the first one.
+ * A script is no such call: its second run reads the draft that its first run changed, and it can take another path. Thus
+ * each run of a script claims the session (`refuseSecondRunOf`), and the changes of a script join the row of its claim. A
+ * script whose earlier run changed the session does not run again, and a run that lost the claim changes nothing more.
  */
 
 import { err, ok, type Result } from "neverthrow";
@@ -59,8 +60,9 @@ import { finishDraft, type FinishGap } from "../../report-model/draft-finish.js"
 import { AuthoringBlockSchema } from "../../report-model/authoring-grammar.js";
 import type { DraftBlock, DraftDocument } from "../../report-model/draft.js";
 import type { ReportSnapshot } from "../../report-model/reference-resolver.js";
-import type { AuthoringCall, DerivationRecord, RenderedView } from "../../state/report-session-state.js";
+import type { AuthoringCall, DerivationRecord, RenderedView, ScriptChange } from "../../state/report-session-state.js";
 import { defineTool, type Tool, type ToolContext, type ToolError } from "../define-tool.js";
+import type { RefuseScript } from "../script/run-script.js";
 
 /**
  * The block payload.
@@ -227,6 +229,9 @@ function factOf(act: DraftAct, call: CallOfTool): ProvFact {
     return { type: "report_block", ...ofCall, act: BLOCK_ACTS[act.type], blockId: act.blockId, blockKind: act.blockKind };
 }
 
+/** The act as a line of the changes of a script. */
+const lineOf = (act: DraftAct): string => (act.type === "set-title" ? act.type : `${act.type} ${act.blockId}`);
+
 /** What a stored result carries beside the landing. The harness wrote each event, thus a check of the event type is enough. */
 const StoredEventsSchema = z.object({
     events: z.array(z.custom<DraftAct>((value) => z.object({ type: z.string() }).safeParse(value).success)),
@@ -333,12 +338,14 @@ export type SessionStateLoad =
 
 /**
  * The outcome of a gateway persist. `conflict` means that a concurrent turn landed first. `replayed` means
- * that an earlier run of the call landed, and it carries the stored result of that run.
+ * that an earlier run of the call landed, and it carries the stored result of that run. `taken-over` means that
+ * the script has no claim for this run, thus the persist wrote nothing.
  */
 export type SessionStatePersist =
     | { outcome: "persisted" }
     | { outcome: "conflict" }
     | { outcome: "replayed"; landed: unknown }
+    | { outcome: "taken-over" }
     | { outcome: "failed"; detail: string };
 
 /**
@@ -359,8 +366,17 @@ export type StampResult = { outcome: "stamped" } | { outcome: "absent" } | { out
 export type ReportSessionStateGateway = {
     /** `session` reads the files of the analysis when the load pins the snapshot. With `callKey`, the found load carries what an earlier run of that call stored. */
     load(threadId: string, session: AgentSession, callKey?: string): Promise<SessionStateLoad>;
-    /** A persist with a `call` stores the result of the call in the transaction of the document. */
+    /** A persist with a `call` stores the result of the call, or the changes of a script, in the transaction of the document. */
     persist(threadId: string, document: DraftDocument, expected: SessionStateToken, call?: AuthoringCall): Promise<SessionStatePersist>;
+    /**
+     * Gives the session to one run of a script, and gives the changes that the earlier runs of the call `key` landed. From then on, no
+     * earlier run can change the session.
+     */
+    claimScript(
+        threadId: string,
+        key: string,
+        run: string,
+    ): Promise<{ outcome: "claimed"; changes: readonly string[] } | { outcome: "failed"; detail: string }>;
     /**
      * Save the view of a finished draft with the hash of that draft. A draft that changed after `expected` gives `conflict`. `also`
      * runs in the transaction of the save, and its `err` rolls the save back.
@@ -706,6 +722,51 @@ export type ReportAuthoringToolDeps = {
 type OpenedMutation = OpenedThread & { readonly ctx: ToolContext };
 
 /**
+ * The error of a change by a run of a script that a later run of the same call replaced. Each call gets an object of its own, because
+ * `withCallRecordOnFailure` puts the record of the call on it.
+ */
+export function scriptTakenOver(): ToolError {
+    return {
+        error: "The host started this script again, thus this run can change nothing more. Read the report, and make in a new call only what is not there",
+        retryable: false,
+    };
+}
+
+/** The run of the script that makes a call. Outside a workflow nothing runs again, and there is none. */
+export function scriptRunOf({ turn, script }: Pick<ToolContext, "turn" | "script">): Pick<ScriptChange, "key" | "run"> | undefined {
+    const key = script && turnCallKey({ turn, invocationId: script.callId });
+    return script === undefined || key === undefined ? undefined : { key, run: script.run };
+}
+
+/**
+ * Claims the session for a run of a script, and refuses the run when an earlier one changed the session: an edit of the report, or a
+ * derived table. A second run would read that change as if it was there before the script, thus it can take another path and leave out an
+ * edit with no error. An earlier run that still lives lost its claim, thus the list of the error has each change that it made.
+ */
+export function refuseSecondRunOf(gateway: ReportSessionStateGateway): RefuseScript {
+    const unknown = (cause: string): ToolError => ({
+        error:
+            "The host cannot tell whether an earlier run of this script changed the report, thus the script did not run. " +
+            `Read the report before you make the script again. The cause: ${cause}`,
+        retryable: true,
+    });
+    return async (ctx, run) => {
+        const key = turnCallKey(ctx);
+        if (key === undefined) return undefined;
+        const opened = await openReportThread(gateway, ctx.session);
+        // Each other refusal means that the thread has no draft for this session, thus no run can change one.
+        if (opened.isErr()) return opened.error.reason === "state-unavailable" ? unknown(opened.error.detail) : undefined;
+        const claimed = await gateway.claimScript(opened.value.threadId, key, run);
+        if (claimed.outcome === "failed") return unknown(claimed.detail);
+        if (claimed.changes.length === 0) return undefined;
+        const error =
+            "An earlier run of this script gave no result, and the report session has what that run changed. Thus the script did not run again. " +
+            `Read the report, and make in a new call only what is not there. The changes of that run: ${claimed.changes.join(", ")}`;
+        return { error, retryable: false };
+    };
+}
+
+/**
  * Make the eight authoring tools over a session-state gateway.
  *
  * Each tool reads the thread id from the scope of the call, and it loads the state of that thread through
@@ -790,9 +851,10 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
         // A call that can have no fact throws here, before its act.
         const facts = provRecorder && logged(previous, next).map((act) => factOf(act, ctx));
         const also = facts && ((client: TransactionQuerier) => provRecorder.recordIn(client, facts));
+        const script = scriptRunOf(ctx);
         const key = turnCallKey(ctx);
-        const stored = ctx.script === undefined ? { ...landed, events: observed } : undefined;
-        const call = key === undefined || (stored === undefined && also === undefined) ? undefined : { key, result: stored, also };
+        const ofModel = key === undefined ? undefined : { key, result: { ...landed, events: observed }, also };
+        const call = script === undefined ? ofModel : { ...script, changes: observed.map(lineOf), also };
         const persisted = await gateway.persist(opened.threadId, next, opened.token, call);
         if (persisted.outcome === "conflict") {
             return ok(refuse({ reason: "stale-state", detail: "another turn changed the report since this turn read it, thus read the state again" }));
@@ -802,6 +864,9 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
         }
         if (persisted.outcome === "replayed") {
             return replayed(persisted.landed, ctx);
+        }
+        if (persisted.outcome === "taken-over") {
+            return err(scriptTakenOver());
         }
         for (const event of observed) {
             observe({ ...event, by: ctx.by }, ctx.session);

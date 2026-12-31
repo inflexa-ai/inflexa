@@ -607,7 +607,13 @@ export function withRunScript(agent: AgentDefinition, logger?: Logger, turnFiles
         ...agent,
         tools: [
             ...agent.tools,
-            createRunScriptTool(scriptTools, agent.scriptRuntime, { scratch: agent.scriptScratch, logger, isFatal: isFatalToolError, turnFiles }),
+            createRunScriptTool(scriptTools, agent.scriptRuntime, {
+                scratch: agent.scriptScratch,
+                refuseScript: agent.refuseScript,
+                logger,
+                isFatal: isFatalToolError,
+                turnFiles,
+            }),
         ],
     };
 }

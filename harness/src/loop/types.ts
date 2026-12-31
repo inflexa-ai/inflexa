@@ -10,7 +10,7 @@ import type { AttachedReference } from "../contracts/turn-references.js";
 import type { ChatStreamEvent, ProviderOptions } from "../providers/types.js";
 import type { Tool } from "../tools/define-tool.js";
 import type { CompactionRules } from "./compaction.js";
-import type { ScriptRuntime } from "../tools/script/run-script.js";
+import type { RefuseScript, ScriptRuntime } from "../tools/script/run-script.js";
 import type { ScriptScratch } from "../tools/script/scratch.js";
 
 /**
@@ -34,9 +34,14 @@ export type AgentDefinition = {
      * declares only `run_script`, with one catalog line for each of them, thus their full descriptions stay out of
      * the context until a script asks for one. Each must ask no approval and start no workflow, because a script runs
      * as one step. A step that did not complete runs its script again, thus a tool that writes must accept the same
-     * write again. Absent or empty: the agent has no `run_script`.
+     * write again, or `refuseScript` must stop the second run. Absent or empty: the agent has no `run_script`.
      */
     readonly scriptTools?: readonly Tool[];
+    /**
+     * Asked before each script. An error that it gives is the result of the call, and the script does not run. The edits of a report and
+     * `write_derived` need `refuseSecondRunOf` here, because a run of a script with no claim changes nothing.
+     */
+    readonly refuseScript?: RefuseScript;
     /** Where the VM of `run_script` comes from. Absent: the VM loads from `node_modules`. */
     readonly scriptRuntime?: ScriptRuntime;
     /** The scratch directory of the scripts of the agent. Absent: no script is saved, and no script writes a file. */

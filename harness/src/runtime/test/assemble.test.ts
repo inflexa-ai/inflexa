@@ -445,7 +445,7 @@ describe("the items of the session files of the composition", () => {
 
             const written = await writeDerived.execute(
                 { name: "by_group.csv", rows: [{ group: "a", n: 1 }], inputs: [] },
-                { ...ctx, session, script: { code: "derive()" } },
+                { ...ctx, session, script: { code: "derive()", callId: ctx.invocationId, run: "run-1" } },
             );
 
             expect(written.isOk()).toBe(true);

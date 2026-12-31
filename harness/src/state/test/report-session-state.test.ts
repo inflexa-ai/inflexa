@@ -8,8 +8,8 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import { okAsync, type ResultAsync } from "neverthrow";
-import type { Pool, PoolClient } from "pg";
+import { okAsync, type Result, type ResultAsync } from "neverthrow";
+import { Pool, type PoolClient } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import type { ReportView } from "../../contracts/report-view.js";
@@ -673,6 +673,11 @@ describe("a function that an act of a report session runs in its transaction", (
         (thread = threadId): Act =>
         (also, of = store) =>
             of.appendDerivation(thread, table, also);
+    /** A record of a run that has the claim of its script. */
+    const appendOfScript: Act = (also, of = store) =>
+        store
+            .claimScript(threadId, "turn-1:c1", "run-1")
+            .andThen(() => of.appendDerivation(threadId, table, also, { key: "turn-1:c1", run: "run-1", changes: ["derive a table"] }));
     const save =
         (thread = threadId): Act =>
         (also, of = store) =>
@@ -784,15 +789,6 @@ describe("a function that an act of a report session runs in its transaction", (
         expect(await rowsOfSession()).toEqual(before);
     });
 
-    it("runs for a call that stores no result", async () => {
-        const call = { key: "turn-1:c1:1", also: (client: TransactionQuerier) => writeNote(client, "an edit of a script") };
-
-        expect((await store.persistDocument({ threadId, document: validDraftDocument, expected: null, call }))._unsafeUnwrap()).toBe("persisted");
-
-        expect(await notesOf(pool)).toEqual(["an edit of a script"]);
-        expect((await store.readCallResult(threadId, "turn-1:c1:1"))._unsafeUnwrap()).toBeNull();
-    });
-
     it.each([
         ["two runs of one persist", ["persisted", "replayed"], persist("turn-1:c1"), persist("turn-1:c1")],
         ["the persists of two calls", ["conflict", "persisted"], persist("turn-1:c1"), persist("turn-1:c2")],
@@ -815,6 +811,8 @@ describe("a function that an act of a report session runs in its transaction", (
         ["a view", "stamped", save(), { connects: 0, statements: 1 }],
         // The transaction of the stored result: BEGIN, the lock, the document, the result, and COMMIT.
         ["a persist with a call", "persisted", persist("turn-1:c1"), { connects: 1, statements: 5 }],
+        // The transaction of the line of the script: BEGIN, the record, the line, and COMMIT.
+        ["a record of a script", "appended", appendOfScript, { connects: 1, statements: 4 }],
     ] as const)("costs nothing when it is absent: %s", async (_name, outcome, act, asks) => {
         const asked = { connects: 0, statements: 0 };
         const counted = (querier: Querier): Querier => ({
@@ -835,5 +833,224 @@ describe("a function that an act of a report session runs in its transaction", (
         expect((await act(undefined, createReportSessionStateStore({ pool: countingPool })))._unsafeUnwrap()).toBe(outcome);
 
         expect(asked).toEqual(asks);
+    });
+});
+
+describe("the runs of a script of a report session", () => {
+    const threadId = "thread-script";
+    const analysisId = "analysis-script";
+    const KEY = "turn-1:c1";
+
+    let pool: Pool;
+    let drop: () => Promise<void>;
+    let store: ReportSessionStateStore;
+
+    beforeEach(async () => {
+        ({ pool, drop } = await withSchema("report_session_script"));
+        await makeNotes(pool);
+        store = createReportSessionStateStore({ pool });
+        (await store.writeSnapshot({ threadId, analysisId, snapshot: citedSnapshot }))._unsafeUnwrap();
+    });
+
+    afterEach(async () => {
+        await drop();
+    });
+
+    type Act = (run: string, name: string, also?: AlsoWrite, of?: ReportSessionStateStore) => Promise<Result<string, DbError>>;
+
+    /** Give the draft the title `name`, as the run reads it now. */
+    const edit: Act = async (run, name, also, of = store) => {
+        const expected = (await store.readState(threadId))._unsafeUnwrap()?.document ?? null;
+        return of.persistDocument({
+            threadId,
+            document: { ...validDraftDocument, title: name },
+            expected,
+            call: { key: KEY, run, changes: [`edit ${name}`], also },
+        });
+    };
+
+    const derive: Act = async (run, name, also, of = store) => {
+        const record: DerivationRecord = { outputPath: name, outputHash: "sha256:a", sources: [], scriptHash: "sha256:script", script: "import pandas\n" };
+        return of.appendDerivation(threadId, record, also, { key: KEY, run, changes: [`derive ${name}`] });
+    };
+
+    const claim = async (run: string, of = store): Promise<readonly string[]> => (await of.claimScript(threadId, KEY, run))._unsafeUnwrap();
+
+    /** What the acts of the scripts left: the title, the derived tables, and the stored rows. */
+    async function left() {
+        const state = (await store.readState(threadId))._unsafeUnwrap();
+        const { rows } = await pool.query<{ result: unknown }>("SELECT result FROM cortex_authoring_results ORDER BY call_key");
+        return { title: state?.document?.title, tables: state?.derivations.map(({ outputPath }) => outputPath), stored: rows.map(({ result }) => result) };
+    }
+
+    /** A store whose transactions stay open before their `COMMIT` until a different backend waits for them. `start` makes that backend. */
+    function heldOpen(start: () => void): ReportSessionStateStore {
+        const connect: Connectable["connect"] = async () => {
+            const client = await pool.connect();
+            const query: TransactionQuerier["query"] = async (text, values) => {
+                if (text === "COMMIT") (await holdUntilBlocked(pool, client, start))._unsafeUnwrap();
+                return client.query(text, values);
+            };
+            return { query, release: (destroy) => client.release(destroy) };
+        };
+        return createReportSessionStateStore({ pool: Object.assign(new Pool(), { connect }) });
+    }
+
+    it("gives no changes to the first run, and each landed change to each later run, in the order of the landings", async () => {
+        expect(await claim("run-1")).toEqual([]);
+        expect((await edit("run-1", "one"))._unsafeUnwrap()).toBe("persisted");
+        expect((await derive("run-1", "a.csv"))._unsafeUnwrap()).toBe("appended");
+        expect((await edit("run-1", "two"))._unsafeUnwrap()).toBe("persisted");
+
+        const changes = ["edit one", "derive a.csv", "edit two"];
+        expect(await claim("run-2")).toEqual(changes);
+        expect(await claim("run-3")).toEqual(changes);
+
+        expect((await store.claimScript(threadId, "turn-1:c2", "run-4"))._unsafeUnwrap()).toEqual([]);
+        expect((await left()).stored).toEqual([
+            { run: "run-3", changes },
+            { run: "run-4", changes: [] },
+        ]);
+    });
+
+    describe.each([
+        { name: "an edit", act: edit, done: "persisted", change: "edit" },
+        { name: "a derived table", act: derive, done: "appended", change: "derive" },
+    ])("$name", ({ act, done, change }) => {
+        it.each([
+            ["with a function in its transaction", (client: TransactionQuerier) => writeNote(client, "landed")],
+            ["alone", undefined],
+        ] as const)("lands nothing for a run that lost its claim, %s", async (_name, also) => {
+            await claim("run-1");
+            expect((await act("run-1", "kept", also))._unsafeUnwrap()).toBe(done);
+            await claim("run-2");
+            const [before, notes] = [await left(), await notesOf(pool)];
+
+            expect((await act("run-1", "lost", also))._unsafeUnwrap()).toBe("taken-over");
+
+            expect([await left(), await notesOf(pool)]).toEqual([before, notes]);
+            expect((await act("run-2", "lost", also))._unsafeUnwrap()).toBe(done);
+            expect(await claim("run-3")).toEqual([`${change} kept`, `${change} lost`]);
+        });
+
+        it("lands nothing for a run that has no claim", async () => {
+            const before = await left();
+
+            expect((await act("run-1", "lost"))._unsafeUnwrap()).toBe("taken-over");
+
+            expect(await left()).toEqual(before);
+        });
+
+        it("keeps no change when the function in its transaction fails", async () => {
+            await claim("run-1");
+            const before = await left();
+
+            expect((await act("run-1", "lost", (client) => writeNoteAndFail(client, "lost")))._unsafeUnwrapErr()).toBe(REFUSED);
+
+            expect([await left(), await notesOf(pool)]).toEqual([before, []]);
+            expect((await act("run-1", "kept"))._unsafeUnwrap()).toBe(done);
+            expect(await claim("run-2")).toEqual([`${change} kept`]);
+        });
+
+        it("is in the list of a claim that started while it was open", async () => {
+            const strict = createReportSessionStateStore({ pool: strictPool(pool) });
+            await claim("run-1");
+            const claims: Promise<readonly string[]>[] = [];
+
+            const landed = await act("run-1", "open", (client) => holdUntilBlocked(pool, client, () => claims.push(claim("run-2", strict))));
+
+            expect(landed._unsafeUnwrap()).toBe(done);
+            expect(await Promise.all(claims)).toEqual([[`${change} open`]]);
+        });
+
+        it("lands nothing when it waited for the claim of a later run", async () => {
+            const strict = createReportSessionStateStore({ pool: strictPool(pool) });
+            await claim("run-1");
+            const before = await left();
+            const late: ReturnType<Act>[] = [];
+
+            const changes = await claim(
+                "run-2",
+                heldOpen(() => late.push(act("run-1", "late", (client) => writeNote(client, "late"), strict))),
+            );
+
+            expect(changes).toEqual([]);
+            expect((await Promise.all(late)).map((outcome) => outcome._unsafeUnwrap())).toEqual(["taken-over"]);
+            expect([await left(), await notesOf(pool)]).toEqual([{ ...before, stored: [{ run: "run-2", changes: [] }] }, []]);
+        });
+    });
+
+    it.each([
+        [
+            "an edit whose draft changed",
+            "conflict",
+            () => store.persistDocument({ threadId, document: validDraftDocument, expected: null, call: ofRun("edit stale") }),
+        ],
+        ["a second record of one output path", "duplicate", () => derive("run-1", "a.csv")],
+        [
+            "an edit of an absent thread",
+            "absent",
+            () => store.persistDocument({ threadId: "thread-none", document: validDraftDocument, expected: null, call: ofRun("edit none") }),
+        ],
+    ] as const)("keeps no change for %s: %s", async (_name, outcome, act) => {
+        await claim("run-1");
+        (await edit("run-1", "one"))._unsafeUnwrap();
+        (await derive("run-1", "a.csv"))._unsafeUnwrap();
+        const before = await left();
+
+        expect((await act())._unsafeUnwrap()).toBe(outcome);
+
+        expect(await left()).toEqual(before);
+    });
+
+    function ofRun(change: string) {
+        return { key: KEY, run: "run-1", changes: [change] };
+    }
+
+    it("gives the session to the last one of two runs that start at the same time", async () => {
+        const claims: Promise<readonly string[]>[] = [];
+        const strict = createReportSessionStateStore({ pool: strictPool(pool) });
+
+        expect(
+            await claim(
+                "run-1",
+                heldOpen(() => claims.push(claim("run-2", strict))),
+            ),
+        ).toEqual([]);
+
+        expect(await Promise.all(claims)).toEqual([[]]);
+        expect((await edit("run-1", "first"))._unsafeUnwrap()).toBe("taken-over");
+        expect((await edit("run-2", "second"))._unsafeUnwrap()).toBe("persisted");
+    });
+
+    it("gives an empty list and keeps no claim for a thread with no row", async () => {
+        expect((await store.claimScript("thread-none", KEY, "run-1"))._unsafeUnwrap()).toEqual([]);
+
+        expect((await left()).stored).toEqual([]);
+    });
+
+    it("refuses a claim of the stored result of a direct call, and keeps that result", async () => {
+        const call = { key: KEY, result: { landed: 1 } };
+        (await store.persistDocument({ threadId, document: validDraftDocument, expected: null, call }))._unsafeUnwrap();
+
+        const failure = (await store.claimScript(threadId, KEY, "run-1"))._unsafeUnwrapErr();
+
+        expect(failure).toMatchObject({ type: "mutation_failed", op: "report-session-state.claimScript", cause: { name: "ZodError" } });
+        expect(canPassLater(failure)).toBe(false);
+        expect((await left()).stored).toEqual([call.result]);
+    });
+
+    it("fails with an error that can pass later when an open edit does not end", async () => {
+        const holder = await begin(pool);
+        try {
+            await holder.client.query("SELECT FROM cortex_report_session_state FOR UPDATE");
+
+            const failure = (await createReportSessionStateStore({ pool: impatientPool(pool) }).claimScript(threadId, KEY, "run-1"))._unsafeUnwrapErr();
+
+            expect(failure).toMatchObject({ type: "mutation_failed", op: "report-session-state.claimScript", cause: { code: "55P03" } });
+            expect(canPassLater(failure)).toBe(true);
+        } finally {
+            holder.client.release(true);
+        }
     });
 });

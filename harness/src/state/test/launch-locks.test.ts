@@ -613,4 +613,43 @@ describe("lockForLaunch and the purge of the analysis", () => {
             await purged;
             expect(await leftOfReport(analysisId)).toEqual({ sessions: 0, results: 0 });
         }));
+
+    /** `client`, whose `COMMIT` waits until `start` made a different backend wait for its transaction. */
+    function openUntilBlocked(client: PoolClient, start: () => void): TransactionQuerier {
+        return {
+            query: async (queryTextOrConfig, values) => {
+                if (queryTextOrConfig === "COMMIT") await awaitOk(holdUntilBlocked(pool, client, start));
+                return client.query(queryTextOrConfig, values);
+            },
+        };
+    }
+
+    it("leaves no claim of a script that is open when the purge starts", () =>
+        inTransactions(async () => {
+            const { analysisId } = (await seedAnalysis("failed")).plan;
+            const threadId = `report-${analysisId}`;
+            await pool.query("INSERT INTO cortex_report_session_state (thread_id, analysis_id) VALUES ($1, $2)", [threadId, analysisId]);
+            await first.query("ROLLBACK");
+            const purged: Promise<unknown>[] = [];
+            const open = openUntilBlocked(first, () => purged.push(awaitOk(purge(analysisId))));
+            expect(await awaitOk(createReportSessionStateStore({ pool: poolOn(open) }).claimScript(threadId, "turn-1:c1", "run-1"))).toEqual([]);
+            await Promise.all(purged);
+            expect(purged).toHaveLength(1);
+            expect(await leftOfReport(analysisId)).toEqual({ sessions: 0, results: 0 });
+        }));
+
+    it("leaves no claim of a script that starts while the purge is open", () =>
+        inTransactions(async () => {
+            const { analysisId } = (await seedAnalysis("failed")).plan;
+            const threadId = `report-${analysisId}`;
+            await pool.query("INSERT INTO cortex_report_session_state (thread_id, analysis_id) VALUES ($1, $2)", [threadId, analysisId]);
+            await first.query("ROLLBACK");
+            const claims: Promise<readonly string[]>[] = [];
+            const open = openUntilBlocked(first, () =>
+                claims.push(awaitOk(createReportSessionStateStore({ pool }).claimScript(threadId, "turn-1:c1", "run-1"))),
+            );
+            await awaitOk(createAnalysisPurge({ pool: poolOn(open), workflows: NO_WORKFLOWS }).purgeAnalysis(analysisId));
+            expect(await Promise.all(claims)).toEqual([[]]);
+            expect(await leftOfReport(analysisId)).toEqual({ sessions: 0, results: 0 });
+        }));
 });
