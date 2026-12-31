@@ -110,11 +110,13 @@ export const MAX_VIEW_TEXT_CHARS = 8_000;
 /** The JSON text of a view that the check reads. A longer one keeps its screen only. */
 const MAX_VIEW_READ_CHARS = 64 * 1024;
 const MAX_VIEW_CUTS = 32;
-const MAX_MATCHED_COLUMNS = 32;
+/** The most matched columns of a comparison in a message. */
+export const MAX_MATCHED_COLUMNS = 32;
 
 const EARLIER_NOTES = "earlier notes on what is cut";
 export const UNSAFE_NOTE = "each part with a credential or a control character";
 export const UNSAFE_VIEW_NOTE = "the whole view: it holds a credential or a control character";
+const NEWER_NOTE = "a member of the app that this server does not know";
 const UNREAD_NOTE = "the open tab: this server cannot read its view";
 const COMPARE_NOTE = "the second side of the comparison";
 const SELECTION_NOTE = "the selection";
@@ -125,6 +127,7 @@ const NOTES: ReadonlySet<string> = new Set([
     UNSAFE_NOTE,
     UNSAFE_VIEW_NOTE,
     UNREAD_NOTE,
+    NEWER_NOTE,
     COMPARE_NOTE,
     SELECTION_NOTE,
     ...ViewSchema.options.map(({ shape }) => tabNote(shape.kind.value)),
@@ -132,7 +135,13 @@ const NOTES: ReadonlySet<string> = new Set([
     "the names of the cells: the selection names their largest groups",
 ]);
 
-const COUNTED_NOTES = ["the hidden columns", "the labels of the points", "the names of the selection", "the names of the columns for a person"] as const;
+const COUNTED_NOTES = [
+    "the hidden columns",
+    "the labels of the points",
+    "the names of the selection",
+    "the names of the columns for a person",
+    "the matched columns",
+] as const;
 type CountedNote = (typeof COUNTED_NOTES)[number];
 
 const countNote = (what: CountedNote, shown: number, total: number): string => `${what}: ${String(shown)} of ${String(total)}`;
@@ -224,11 +233,16 @@ export const withCuts = (view: ViewTurnReference, cuts: readonly string[]): View
     cut: [...new Set([...cuts, ...view.cut])].slice(0, MAX_VIEW_CUTS),
 });
 
-/** The part of a view reference that this build reads, or `undefined` when it reads none. */
+/**
+ * The part of a view reference that this build reads, or `undefined` when it reads none. A member of a newer app beside the
+ * tab goes alone. One inside the tab takes the tab with it, because it can turn the meaning of a filter around.
+ */
 function readableView(entry: Record<string, unknown>): ViewTurnReference | undefined {
-    if (measureJson(entry, MAX_VIEW_READ_CHARS, "exact").kind === "within") {
-        const whole = ViewTurnReferenceSchema.safeParse(entry);
-        if (whole.success) return whole.data;
+    const known = Object.fromEntries(Object.entries(entry).filter(([name]) => Object.hasOwn(ViewTurnReferenceSchema.shape, name)));
+    if (measureJson(known, MAX_VIEW_READ_CHARS, "exact").kind === "within") {
+        const whole = ViewTurnReferenceSchema.safeParse(known);
+        const isNewer = Object.keys(known).length < Object.keys(entry).length;
+        if (whole.success) return isNewer ? withCuts(whole.data, [NEWER_NOTE]) : whole.data;
     }
     const screen = ViewTurnReferenceSchema.safeParse({ kind: "view", version: VIEW_VERSION, screen: entry.screen });
     return screen.success ? withCuts(screen.data, [UNREAD_NOTE]) : undefined;

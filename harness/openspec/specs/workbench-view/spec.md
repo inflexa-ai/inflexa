@@ -125,6 +125,16 @@ A view MUST NOT refuse a message, whatever its size and its depth are. The reade
 - **WHEN** a message comes with a view of a version that the host does not know
 - **THEN** the turn starts, and the note says that the server cannot read the open tab
 
+#### Scenario: A member beside the open tab of a newer app
+
+- **WHEN** a message comes with a view that has a member beside the open tab, and the host does not know the member
+- **THEN** the open tab stays, the member goes, and a note says so
+
+#### Scenario: A member inside the open tab of a newer app
+
+- **WHEN** a message comes with an open tab that has a member that the host does not know
+- **THEN** the note says that the server cannot read the open tab, because the member can turn the meaning of a filter around
+
 #### Scenario: Two views in one message
 
 - **WHEN** the first view of a message has no screen, and a second view is correct
@@ -359,7 +369,7 @@ The files of a view MUST include its table of tests. A person who cannot read th
 
 ### Requirement: The notes of a view are a closed list
 
-Each note in `cut` MUST be one of the notes that the contract lists, and only a note about a list of names has a count. The list holds a note for each part that the limit removes, for an unsafe text, for an open tab that the host cannot read, for a chart that the agent drew in an earlier message, for the names of selected cells, and for earlier notes. Thus the files of the open tab decide each text of a view that names a file.
+Each note in `cut` MUST be one of the notes that the contract lists, and only a note about a list of names has a count. The list holds a note for each part that the limit removes, for an unsafe text, for an open tab that the host cannot read, for a member of the app that the host does not know, for the matched columns past the limit, for a chart that the agent drew in an earlier message, for the names of selected cells, and for earlier notes. Thus the files of the open tab decide each text of a view that names a file.
 
 #### Scenario: A note with a count
 

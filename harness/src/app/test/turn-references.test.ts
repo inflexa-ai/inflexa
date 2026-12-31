@@ -584,6 +584,29 @@ describe("the view of the app", () => {
         });
     });
 
+    describe("scenario: An app that is newer than its server", () => {
+        it("keeps the open tab without the member that the server does not know, and says so", () => {
+            const view = checked(viewOf(table(), { showsBeside: true, later: { secret } }));
+
+            expect(view).toMatchObject({
+                active: { tab: "tab-1", view: { chart } },
+                showsBeside: true,
+                cut: ["a member of the app that this server does not know"],
+            });
+            expect(JSON.stringify(view)).not.toContain("later");
+        });
+
+        it.each([
+            ["a wrong value of a known member", { showsBeside: "yes" }],
+            ["an unknown member inside the tab", { active: { tab: "tab-1", view: table(), later: true } }],
+        ])("still reads no tab with %s", (_name, members) => {
+            const view = checked(viewOf(table(), { ...members, later: true }));
+
+            expect(view.active).toBeUndefined();
+            expect(view.cut).toEqual(["the open tab: this server cannot read its view"]);
+        });
+    });
+
     it("scenario: An app with no open tab", () => {
         const record = formatOpenView(ViewTurnReferenceSchema.parse({ kind: "view", version: 1, screen: { theme: "light", width: 800, height: 600 } }));
 
@@ -956,6 +979,7 @@ describe("the view of the app", () => {
             "the names of the selection: 50 of 412",
             "the labels of the points: 0 of 50",
             "the open tab, a view of the kind table",
+            "the matched columns: 32 of 40",
         ];
         const free = ["lost-cohort.csv", "the names of the selection: TP53", "the names of the selection: 50 of 412 of lost-cohort.csv"];
 
@@ -1025,10 +1049,8 @@ describe("the view of the app", () => {
     it("of a newer app says that the server cannot read it", () => {
         const newer = checked({ ...viewOf(table()), version: 2 });
         const strange = checked(viewOf(table(), { active: { tab: "tab-1", view: { kind: "hologram" } } }));
-        const wider = checked(viewOf(table(), { others: ["qc.csv"] }));
 
-        for (const view of [newer, strange, wider]) {
-            expect(JSON.stringify(view)).not.toContain("qc.csv");
+        for (const view of [newer, strange]) {
             expect(view.active).toBeUndefined();
             expect(view.cut).toEqual(["the open tab: this server cannot read its view"]);
         }
