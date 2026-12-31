@@ -804,3 +804,12 @@ One question to the data reader takes one outline. `measure_rows` and `measure_i
 #### Scenario: A shape with many outlines
 - **WHEN** a script gives a shape with two outlines to `measure_rows` or to `measure_image`
 - **THEN** the call fails, the error names the two outlines, and the data reader gets no read
+
+### Requirement: A script waits for the file writes that it started
+
+A script MUST NOT have a result before each call of a tool that writes files, which the script started, has ended. A derived file and a chart are files too. This is also true for a call that the script did not wait for, and for a script that failed or that a stop cut. After the script has a result, nothing runs such a write again.
+
+#### Scenario: A write with no wait
+
+- **WHEN** a script starts a `write_file` call, does not wait for it, and returns
+- **THEN** the result of the script comes after the end of the write
