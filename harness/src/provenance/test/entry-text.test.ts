@@ -385,7 +385,7 @@ test("a setting with the name of a secret loses its value, and each other text o
     const setting = { source: "caller", lines: [3] };
     const render = {
         template: "t@1",
-        label: "T",
+        label: "DE of https://ana:hunter2x9@h/db",
         settings: [
             { ...setting, name: "db_password", value: "hunter2x9" },
             { ...setting, name: "api_token", value: 1234 },
@@ -396,7 +396,10 @@ test("a setting with the name of a secret loses its value, and each other text o
             { ...setting, name: "paired", value: false },
             { ...setting, name: "token" },
         ],
-        overrides: [{ slot: "db_url", reason: "password=hunter2x9 is the new one" }],
+        overrides: [
+            { slot: "db_url", reason: "password=hunter2x9 is the new one" },
+            { slot: "token=hunter2x9", reason: "" },
+        ],
     };
 
     const shown = entryTemplate(render);
@@ -411,8 +414,11 @@ test("a setting with the name of a secret loses its value, and each other text o
         false,
         undefined,
     ]);
-    expect(shown.overrides).toEqual([{ slot: "db_url", reason: `password=${MARKER}` }]);
-    expect({ ...shown, settings: [], overrides: [] }).toEqual({ ...render, settings: [], overrides: [] });
+    expect(shown.overrides).toEqual([
+        { slot: "db_url", reason: `password=${MARKER}` },
+        { slot: `token=${MARKER}`, reason: "" },
+    ]);
+    expect({ ...shown, settings: [], overrides: [] }).toEqual({ ...render, label: `DE of https://ana:${MARKER}`, settings: [], overrides: [] });
 });
 
 test("a long text costs a time that does not grow with the square of its length", () => {

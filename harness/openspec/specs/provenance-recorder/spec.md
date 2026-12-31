@@ -685,7 +685,7 @@ For a step whose registration succeeded, the harness MUST keep one fact for each
 
 ### Requirement: A text in the log has no secret of a listed form
 
-A free text of an entry MUST have no secret of a listed form. The free texts are the words of a command, the settings and the reasons of a template, the plan summary of a run, the title of a report, and the address of a download. The count of the words of a command line MUST stay. An entry MUST NOT have the environment of a command.
+A free text of an entry MUST have no secret of a listed form. The free texts are the words of a command, the label, the settings, and the overrides of a template, the plan summary of a run, the title of a report, and the address of a download. The count of the words of a command line MUST stay. An entry MUST NOT have the environment of a command.
 
 The secret words are the ones of the shown tool calls (`tool-call-values`): a name matches when it ends with the word, whatever its case, its `_`, and its `-`. The forms are:
 
