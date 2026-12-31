@@ -96,8 +96,11 @@ export type LineageActivityNode = {
     /** Nobody recorded the model of the activity, or of one reply of a step. */
     modelRecorded?: false;
     planSummary?: string;
-    /** The render of a template, from any template source — present on the call activity that wrote a rendered script. */
-    template?: ProvTemplateRender;
+    /**
+     * The render of a template, from any template source — present on the call activity that wrote a rendered script. It has no label
+     * when the host left the label out.
+     */
+    template?: Omit<ProvTemplateRender, "label"> & { label?: string };
 } & LeftOut;
 
 export type LineageAgentKind = "system" | "user" | "model";
@@ -367,16 +370,16 @@ function attrJson<T>(record: ProvRecord, name: string, schema: z.ZodType<T>): T 
 }
 
 /** The render facts of a call activity that wrote a rendered script, or `undefined` for each other activity. */
-function templateOf(record: ProvRecord): ProvTemplateRender | undefined {
+function templateOf(record: ProvRecord): LineageActivityNode["template"] {
     const template = attrString(record, "template");
-    const label = attrString(record, "templateLabel");
-    if (template === undefined || label === undefined) return undefined;
-    const render: ProvTemplateRender = {
+    if (template === undefined) return undefined;
+    const render: LineageActivityNode["template"] = {
         template,
-        label,
         settings: attrJson(record, "templateSettings", TemplateSettingsSchema) ?? [],
         overrides: attrJson(record, "templateOverrides", TemplateOverridesSchema) ?? [],
     };
+    const label = attrString(record, "templateLabel");
+    if (label !== undefined) render.label = label;
     const methodId = attrString(record, "method");
     const methodLabel = attrString(record, "methodLabel");
     if (methodId !== undefined && methodLabel !== undefined) render.method = { id: methodId, label: methodLabel };

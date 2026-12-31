@@ -497,6 +497,13 @@ and the hash.
 - **WHEN** `deriveLineageModel` runs
 - **THEN** the call node has no settings, and its `leftOut` has `inflexa:templateSettings`
 
+#### Scenario: The label of a template is left out
+
+- **GIVEN** a delta of a call that rendered `custom/my-de@1`, with a filter that leaves out the label
+- **WHEN** `deriveLineageModel` runs
+- **THEN** the call node has the template `custom/my-de@1` with its settings, its overrides, and its
+  method, it has no label, and its `leftOut` has `inflexa:templateLabel`
+
 ### Requirement: The kernel loads in browser and server runtimes
 
 Every module in the package SHALL resolve with no `node:`-prefixed import,
@@ -1202,10 +1209,10 @@ compile. A string with the mark of a text SHALL NOT compile under the key of a f
 a name, or as a part of a digest.
 
 These keys hold a text: `inflexa:command`, `inflexa:args`, `inflexa:planSummary`,
-`inflexa:templateSettings`, `inflexa:templateOverrides`, `inflexa:title`, `inflexa:url`,
-`inflexa:name`, `inflexa:slug`, and the `prov:label` of an `inflexa:DownloadSource`. The
-name of a file, a script, a step, a block of a report, a template, a repository, a
-dataset, and a program is a name.
+`inflexa:templateLabel`, `inflexa:templateSettings`, `inflexa:templateOverrides`,
+`inflexa:title`, `inflexa:url`, `inflexa:name`, `inflexa:slug`, and the `prov:label` of an
+`inflexa:DownloadSource`. The name of a file, a script, a step, a block of a report, a
+repository, a dataset, and a program is a name, and so is the id of a template.
 
 #### Scenario: A new key
 

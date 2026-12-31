@@ -467,6 +467,7 @@ export const keepNoText: PhiFilter = {
         "inflexa:name": leaveOut,
         "inflexa:planSummary": leaveOut,
         "inflexa:slug": leaveOut,
+        "inflexa:templateLabel": leaveOut,
         "inflexa:templateOverrides": leaveOut,
         "inflexa:templateSettings": leaveOut,
         "inflexa:title": leaveOut,

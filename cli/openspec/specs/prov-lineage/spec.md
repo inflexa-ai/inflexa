@@ -174,7 +174,7 @@ direction. When several entities resolve from one reference, the JSON SHALL be o
 merged graph whose `roots` lists every resolved entity, and a node SHALL be marked
 `truncated` only when NO expansion of it was recorded anywhere in the walk.
 
-A file-tool node of the JSON graph MUST carry `template` when its call rendered a template: the template reference, the label, the method, the settings, the overrides, the environment match, and the snapshot digest when the template source has releases. A template can come from any template source.
+A file-tool node of the JSON graph MUST carry `template` when its call rendered a template: the template reference, the label when the document has it, the method, the settings, the overrides, the environment match, and the snapshot digest when the template source has releases. A template can come from any template source.
 
 #### Scenario: A rendered script names its template
 

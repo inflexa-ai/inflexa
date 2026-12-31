@@ -6,7 +6,6 @@ import {
     type LineageModel,
     type LineageNode,
     type LineageWalk as KernelWalk,
-    type ProvTemplateRender,
 } from "@inflexa-ai/prov-kernel";
 
 import { ASCII_DIGITS, ASCII_LOWERCASE, ASCII_UPPERCASE } from "../../lib/text.ts";
@@ -92,7 +91,7 @@ export type LineageActivity = {
     runId?: string;
     stepId?: string;
     /** The render of a template, from any template source — present on the `file_tool` call that wrote a rendered script. */
-    template?: ProvTemplateRender;
+    template?: LineageActivityNode["template"];
     files: LineageFile[];
 };
 

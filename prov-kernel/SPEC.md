@@ -908,12 +908,13 @@ these keys hold a text:
 | analysis | `inflexa:name`, `inflexa:slug` |
 | run | `inflexa:planSummary` |
 | command | `inflexa:command`, `inflexa:args` |
-| call that wrote the script of a template | `inflexa:templateSettings`, `inflexa:templateOverrides` |
+| call that wrote the script of a template | `inflexa:templateLabel`, `inflexa:templateSettings`, `inflexa:templateOverrides` |
 | `inflexa:SetReportTitle` action | `inflexa:title` |
 | download source | `inflexa:url`, `prov:label` |
 
 The `prov:label` of each other record is a name or a fact. The name of a file, a script, a step,
-a template, or a program is a name, and each log keeps it.
+or a program is a name, and each log keeps it. The id of a template is also a name. Its label is a
+text, because a person or an agent writes the label of a custom template as a free title.
 
 The filter reads the merged records of one event, after `unified()`:
 

@@ -1,5 +1,5 @@
 // Type-only: erased at compile time, thus a client that imports this file loads no kernel code.
-import type { ProvTemplateRender, VerifyResult } from "@inflexa-ai/prov-kernel";
+import type { LineageActivityNode, VerifyResult } from "@inflexa-ai/prov-kernel";
 
 /** The format of a provenance export: the signed PROV-JSON bytes, or a PROV-N rendering of them. */
 export type ProvExportFormat = "prov-json" | "prov-n";
@@ -59,7 +59,7 @@ export type LineageJsonNode =
     | { kind: "file"; path: string | null; hash: string | null; source: string | null; truncated?: true }
     | { kind: "command"; command?: string; exitCode?: number; unresolvedScript?: string; runId?: string; stepId?: string }
     /** `template` is the render of a template, from any template source, on the call that wrote a rendered script. */
-    | { kind: "file_tool"; tool?: string; runId?: string; stepId?: string; template?: ProvTemplateRender }
+    | { kind: "file_tool"; tool?: string; runId?: string; stepId?: string; template?: LineageActivityNode["template"] }
     | { kind: "step" | "activity"; runId?: string; stepId?: string }
     /** Where a downloaded file comes from: its URL, or its repository at a commit. */
     | { kind: "download_source"; label: string };
@@ -110,7 +110,7 @@ export type ProvRunFileToolEntry = {
     qn: string;
     tool?: string;
     invocationId?: string;
-    template?: ProvTemplateRender;
+    template?: LineageActivityNode["template"];
     models: string[];
     outputs: ProvRunFileEntry[];
 };
