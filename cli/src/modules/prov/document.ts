@@ -1,7 +1,7 @@
 import { randomUUIDv7 } from "bun";
-import { ok, Result } from "neverthrow";
+import { err, ok, Result } from "neverthrow";
 import type { BuiltinProvFormat } from "@inflexa-ai/tsprov";
-import { createProvDocumentModel, PROV_UNIFY_OPTIONS, type ProvSubject } from "@inflexa-ai/prov-kernel";
+import { createProvDocumentModel, PROV_UNIFY_OPTIONS, type ProvDocumentModel, type ProvSubject } from "@inflexa-ai/prov-kernel";
 import type { Analysis } from "../../types/analysis.ts";
 import type { DbError } from "../../db/errors.ts";
 import { getAnalysisProvenance } from "../../db/primary_query.ts";
@@ -33,6 +33,13 @@ export function provSubject(analysis: Analysis): ProvSubject {
     return { analysisId: analysis.id, name: analysis.name, slug: analysis.slug };
 }
 
+/** The document of the stored text `json`. A `null` text gives a document that holds only the analysis. */
+export function loadStoredDocument(analysis: Analysis, json: string | null): ReturnType<ProvDocumentModel["loadDocument"]> {
+    // The kernel takes an empty text as an absent one.
+    if (json === "") return err({ type: "prov_corrupt", cause: new Error("the stored text is empty") });
+    return provModel.loadDocument(provSubject(analysis), json);
+}
+
 /** Why a stored document did not become the text of a format. */
 export type SerializeProvenanceError =
     | DbError
@@ -40,13 +47,12 @@ export type SerializeProvenanceError =
     | { type: "unwritable_value"; cause: unknown };
 
 /**
- * Load the PROV-JSON text `json` and write it in `format`. A `null` text gives a document that holds only the
- * analysis. It uses the last-write-wins merge of the flush ({@link PROV_UNIFY_OPTIONS}), so the export and the
- * signed column resolve any re-emitted record to the same survivor.
+ * Load the stored PROV-JSON text `json` ({@link loadStoredDocument}) and write it in `format`. It uses the
+ * last-write-wins merge of the flush ({@link PROV_UNIFY_OPTIONS}), so the export and the signed column resolve any
+ * re-emitted record to the same survivor.
  */
 export function convertProvenance(analysis: Analysis, json: string | null, format: BuiltinProvFormat): Result<string, SerializeProvenanceError> {
-    return provModel
-        .loadDocument(provSubject(analysis), json)
+    return loadStoredDocument(analysis, json)
         .mapErr((e): SerializeProvenanceError => ({ type: "query_failed", op: "convertProvenance:deserialize", cause: e.cause }))
         .andThen((doc) =>
             Result.fromThrowable(
