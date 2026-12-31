@@ -1,9 +1,9 @@
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
+import { ReadSampleSchema, type ReadSample } from "../../contracts/read-sample.js";
 import type { ChartRow } from "../../report-render/chart.js";
 import { viewColumns, type ChartView } from "../../report-render/view-rows.js";
-import { ReadSampleSchema } from "../../workspace/data-reader.js";
 import type { ViewTableRows } from "../../workspace/decode-tasks.js";
 import type { ReadableFile } from "../../workspace/read-access.js";
 import type { ToolContext } from "../define-tool.js";
@@ -42,7 +42,7 @@ const REFUSED: RefusedReads = {
 
 type ReadTable = {
     readonly table: ViewTableRows;
-    readonly readSample?: z.infer<typeof ReadSampleSchema>;
+    readonly readSample?: ReadSample;
 };
 
 export type AskTable = (view: ChartView) => Promise<Result<ReadTable & { readonly files: readonly ReadableFile[] }, DrawRefusal>>;

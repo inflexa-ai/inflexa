@@ -111,12 +111,6 @@ export type DataReaderRead =
       }
     | CellsRead;
 
-export const ReadSampleSchema = z.object({
-    count: z.int().min(0).max(100_000),
-    truncated: z.boolean(),
-    qualityPositions: z.int().positive().optional().describe("The number of positions in the quality table when it omits later positions."),
-});
-
 export type DataReaderFault =
     /** A file is not at the asked version any more. */
     | { readonly type: "changed" }
