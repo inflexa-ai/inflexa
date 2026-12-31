@@ -46,6 +46,22 @@ describe("the writer", () => {
         expect(await refusalOf(wrong)).toEqual({ type: "predicate", field: "sha256" });
     });
 
+    test("a field that throws gives an error and no exception", async () => {
+        const event = { origin: ORIGIN, analysisId: ANALYSIS_ID, eventId: "s1" };
+        const predicate = {
+            ...event,
+            throughSeq: 7,
+            throughLeafHash: HASH,
+            fold: "f",
+            dialect: "d",
+            transform: "none" as const,
+            get sha256(): string {
+                throw new Error("no digest");
+            },
+        };
+        expect(await refusalOf({ kind: "snapshot", predicate })).toEqual({ type: "json" });
+    });
+
     test("delta stays complete, also with a field that a copy loses", async () => {
         // A computed key makes a field, and a plain `__proto__` sets the prototype.
         const delta = { entity: { ["__proto__"]: { a: 1 } }, ["__proto__"]: { b: 2 }, é: "\u0000" };

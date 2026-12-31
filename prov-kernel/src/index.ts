@@ -115,8 +115,8 @@ export type { LeafKind, LeafRecord, LeafRecordError, SubjectHead } from "./leaf_
 export { MAX_ENTRY_PAYLOAD } from "./dsse.js";
 export type { EnvelopeError, SignEnvelopeError } from "./dsse.js";
 
-export { openStatement, readStatement, signStatement, subjectIdOf } from "./predicates.js";
-export type { JsonObject, OpenedStatement, ProvStatement, ReadStatement, SignStatementError, StatementError } from "./predicates.js";
+export { openStatement, readStatement, signHeadClaim, signStatement, subjectIdOf } from "./predicates.js";
+export type { HeadClaim, JsonObject, OpenedStatement, ProvStatement, ReadStatement, SignStatementError, StatementError } from "./predicates.js";
 
 export { keyIdOf, publicKeySchema, trustedKey } from "./public_key.js";
 export type { Ed25519PublicJwk, PublicKeyError, TrustedKey } from "./public_key.js";

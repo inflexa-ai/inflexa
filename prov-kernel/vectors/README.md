@@ -5,7 +5,7 @@ These files are the contract between the implementations of the provenance log f
 | File | Content |
 | --- | --- |
 | `dsse.json` | The DSSE envelope of a log entry |
-| `predicates.json` | The payload of an entry: the Statement and the predicate of each kind |
+| `predicates.json` | The payload of an entry: the Statement and the predicate of each kind. It also has the head claims for a writer |
 | `keys.json` | The public keys |
 | `leaf-record.json` | The leaf record that the log commits |
 | `fold.json` | The document of an analysis, from its entries |
@@ -621,6 +621,7 @@ The program `scripts/vectors/generate.mjs` makes each JSON file of this director
 - `accept`: payloads, each with its `kind`, with `typeKnown` (false only for an `operator` with an unknown type), and with the subject id of its leaf. The subject id is `null` for a `redact`.
 - `refuse`: payloads with one wrong thing. `field` is the path of the wrong field, and it is absent when more than one field is wrong. An implementation does not have to give it.
 - `retries`: two payloads for one log, one after the other. The `result` is `same` (no new leaf), `conflict`, or `new` (a second leaf).
+- `headClaims`: correct head claims for a writer, each with its `payload`, and with the `envelope` that the key `keyid` of `dsse.json` makes. A writer that signs the predicate with the seed of that key gives each byte of the `envelope`. `bundle.json` has the wrong head claims.
 
 `keys.json`: public keys, each with its bytes and its key id. The only reason is `public-key`.
 

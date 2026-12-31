@@ -1,5 +1,21 @@
 import { changes, FIELDS, FORMS } from "./fields.mjs";
-import { ANALYSIS_1, ANALYSIS_2, canonical, DIALECT, FOLD, hex, key2, ORIGIN, predicateType, statement, uniqueNames, utf8, withFields } from "./lib.mjs";
+import {
+    ANALYSIS_1,
+    ANALYSIS_2,
+    canonical,
+    DIALECT,
+    envelopeOf,
+    FOLD,
+    hex,
+    key1,
+    key2,
+    ORIGIN,
+    predicateType,
+    statement,
+    uniqueNames,
+    utf8,
+    withFields,
+} from "./lib.mjs";
 
 const HASH_1 = "ab".repeat(32);
 const HASH_2 = "cd".repeat(32);
@@ -379,5 +395,14 @@ export function predicates() {
     wrongText("a head claim is not an entry", "The head claim", () => canonical(statement("head", headClaim)), "kind");
     pair("the same eventId in another analysis", ["entry"], ["entry", { analysisId: ANALYSIS_2 }], "new");
 
-    return { accept, refuse, retries };
+    const headClaims = [
+        ["a head claim", {}],
+        ["a head claim of a tree with one leaf", { treeSize: 1, subjectSeq: 0, leafIndex: 0 }],
+        ["a head claim with an origin that some JSON writers escape", { origin: 'log.example/a"b\\c<d>&e' }],
+        ["a head claim with the largest counts", { treeSize: 2 ** 53 - 1, subjectSeq: 2 ** 53 - 2, leafIndex: 2 ** 53 - 2 }],
+    ].map(([name, change]) => {
+        const payload = canonical(statement("head", { ...headClaim, leafHash: "ef".repeat(32), ...change }));
+        return { name: unique(name), rule: "The head claim", payload, keyid: key1.id, envelope: envelopeOf(utf8(payload)) };
+    });
+    return { accept, refuse, retries, headClaims };
 }

@@ -29,6 +29,7 @@ try {
     "buildAttestation",
     "verifyAttestation",
     "signStatement",
+    "signHeadClaim",
     "openStatement",
     "trustedKey",
     "parseTrustFile",
