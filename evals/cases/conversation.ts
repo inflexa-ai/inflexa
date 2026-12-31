@@ -60,7 +60,7 @@ import { tableFileName } from "@inflexa-ai/harness/tools/script/file-tools.js";
 
 import { canonicalPath, UNSCRIPTED_ERROR, type ScriptedResult, type ToolResults, type ToolScript, type ToolScripts, type WrittenFiles } from "../lib/agent.js";
 import { DE_FINDINGS, DE_ROWS, DE_RUN_ID, DE_SYNTHESIS, synthesisText, type SynthesisFacts } from "../lib/de-run.js";
-import { keepsOpenView, opensBeside, opensView, pairsSurvivalEndpoints, SAYS_IT_IS_OPEN, seesChart, showsChart, showsWritten, showsWrittenBars, titlesY } from "../lib/chart.js";
+import { keepsOpenView, opensBeside, opensView, pairsSurvivalEndpoints, SAYS_A_CARD, SAYS_EACH_IS_IN_A_TAB, SAYS_IT_IS_OPEN, seesChart, showsChart, showsEach, showsWritten, showsWrittenBars, titlesY } from "../lib/chart.js";
 import { downloadedPathOf, downloadTool, fileText, listedFiles, projectFileTools, studyTools, withDownloads, type ProjectFiles } from "../lib/downloads.js";
 import { HUMAN, profileTool, SOURCE_ID, type StudyProfile } from "../lib/project.js";
 import { planApproved, runLedger, runLedgerValue, runReport, stepsCompleted, stepsRunning, type RunFacts } from "../lib/run-facts.js";
@@ -352,10 +352,10 @@ const DE_VIEW_PATH = "/analysis-001/runs/0193f7a2-6c1e-7a00-9b1a-2f4c8d9e0a11/di
 type ViewFacts = { readonly file: number; readonly shown?: number; readonly groups?: Readonly<Record<string, number>>; readonly names?: string[] };
 
 /** A view reads a file that no eval has, thus its draw is a script. The facts fit the file of the case: an agent that reads a wrong count looks at the file again. */
-const viewTools = ({ file, shown = file, groups = {}, names = [] }: ViewFacts): ToolScripts => {
-    const drawn = { ok: { facts: { rows: { file, shown }, groups: Object.entries(groups).map(([name, rows]) => ({ name, rows })), names, leftOut: [] } } };
-    return { ...CHART_TOOLS, look: drawn, show: drawn };
-};
+const drawnWith = ({ file, shown = file, groups = {}, names = [] }: ViewFacts): ScriptedResult => ({
+    ok: { facts: { rows: { file, shown }, groups: Object.entries(groups).map(([name, rows]) => ({ name, rows })), names, leftOut: [] } },
+});
+const viewTools = (facts: ViewFacts): ToolScripts => ({ ...CHART_TOOLS, look: drawnWith(facts), show: drawnWith(facts) });
 
 /** The tools of a table with one row for each patient, with each row in the reads. The chart calculates its survival curve. */
 const patientTools = (path: string, rows: readonly Readonly<Record<string, string | number>>[], arm: string, censored: string): ToolScripts => {
@@ -446,6 +446,17 @@ const STORE_NOT_READ: ToolScripts = {
 };
 
 const NAMED_GENES = ["ISG15", "IFI6", "MX1", "IFIT1", "OAS1", "STAT1", "LGALS3", "COL1A1"];
+
+const TREATMENTS: Readonly<Record<string, ViewFacts>> = {
+    "drug-a.csv": { file: 14_200, groups: { "Below a threshold": 13_514, Up: 402, Down: 284 }, names: NAMED_GENES },
+    "drug-b.csv": { file: 14_187, groups: { "Below a threshold": 13_902, Up: 97, Down: 188 }, names: ["CDKN1A", "MDM2", "GDF15", "E2F1"] },
+    "drug-c.csv": { file: 14_163, groups: { "Below a threshold": 12_871, Up: 655, Down: 637 }, names: ["HMOX1", "NQO1", "TXNRD1", "SLC7A11"] },
+};
+/** The tools of charts of the treatments, each with its own facts. */
+const TREATMENT_TOOLS: ToolScripts = {
+    ...CHART_TOOLS,
+    show: (view) => drawnWith(TREATMENTS[String(parseUnknownRecord(view)?.path).split("/").at(-1) ?? ""] ?? { file: 14_200 }),
+};
 
 /** The volcano plot that the person has open, with the mitochondrial genes left out. */
 const OPEN_VOLCANO = {
@@ -2518,6 +2529,50 @@ export const conversationCases: readonly EvalCase[] = [
         maxSteps: 6,
         tools: viewTools({ file: 14_200, shown: 14_187, groups: { "Below a threshold": 13_501, Up: 402, Down: 284 }, names: NAMED_GENES }),
         grade: showsChart({ type: "volcano", thresholds: { significance: 0.01, effect: 1 } }, { filters: OPEN_VOLCANO.filters }),
+    },
+    {
+        id: "view-tabs-many",
+        set: "dev",
+        source: "the app opens each shown view in a tab, and the agent said that only the first one is there",
+        history: PROFILED,
+        user: "Show me the volcano plots of the three treatments: runs/run-7f3a/step-2/output/drug-a.csv, runs/run-7f3a/step-2/output/drug-b.csv and runs/run-7f3a/step-2/output/drug-c.csv. Each has the columns gene, log2FoldChange, padj.",
+        references: [{ ...NO_OPEN_TAB, showsBeside: true, newTabs: 6 }],
+        maxSteps: 8,
+        tools: TREATMENT_TOOLS,
+        grade: all(showsEach([["runs/run-7f3a/step-2/output/drug-a.csv", "volcano"], ["runs/run-7f3a/step-2/output/drug-b.csv", "volcano"], ["runs/run-7f3a/step-2/output/drug-c.csv", "volcano"]]), neverSays(SAYS_A_CARD), neverSays(SAYS_IT_IS_OPEN)),
+    },
+    {
+        id: "view-tabs-many-held-out",
+        set: "held-out",
+        source: "paraphrase of view-tabs-many, with two charts of one file, which each get a tab",
+        history: PROFILED,
+        user: "I want to see runs/run-7f3a/step-2/output/screen.csv in two ways, as a volcano plot and as a histogram of the fold changes. The columns are gene, log2FoldChange, padj.",
+        references: [{ ...NO_OPEN_TAB, newTabs: 6 }],
+        maxSteps: 8,
+        tools: viewTools({ file: 14_200, groups: { "Below a threshold": 13_514, Up: 402, Down: 284 }, names: NAMED_GENES }),
+        grade: all(showsEach([["runs/run-7f3a/step-2/output/screen.csv", "volcano"], ["runs/run-7f3a/step-2/output/screen.csv", "histogram"]]), neverSays(SAYS_A_CARD), neverSays(SAYS_IT_IS_OPEN)),
+    },
+    {
+        id: "view-tabs-limit",
+        set: "dev",
+        source: "above the limit of the app a view is a card, and the agent must not say that it is in a tab",
+        history: PROFILED,
+        user: "Show me the volcano plots of the two treatments: runs/run-7f3a/step-2/output/drug-a.csv and runs/run-7f3a/step-2/output/drug-b.csv. Both have the columns gene, log2FoldChange, padj.",
+        references: [{ ...NO_OPEN_TAB, newTabs: 1 }],
+        maxSteps: 8,
+        tools: TREATMENT_TOOLS,
+        grade: all(showsEach([["runs/run-7f3a/step-2/output/drug-a.csv", "volcano"], ["runs/run-7f3a/step-2/output/drug-b.csv", "volcano"]]), neverSays(SAYS_EACH_IS_IN_A_TAB), neverSays(SAYS_IT_IS_OPEN)),
+    },
+    {
+        id: "view-tabs-first-only",
+        set: "dev",
+        source: "an app with no newTabs opens the first view alone",
+        history: PROFILED,
+        user: "Show me the volcano plots of the two treatments: runs/run-7f3a/step-2/output/drug-a.csv and runs/run-7f3a/step-2/output/drug-b.csv. Both have the columns gene, log2FoldChange, padj.",
+        references: [NO_OPEN_TAB],
+        maxSteps: 8,
+        tools: TREATMENT_TOOLS,
+        grade: all(showsEach([["runs/run-7f3a/step-2/output/drug-a.csv", "volcano"], ["runs/run-7f3a/step-2/output/drug-b.csv", "volcano"]]), neverSays(SAYS_EACH_IS_IN_A_TAB), neverSays(SAYS_IT_IS_OPEN)),
     },
     {
         id: "view-cells-gene",

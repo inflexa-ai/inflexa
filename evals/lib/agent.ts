@@ -513,6 +513,7 @@ export function reportAgent(): Promise<AgentDefinition> {
         model: "eval",
         pool: unconnectedPool(),
         embedding: unusedEmbedding,
+        resolveAsset: resolveReportAssetFromInstallation,
         workspaceFs: makeFakeWorkspaceFs(),
         gateway: { load: unused, persist: unused, saveRenderedView: unused, stampSeenChart: unused },
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/eval", id)),

@@ -8,6 +8,7 @@
 
 import { ViewTurnReferenceSchema, type TurnReference } from "@inflexa-ai/harness/contracts/turn-references.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
+import { resolveReportAssetFromInstallation } from "@inflexa-ai/harness/report-render/asset-lookup.js";
 import { createDrawSvg } from "@inflexa-ai/harness/report-render/picture.js";
 import { withToolResultImage } from "@inflexa-ai/harness/tools/define-tool.js";
 import { IN_A_TAB } from "@inflexa-ai/harness/tools/display/placement.js";
@@ -205,7 +206,7 @@ const openPicture = ({ dir, picture }: StepFolder): TurnReference =>
 const PICTURES = new Map(
     await Promise.all(
         [AIRWAY, PLANTS, TISSUE, GENE_SETS].map(async ({ drawn }): Promise<[string, ScriptedResult]> => {
-            const png = (await createDrawSvg()(new TextEncoder().encode(drawn), WIDTH, undefined))._unsafeUnwrap();
+            const png = (await createDrawSvg(resolveReportAssetFromInstallation)(new TextEncoder().encode(drawn), WIDTH, undefined))._unsafeUnwrap();
             const image = { base64: Buffer.from(png).toString("base64"), mediaType: "image/png" };
             return [drawn, { ok: withToolResultImage({ pixels: { width: WIDTH, height: HEIGHT } }, image) }];
         }),
@@ -370,7 +371,7 @@ export const pictureCases: readonly EvalCase[] = [
     ),
     gmtCase(
         "show-gmt-overlap",
-        "held-out",
+        "dev",
         "/project/src-cohort/sets/markers.gmt",
         "Show which marker sets overlap and which genes belong to just one set. Use an UpSet plot of /project/src-cohort/sets/markers.gmt.",
         "Early\tna\tG1\tG2\nLate\tna\tG2\tG3\n",
