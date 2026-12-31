@@ -44,7 +44,7 @@ The system SHALL provide an `inflexa config` command that opens an interactive O
 - **THEN** the form shows an error and the persisted state is unchanged
 
 ### Requirement: Explicit OTel initialization gated on consent and endpoint
-The system SHALL initialize the OpenTelemetry Logs SDK via an explicit, idempotent `initOtel()` call from the entry point, only when consent is granted AND `OTEL_EXPORTER_OTLP_ENDPOINT` is set. The SDK SHALL use a resource with `service.name` `inflexa` and the package version, and SHALL export via a batch log record processor to `<endpoint>/v1/logs` (trailing slashes stripped) over OTLP/HTTP.
+The system SHALL initialize the OpenTelemetry Logs SDK via an explicit, idempotent `initOtel()` call from the entry point, only when consent is granted AND `OTEL_EXPORTER_OTLP_ENDPOINT` is set. The entry point SHALL NOT call it for `inflexa prov verify-file`, because that command promises no network access. The SDK SHALL use a resource with `service.name` `inflexa` and the package version, and SHALL export via a batch log record processor to `<endpoint>/v1/logs` (trailing slashes stripped) over OTLP/HTTP.
 
 #### Scenario: Consent without endpoint
 - **WHEN** consent is granted but `OTEL_EXPORTER_OTLP_ENDPOINT` is unset
@@ -57,6 +57,10 @@ The system SHALL initialize the OpenTelemetry Logs SDK via an explicit, idempote
 #### Scenario: Repeated initialization
 - **WHEN** `initOtel()` is called more than once in a process
 - **THEN** only the first call has effect
+
+#### Scenario: The offline verifier exports nothing
+- **WHEN** consent is granted, the endpoint is set, and `inflexa prov verify-file <path>` runs
+- **THEN** no exporter is created and the process makes no request to the endpoint
 
 ### Requirement: Pino records bridge to OTel log records
 When telemetry is active, the system SHALL forward each Pino record to the OTel Logs API through an in-process bridge stream (no worker threads, no module patching), mapping Pino levels to OTel severities (10→TRACE, 20→DEBUG, 30→INFO, 40→WARN, 50→ERROR, 60→FATAL), using the Pino `msg` as the log body, and carrying remaining fields as attributes. Records SHALL reach the bridge after redaction has been applied.
