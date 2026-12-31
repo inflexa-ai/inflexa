@@ -20,6 +20,7 @@ import type { FigureImage } from "../../report-render/figure-image.js";
 import { createDrawSvg, type DrawSvg } from "../../report-render/picture.js";
 import type { ReadAccess } from "../../workspace/read-access.js";
 import { defineTool, MODEL_IMAGE_BYTE_LIMIT, withToolResultImages, type Tool, type ToolError, type ToolResultImage } from "../define-tool.js";
+import { recordingReads } from "../lib/call-reads.js";
 import { openReportThread, type ReportSessionStateGateway, type SessionRefusal } from "../report-authoring/authoring-tools.js";
 import { buildSessionView, chartHash, type SessionViewFailure } from "./session-view.js";
 
@@ -82,57 +83,58 @@ export function createLookAtBlockTool(deps: LookAtBlockToolDeps): Tool<LookAtBlo
             result.outcome === "looked"
                 ? `${String(result.blocks.filter(({ shown }) => shown).length)} of ${String(result.blocks.length)} blocks shown`
                 : result.outcome,
-        execute: async ({ blockIds }, ctx): Promise<Result<LookAtBlockResult, ToolError>> => {
-            const opened = await openReportThread(deps.gateway, ctx.session);
-            if (opened.isErr()) return ok({ outcome: "refused", refusal: opened.error });
-            const { threadId, analysisId, state, derivations } = opened.value;
-            const { snapshot } = state;
+        execute: ({ blockIds }, ctx) =>
+            recordingReads(async (onRead): Promise<Result<LookAtBlockResult, ToolError>> => {
+                const opened = await openReportThread(deps.gateway, ctx.session);
+                if (opened.isErr()) return ok({ outcome: "refused", refusal: opened.error });
+                const { threadId, analysisId, state, derivations } = opened.value;
+                const { snapshot } = state;
 
-            const finished = finishDraft(state.document, snapshot, derivations);
-            if (!finished.valid) return ok({ outcome: "gaps", gaps: finished.gaps });
-            const built = await buildSessionView(
-                { makeResolver: deps.makeResolver, readAccess: deps.readAccess, logger },
-                { analysisId, session: ctx.session, document: finished.document, snapshot, derivations },
-            );
-            if (built.outcome !== "built") return ok(built);
+                const finished = finishDraft(state.document, snapshot, derivations);
+                if (!finished.valid) return ok({ outcome: "gaps", gaps: finished.gaps });
+                const built = await buildSessionView(
+                    { makeResolver: deps.makeResolver, readAccess: deps.readAccess, onRead, logger },
+                    { analysisId, session: ctx.session, document: finished.document, snapshot, derivations },
+                );
+                if (built.outcome !== "built") return ok(built);
 
-            const { values } = built.view;
-            const ids = [...new Set(blockIds)];
-            const drawBlock: DrawSvg = (svg, widthPx) => draw(svg, widthPx, ctx.signal);
-            const drawn = await allWithConcurrency(
-                ids.map((blockId) => () => pictureOf(drawBlock, Object.hasOwn(values, blockId) ? values[blockId] : undefined, blockId)),
-                DRAWS_AT_ONCE,
-            );
-            const blocks: BlockLook[] = [];
-            const images: ToolResultImage[] = [];
-            let bytesShown = 0;
-            for (const [index, blockId] of ids.entries()) {
-                const picture = drawn[index];
-                if (picture === undefined) continue;
-                if (picture.isErr()) {
-                    blocks.push({ blockId, shown: false, detail: picture.error });
-                    continue;
-                }
-                const { value, image } = picture.value;
-                if (bytesShown + image.bytes.length > LOOK_BYTE_LIMIT) {
-                    blocks.push({ blockId, shown: false, detail: "the pictures of this look reached their total size: look at this block in a new call" });
-                    continue;
-                }
-                if (value.type === "chart") {
-                    const stamped = await deps.gateway.stampSeenChart(threadId, blockId, chartHash(value));
-                    if (stamped.outcome !== "stamped") {
-                        const detail = stamped.outcome === "failed" ? stamped.detail : "the session state row is absent";
-                        logger.warn("the look did not stamp", { threadId, analysisId, blockId, detail });
-                        blocks.push({ blockId, shown: false, detail: `the look did not save: ${detail}` });
+                const { values } = built.view;
+                const ids = [...new Set(blockIds)];
+                const drawBlock: DrawSvg = (svg, widthPx) => draw(svg, widthPx, ctx.signal);
+                const drawn = await allWithConcurrency(
+                    ids.map((blockId) => () => pictureOf(drawBlock, Object.hasOwn(values, blockId) ? values[blockId] : undefined, blockId)),
+                    DRAWS_AT_ONCE,
+                );
+                const blocks: BlockLook[] = [];
+                const images: ToolResultImage[] = [];
+                let bytesShown = 0;
+                for (const [index, blockId] of ids.entries()) {
+                    const picture = drawn[index];
+                    if (picture === undefined) continue;
+                    if (picture.isErr()) {
+                        blocks.push({ blockId, shown: false, detail: picture.error });
                         continue;
                     }
+                    const { value, image } = picture.value;
+                    if (bytesShown + image.bytes.length > LOOK_BYTE_LIMIT) {
+                        blocks.push({ blockId, shown: false, detail: "the pictures of this look reached their total size: look at this block in a new call" });
+                        continue;
+                    }
+                    if (value.type === "chart") {
+                        const stamped = await deps.gateway.stampSeenChart(threadId, blockId, chartHash(value));
+                        if (stamped.outcome !== "stamped") {
+                            const detail = stamped.outcome === "failed" ? stamped.detail : "the session state row is absent";
+                            logger.warn("the look did not stamp", { threadId, analysisId, blockId, detail });
+                            blocks.push({ blockId, shown: false, detail: `the look did not save: ${detail}` });
+                            continue;
+                        }
+                    }
+                    bytesShown += image.bytes.length;
+                    blocks.push({ blockId, shown: true });
+                    images.push({ base64: Buffer.from(image.bytes).toString("base64"), mediaType: image.mediaType, label: blockId });
                 }
-                bytesShown += image.bytes.length;
-                blocks.push({ blockId, shown: true });
-                images.push({ base64: Buffer.from(image.bytes).toString("base64"), mediaType: image.mediaType, label: blockId });
-            }
-            return ok(withToolResultImages({ outcome: "looked" as const, blocks }, images));
-        },
+                return ok(withToolResultImages({ outcome: "looked" as const, blocks }, images));
+            }),
     });
 }
 

@@ -21,7 +21,11 @@ import { readAccessOver } from "../../workspace/__fixtures__/read-access.js";
 
 /** The reads of a resolver whose own tree is `base`. */
 function readsOver(base: string) {
-    return { readAccess: readAccessOver(base), session: makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "P" } }) };
+    return {
+        readAccess: readAccessOver(base),
+        session: makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "P" } }),
+        onRead: () => undefined,
+    };
 }
 
 type Row = Record<string, string | number>;

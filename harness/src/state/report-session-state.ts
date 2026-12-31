@@ -48,7 +48,7 @@ import type { Querier } from "../state/db.js";
 import { z } from "zod";
 
 import type { ReportView } from "../contracts/report-view.js";
-import { type Connectable, type DbError, tryMutation, tryQuery, withLimitedTransaction } from "../lib/db-result.js";
+import { type AlsoWrite, type Connectable, type DbError, tryMutation, tryQuery, withLimitedTransaction } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import { nullProtoRecord } from "../lib/null-proto.js";
 import type { DomainError } from "../lib/result.js";
@@ -157,8 +157,13 @@ export type PersistDocumentInput = {
 /** One authoring call of a turn, and the result that it gives when its document lands. */
 export type AuthoringCall = {
     readonly key: string;
-    /** The result, stored as given. */
-    readonly result: unknown;
+    /** The result, stored as given. Absent: the call stores none. */
+    readonly result?: unknown;
+    /**
+     * Runs in the transaction of the persist, after the document and the result, and its `err`
+     * rolls them back. Only the persist that landed the document runs it.
+     */
+    readonly also?: AlsoWrite;
 };
 
 /**
@@ -231,8 +236,11 @@ export type ReportSessionStateStore = {
     /**
      * Save the view and hash together while the row still holds the expected document.
      * `conflict` means the document differs. `absent` means that no row holds the thread.
+     *
+     * `also` runs in one transaction with the save, after it, and its `err` rolls the save back. Only
+     * the outcome `stamped` runs it.
      */
-    saveRenderedView(threadId: string, rendered: RenderedView, expected: DraftDocument | null): ResultAsync<SaveRenderedViewOutcome, DbError>;
+    saveRenderedView(threadId: string, rendered: RenderedView, expected: DraftDocument | null, also?: AlsoWrite): ResultAsync<SaveRenderedViewOutcome, DbError>;
     /**
      * Read the state and last saved view together for a live thread in the analysis.
      * A later change of the document keeps the saved view.
@@ -247,8 +255,11 @@ export type ReportSessionStateStore = {
      * Append one derivation record to the list of a thread. The output path is unique across the list,
      * thus a repeated path refuses with `duplicate` and the stored list stays as it is. `absent` means
      * that no row holds the thread.
+     *
+     * `also` runs in one transaction with the append, after it, and its `err` rolls the append back. Only
+     * the outcome `appended` runs it.
      */
-    appendDerivation(threadId: string, record: DerivationRecord): ResultAsync<AppendDerivationOutcome, DbError>;
+    appendDerivation(threadId: string, record: DerivationRecord, also?: AlsoWrite): ResultAsync<AppendDerivationOutcome, DbError>;
 };
 
 export type ReportSessionStateStoreDeps = {
@@ -365,6 +376,13 @@ function rowToState(row: SessionStateRow): Result<ReportSessionState, SessionSta
  * `cortex_report_session_state` table is provisioned by the state-init DDL.
  */
 export function createReportSessionStateStore({ pool }: ReportSessionStateStoreDeps): ReportSessionStateStore {
+    function withAlso<T>(op: string, act: T, also: AlsoWrite | undefined, statement: (querier: Querier) => ResultAsync<T, DbError>): ResultAsync<T, DbError> {
+        if (also === undefined) return statement(pool);
+        return withLimitedTransaction(pool, op, (client) =>
+            statement(client).andThrough((outcome): ResultAsync<void, DbError> => (outcome === act ? also(client) : okAsync(undefined))),
+        );
+    }
+
     function selectRow(op: string, threadId: string): ResultAsync<SessionStateRow | null, DbError> {
         return tryQuery(op, () =>
             pool.query<SessionStateRow>({
@@ -420,16 +438,19 @@ export function createReportSessionStateStore({ pool }: ReportSessionStateStoreD
             ).andThen(({ rows }): ResultAsync<PersistOutcome, DbError> => {
                 const row = rows[0];
                 if (row === undefined) return okAsync("absent");
-                return swapDocument(client, input).andThen((outcome) =>
-                    outcome !== "persisted"
-                        ? okAsync(outcome)
-                        : tryMutation("report-session-state.persistDocument.result", () =>
-                              client.query({
-                                  text: "INSERT INTO cortex_authoring_results (thread_id, call_key, analysis_id, result) VALUES ($1, $2, $3, $4::jsonb)",
-                                  values: [input.threadId, call.key, row.analysis_id, JSON.stringify(call.result)],
-                              }),
-                          ).map((): PersistOutcome => "persisted"),
-                );
+                return swapDocument(client, input).andThrough((outcome): ResultAsync<void, DbError> => {
+                    if (outcome !== "persisted") return okAsync(undefined);
+                    const kept: ResultAsync<unknown, DbError> =
+                        call.result === undefined
+                            ? okAsync(undefined)
+                            : tryMutation("report-session-state.persistDocument.result", () =>
+                                  client.query({
+                                      text: "INSERT INTO cortex_authoring_results (thread_id, call_key, analysis_id, result) VALUES ($1, $2, $3, $4::jsonb)",
+                                      values: [input.threadId, call.key, row.analysis_id, JSON.stringify(call.result)],
+                                  }),
+                              );
+                    return kept.andThen((): ResultAsync<void, DbError> => call.also?.(client) ?? okAsync(undefined));
+                });
             }),
         );
     }
@@ -479,9 +500,23 @@ export function createReportSessionStateStore({ pool }: ReportSessionStateStoreD
         });
     }
 
-    function saveRenderedView(threadId: string, rendered: RenderedView, expected: DraftDocument | null): ResultAsync<SaveRenderedViewOutcome, DbError> {
+    function saveRenderedView(
+        threadId: string,
+        rendered: RenderedView,
+        expected: DraftDocument | null,
+        also?: AlsoWrite,
+    ): ResultAsync<SaveRenderedViewOutcome, DbError> {
+        return withAlso("report-session-state.saveRenderedView", "stamped", also, (querier) => stampView(querier, threadId, rendered, expected));
+    }
+
+    function stampView(
+        querier: Querier,
+        threadId: string,
+        rendered: RenderedView,
+        expected: DraftDocument | null,
+    ): ResultAsync<SaveRenderedViewOutcome, DbError> {
         return tryMutation("report-session-state.saveRenderedView", async () => {
-            const { rows } = await pool.query<{ existed: number; updated: number }>({
+            const { rows } = await querier.query<{ existed: number; updated: number }>({
                 text: `WITH target AS (
     SELECT 1 FROM cortex_report_session_state WHERE thread_id = $1
   ), updated AS (
@@ -540,7 +575,11 @@ export function createReportSessionStateStore({ pool }: ReportSessionStateStoreD
         });
     }
 
-    function appendDerivation(threadId: string, record: DerivationRecord): ResultAsync<AppendDerivationOutcome, DbError> {
+    function appendDerivation(threadId: string, record: DerivationRecord, also?: AlsoWrite): ResultAsync<AppendDerivationOutcome, DbError> {
+        return withAlso("report-session-state.appendDerivation", "appended", also, (querier) => appendRecord(querier, threadId, record));
+    }
+
+    function appendRecord(querier: Querier, threadId: string, record: DerivationRecord): ResultAsync<AppendDerivationOutcome, DbError> {
         return tryMutation("report-session-state.appendDerivation", async () => {
             // One statement tells a duplicate from an absence, the same way the persist does. `existed`
             // counts the row, and `appended` counts the update.
@@ -550,7 +589,7 @@ export function createReportSessionStateStore({ pool }: ReportSessionStateStoreD
             // concurrent appends of one name would each pass that test, and both would land. Postgres
             // re-evaluates the qualification of an UPDATE against the row that it waited for, thus the
             // loser of the race sees the list of the winner and it appends nothing.
-            const { rows } = await pool.query<{ existed: number; appended: number }>({
+            const { rows } = await querier.query<{ existed: number; appended: number }>({
                 text: `WITH target AS (
     SELECT thread_id
       FROM cortex_report_session_state

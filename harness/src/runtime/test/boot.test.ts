@@ -30,6 +30,8 @@ import { recordThreadProject } from "../../state/active-turns.js";
 import { initCortexState } from "../../state/init.js";
 import { upsertAnalysis, upsertPlan } from "../../state/index.js";
 import { insertProvEvents } from "../../state/prov-events.js";
+import { createReportSessionStateStore } from "../../state/report-session-state.js";
+import { createReportVersionStore } from "../../state/report-versions.js";
 import { conversationSessionDir, reportSessionDir } from "../../workspace/paths.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { QUIET_LOOK } from "../../tasks/__fixtures__/look-ports.js";
@@ -302,12 +304,11 @@ describe("bootHarness", () => {
                 const file = fileOf({ analysisId, path }, { kind: "written", hash, size: content.length, isLast: true });
                 return { type: "turn_file_written", ...callIn(threadId, turnId, callId), tool: "write_file", file };
             }
-            /** The entry of a script that derived no file. */
-            const ranScript = (threadId: string, turnId: string): ProvFact => ({
+            const ranScript = (threadId: string, turnId: string, writes: Extract<ProvFact, { type: "script_run" }>["writes"] = []): ProvFact => ({
                 type: "script_run",
                 ...callIn(threadId, turnId, "c1"),
                 reads: [],
-                writes: [],
+                writes,
                 tools: [],
                 ok: true,
             });
@@ -437,6 +438,74 @@ describe("bootHarness", () => {
                     expect(rows.map(({ event_id }) => event_id.split("/")[0])).toContain(`call:${callKeyOf({ turnId: ofChatTurn, callId: "read" })}`);
                     const digest = computeSha256(Buffer.from("gene\nTP53\n"));
                     for (const { delta } of rows) for (const part of ["data/x.csv", digest]) expect(delta).toContain(part);
+                },
+                TIMEOUT_MS,
+            );
+
+            it(
+                "has each act of a report session, and the files behind its preview and its version (scenario: The files behind a version)",
+                async () => {
+                    const threadId = "report-1";
+                    const content = { "data/x.csv": "gene\nTP53\n", "figures/blot.png": "PNG" };
+                    const digestOf = (path: keyof typeof content): `sha256:${string}` => computeSha256(Buffer.from(content[path]));
+                    for (const [path, bytes] of Object.entries(content)) await Bun.write(join(workspace, path), bytes);
+                    (await store.createThread({ threadId, analysisId, type: "report", userId: "u-42" }))._unsafeUnwrap();
+                    const artifacts = { "data/x.csv": { hash: digestOf("data/x.csv") }, "figures/blot.png": { hash: digestOf("figures/blot.png") } };
+                    (await createReportSessionStateStore({ pool: db.pool }).writeSnapshot({ threadId, analysisId, snapshot: { artifacts } }))._unsafeUnwrap();
+                    const code = `
+                        await tools.set_title({ title: "QC" });
+                        const table = await tools.write_derived({ name: "by_group.csv", rows: [{ n: 1 }], inputs: ["data/x.csv"] });
+                        const blocks = [
+                            { kind: "table", id: "n", binding: { kind: "artifact-table", path: table.path, hash: table.hash } },
+                            { kind: "figure", id: "blot", caption: "A blot", binding: { kind: "artifact-file", path: "figures/blot.png", hash: "${digestOf("figures/blot.png")}" } },
+                        ];
+                        return await tools.add_block({ block: { kind: "section", id: "s1", title: "Results", blocks } });`;
+
+                    host = start(
+                        [
+                            { threadId, call: script(code, false) },
+                            { threadId, call: { tool: "preview_report", input: {} } },
+                            { threadId, call: { tool: "record_report_version", input: {} } },
+                        ],
+                        { PROV_LOG: "away" },
+                    );
+                    await host.said("booted");
+
+                    const [inScript = "", inPreview = "", inRecord = ""] = turnsOf(host);
+                    const derived = { path: `report-sessions/${threadId}/derived/by_group.csv`, digest: computeSha256(Buffer.from("n\n1\n")) };
+                    const block = { type: "report_block", act: "add", ...callIn(threadId, inScript, "c1:3") } as const;
+                    const versionId = (await createReportVersionStore({ pool: db.pool }).getThreadVersion(threadId))._unsafeUnwrap()?.versionId ?? "";
+                    const acts = asKept([
+                        { type: "report_title_set", title: "QC", ...callIn(threadId, inScript, "c1:1") },
+                        {
+                            type: "report_derivation_run",
+                            ...callIn(threadId, inScript, "c1:2"),
+                            outputPath: derived.path,
+                            outputHash: derived.digest,
+                            scriptHash: computeSha256(Buffer.from(code)),
+                            sources: [{ path: "data/x.csv", hash: digestOf("data/x.csv") }],
+                        },
+                        { ...block, blockId: "s1", blockKind: "section" },
+                        { ...block, blockId: "n", blockKind: "table" },
+                        { ...block, blockId: "blot", blockKind: "figure" },
+                        ranScript(threadId, inScript, [{ path: derived.path, hash: derived.digest, size: 4, identity: { analysisId } }]),
+                        { type: "report_previewed", documentHash: "", ...callIn(threadId, inPreview, "c2") },
+                        { type: "report_version_recorded", versionId, replaced: false, ...callIn(threadId, inRecord, "c3") },
+                    ]);
+                    const kept = await ofChat();
+                    expect(idsOf(kept.filter(({ eventId }) => !eventId.includes("/read:")))).toEqual(idsOf(acts));
+                    for (const place of [
+                        { turnId: inPreview, callId: "c2" },
+                        { turnId: inRecord, callId: "c3" },
+                    ]) {
+                        const reads = kept.filter(({ eventId }) => eventId.startsWith(`call:${callKeyOf(place)}/read:`));
+                        const files = [derived, { path: "figures/blot.png", digest: digestOf("figures/blot.png") }];
+                        expect(reads).toHaveLength(files.length);
+                        for (const { path, digest } of files) {
+                            const texts = reads.map(({ delta }) => JSON.stringify(delta)).filter((text) => text.includes(path));
+                            expect(texts.map((text) => text.includes(digest))).toEqual([true]);
+                        }
+                    }
                 },
                 TIMEOUT_MS,
             );

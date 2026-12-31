@@ -6,18 +6,23 @@
  * `cortex_analysis_state`, so every recording test seeds that row first.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { okAsync } from "neverthrow";
 import type { Pool } from "pg";
 
+import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import type { ReportDocument } from "../../contracts/report-blocks.js";
 import type { ReportView, ReportViewTable } from "../../contracts/report-view.js";
+import { canPassLater, type TransactionQuerier, tryQuery } from "../../lib/db-result.js";
 import { nullProtoRecord } from "../../lib/null-proto.js";
 import type { ReportSnapshot } from "../../report-model/reference-resolver.js";
 import { upsertAnalysis } from "../analyses.js";
-import { createReportVersionStore, type ReportVersionStore } from "../report-versions.js";
+import { createReportVersionStore, type RecordedVersionRef, type RecordVersionInput, type ReportVersionStore } from "../report-versions.js";
 import { presentAt } from "../../lib/present.js";
+import { makeNotes, notesOf, REFUSED, transactionsOf, writeNote, writeNoteAndFail } from "./__fixtures__/act-notes.js";
+import { begin, blockedBehind, impatientPool, limitsOf, strictPool } from "./__fixtures__/locks.js";
 import { citedSnapshot, validDocument } from "./__fixtures__/report-docs.js";
 
 // The table has its own type, because a property named `constructor` gets no contextual type from the record.
@@ -693,5 +698,150 @@ describe("createReportVersionStore", () => {
     it("gives an absence for a thread with no version", async () => {
         const version = (await store.getThreadVersion("thread-with-no-version"))._unsafeUnwrap();
         expect(version).toBeNull();
+    });
+});
+
+describe("a function that a record of a version runs in its transaction", () => {
+    const input: RecordVersionInput = {
+        versionId: "version-1",
+        document: validDocument,
+        snapshot: citedSnapshot,
+        view: recordedView,
+        analysisId: "analysis-also",
+        threadId: "thread-also",
+        parentThreadId: null,
+        parentSeq: null,
+    };
+    const later: RecordVersionInput = { ...input, versionId: "version-2", document: { ...validDocument, title: "A later report" } };
+
+    let pool: Pool;
+    let drop: () => Promise<void>;
+    let store: ReportVersionStore;
+
+    beforeEach(async () => {
+        ({ pool, drop } = await withSchema("report_versions_also"));
+        await makeNotes(pool);
+        store = createReportVersionStore({ pool });
+        for (const analysisId of [input.analysisId, "analysis-other"]) (await upsertAnalysis(pool, analysisId))._unsafeUnwrap();
+    });
+
+    afterEach(async () => {
+        await drop();
+    });
+
+    async function rowsOfVersions(): Promise<unknown[]> {
+        return (await pool.query<Record<string, unknown>>("SELECT * FROM cortex_report_versions ORDER BY version_id")).rows;
+    }
+
+    describe.each([
+        { outcome: "created", earlier: [], record: input, title: "A report" },
+        { outcome: "replaced", earlier: [input], record: later, title: "A later report" },
+    ] as const)("$outcome", ({ outcome, earlier, record, title }) => {
+        beforeEach(async () => {
+            for (const version of earlier) (await store.record(version))._unsafeUnwrap();
+        });
+
+        it("gets the ref of the row that this record wrote, and commits with the row", async () => {
+            const landed = await store.record(record, (client, ref) =>
+                tryQuery("test.seen", async () => {
+                    const { rows } = await client.query<{ title: string }>(
+                        "SELECT document->>'title' AS title FROM cortex_report_versions WHERE version_id = $1",
+                        [ref.versionId],
+                    );
+                    return presentAt(rows, 0).title;
+                }).andThen((seen) => writeNote(client, `${ref.outcome} ${ref.versionId}: ${seen}`)),
+            );
+
+            expect(landed._unsafeUnwrap()).toEqual({ versionId: "version-1", outcome });
+            expect(await notesOf(pool)).toEqual([`${outcome} version-1: ${title}`]);
+            expect(await transactionsOf(pool, ["cortex_report_versions", "notes"])).toBe(1);
+        });
+
+        it("rolls the row back when it fails, the record gives its error, and a later run records", async () => {
+            const before = await rowsOfVersions();
+
+            expect((await store.record(record, (client) => writeNoteAndFail(client, "lost")))._unsafeUnwrapErr()).toBe(REFUSED);
+
+            expect(await rowsOfVersions()).toEqual(before);
+            expect(await notesOf(pool)).toEqual([]);
+            expect((await store.record(record, (client) => writeNote(client, "kept")))._unsafeUnwrap().outcome).toBe(outcome);
+            expect(await notesOf(pool)).toEqual(["kept"]);
+        });
+    });
+
+    it("is READ COMMITTED with limits for a lock and for a silence, on a host whose default is REPEATABLE READ", async () => {
+        const limits: unknown[] = [];
+
+        const landed = await createReportVersionStore({ pool: strictPool(pool) }).record(input, (client) => limitsOf(client).map((of) => void limits.push(of)));
+
+        expect(landed._unsafeUnwrap().outcome).toBe("created");
+        expect(limits).toEqual([{ level: "read committed", lock: "10s", idle: "30s" }]);
+    });
+
+    it("fails with an error that can pass later when the lock of the row does not come", async () => {
+        (await store.record(input))._unsafeUnwrap();
+        const holder = await begin(pool);
+        try {
+            await holder.client.query("SELECT FROM cortex_report_versions FOR UPDATE");
+
+            const failure = (await createReportVersionStore({ pool: impatientPool(pool) }).record(later, () => okAsync(undefined)))._unsafeUnwrapErr();
+
+            expect(failure).toMatchObject({ type: "mutation_failed", op: "report-versions.record.write", cause: { code: "55P03" } });
+            if (failure.type === "mutation_failed") expect(canPassLater(failure)).toBe(true);
+        } finally {
+            holder.client.release(true);
+        }
+    });
+
+    it.each([
+        [
+            "with a function",
+            (client: TransactionQuerier, ref: RecordedVersionRef) => writeNote(client, `${ref.outcome} ${ref.versionId}`),
+            ["created version-1"],
+        ],
+        ["with none", undefined, []],
+    ] as const)("gives the one version to two first runs of one record at the same time, the second one %s", async (_name, also, notes) => {
+        const first = await begin(pool);
+        try {
+            // The row of the first run gets its thread late, thus the second run finds no version of the thread and waits at the primary key.
+            await first.client.query(
+                "INSERT INTO cortex_report_versions (version_id, analysis_id, thread_id, document, snapshot) VALUES ($1, $2, 'thread-late', '{}', '{}')",
+                [input.versionId, input.analysisId],
+            );
+            const second = store.record(input, also);
+            await blockedBehind(pool, first.pid, 1);
+            await first.client.query("UPDATE cortex_report_versions SET thread_id = $1", [input.threadId]);
+            await first.client.query("COMMIT");
+
+            expect((await second)._unsafeUnwrap()).toEqual({ versionId: "version-1", outcome: "created" });
+        } finally {
+            first.client.release(true);
+        }
+        expect(await rowsOfVersions()).toHaveLength(1);
+        expect(await notesOf(pool)).toEqual([...notes]);
+    });
+
+    it.each<[string, Partial<RecordVersionInput>, object]>([
+        ["a malformed document", { document: { notReport: true } }, { type: "malformed_document" }],
+        ["a malformed snapshot", { snapshot: { artifacts: { "a.csv": { hash: "h", rows: [{ broken: null }] } } } }, { type: "malformed_snapshot" }],
+        ["a parent of another analysis", { parentVersionId: "version-1", analysisId: "analysis-other" }, { type: "parent_analysis_mismatch" }],
+        ["an unknown parent", { parentVersionId: "version-none" }, { type: "constraint_violation", cause: { code: "23503" } }],
+    ])("does not run for %s", async (_name, over, refusal) => {
+        (await store.record(input))._unsafeUnwrap();
+        const before = await rowsOfVersions();
+
+        expect((await store.record({ ...later, ...over }, (client) => writeNote(client, "no act")))._unsafeUnwrapErr()).toMatchObject(refusal);
+
+        expect(await notesOf(pool)).toEqual([]);
+        expect(await rowsOfVersions()).toEqual(before);
+    });
+
+    it("costs nothing when it is absent: the record is one statement on the pool", async () => {
+        const counted = countingQuerier(pool);
+        const away = Object.assign(counted.pool, { connect: () => Promise.reject(new Error("no connection")) });
+
+        expect((await createReportVersionStore({ pool: away }).record(input))._unsafeUnwrap().outcome).toBe("created");
+
+        expect(counted.calls()).toBe(1);
     });
 });

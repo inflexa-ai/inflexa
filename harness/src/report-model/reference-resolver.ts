@@ -13,6 +13,7 @@ import type { Reference, RowBound, UnresolvedReference } from "../contracts/repo
 import type { ArtifactType } from "../schemas/artifact-manifest.js";
 import { asFiniteNumber } from "./assert-rules.js";
 import type { AgentSession, AuthContext, Identity } from "../auth/types.js";
+import type { WorkspaceRead } from "../provenance/workspace-reads.js";
 
 /**
  * One pinned artifact: its content hash, and its rows as plain cells.
@@ -175,6 +176,11 @@ export type ReportResolverScope = {
     readonly identity: Identity;
     readonly auth: AuthContext;
     readonly session: AgentSession;
+    /**
+     * Takes each file that the resolver opened for the call, with the digest of the whole file, also when an earlier call left its
+     * content in a cache. The provenance log has only the files that come here.
+     */
+    readonly onRead: (read: WorkspaceRead) => void;
 };
 
 /**

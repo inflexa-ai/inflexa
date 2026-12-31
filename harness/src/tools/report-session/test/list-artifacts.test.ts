@@ -11,10 +11,13 @@
 import { afterAll, describe, expect, it } from "bun:test";
 import { isAllDigits } from "../../../lib/text.js";
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 import type { Scope } from "../../../auth/types.js";
+import { computeSha256 } from "../../../lib/fs-helpers.js";
+import type { ReadOfCall } from "../../../provenance/workspace-reads.js";
 import type { ReportSnapshot } from "../../../report-model/reference-resolver.js";
 import type {
     ReportSessionState,
@@ -23,6 +26,7 @@ import type {
     SessionStatePersist,
     StampResult,
 } from "../../report-authoring/authoring-tools.js";
+import { readsOf } from "../../__fixtures__/reads.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import type { ToolContext } from "../../define-tool.js";
 import { createListPinnedArtifactsTool, type ListPinnedArtifactsResult, type PinnedArtifact } from "../list-artifacts.js";
@@ -105,6 +109,61 @@ function ctxForThread(threadId: string): ToolContext {
     const scope: Scope = { kind: "analysis", analysisId: DEFAULT_ANALYSIS_ID, projectId: "p1", threadId };
     return { ...ctx, session: { ...ctx.session, scope } };
 }
+
+describe("the files that the call read", () => {
+    const LONG = `gene,padj\n${"TP53,0.004\n".repeat(4_000)}`;
+    const PARQUET = "runs/r1/de.parquet";
+    /** A Parquet file that is longer than the first read of a footer. Only its footer decodes. */
+    const parquet = Buffer.concat([Buffer.alloc(70_000), readFileSync(new URL("../../../report-model/__fixtures__/sample.parquet", import.meta.url))]);
+
+    /** A listing over a whole header, a cut one, a footer, and three files that give no columns. */
+    async function listed(path?: string): Promise<readonly ReadOfCall[]> {
+        const root = await makeRoot();
+        await writeUnder(root, "runs/r1/short.csv", "gene,padj\n");
+        await writeUnder(root, "runs/r1/long.csv", LONG);
+        await writeUnder(root, "runs/r1/quoted.csv", '"gene",padj\n');
+        await writeUnder(root, "runs/r1/plot.csv", "x,y\n");
+        await writeFile(join(root, PARQUET), parquet);
+        const gateway = makeFakeGateway();
+        const paths = ["runs/r1/short.csv", "runs/r1/long.csv", "runs/r1/quoted.csv", "runs/r1/absent.csv", PARQUET];
+        const artifacts: ReportSnapshot["artifacts"] = { "runs/r1/plot.csv": { hash: "sha256:0", fileType: "figure" } };
+        for (const pinned of paths) artifacts[pinned] = { hash: "sha256:0", fileType: "output" };
+        gateway.seed("t1", { artifacts });
+        return readsOf(await createListPinnedArtifactsTool({ gateway, readAccess: readAccessOver(root) }).execute({ path }, ctxForThread("t1")));
+    }
+
+    const LONG_READ = {
+        path: "runs/r1/long.csv",
+        read: {
+            size: LONG.length,
+            part: { ranges: { unit: "bytes", spans: [[0, 16_383]] }, digest: computeSha256(Buffer.from(LONG.slice(0, 16_384))) },
+        },
+    };
+
+    it("says the header or the footer of each file whose columns it counts, and no other file", async () => {
+        const footer = parquet.length - 64 * 1024;
+
+        const reads = [...(await listed())].sort((a, b) => (a.path < b.path ? -1 : 1));
+
+        expect(reads).toMatchObject([
+            {
+                path: PARQUET,
+                read: {
+                    size: parquet.length,
+                    part: { ranges: { unit: "bytes", spans: [[footer, parquet.length - 1]] }, digest: computeSha256(parquet.subarray(footer)) },
+                },
+            },
+            LONG_READ,
+            { path: "runs/r1/short.csv", read: { size: 10, part: { digest: computeSha256(Buffer.from("gene,padj\n")) } } },
+        ]);
+    });
+
+    it("says the one file of a call with a path, and nothing for a path with no columns", async () => {
+        expect(await listed("runs/r1/long.csv")).toMatchObject([LONG_READ]);
+        expect(await listed("runs/r1/quoted.csv")).toEqual([]);
+        expect(await listed("runs/r1/none.csv")).toEqual([]);
+    });
+});
 
 describe("the listing order", () => {
     it("gives each pinned artifact in the code-unit order of the path", async () => {

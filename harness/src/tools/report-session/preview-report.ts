@@ -13,6 +13,7 @@ import { z } from "zod";
 import type { ReportDocument } from "../../contracts/report-blocks.js";
 import type { ReportView, ReportViewValue } from "../../contracts/report-view.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
+import type { TransactionQuerier } from "../../lib/db-result.js";
 import type { Logger } from "../../lib/logger.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
@@ -21,12 +22,15 @@ import type { ReportWarning } from "../../report-model/block-walk.js";
 import { finishDraft, type FinishGap } from "../../report-model/draft-finish.js";
 import { computeDraftHash } from "../../report-model/draft-hash.js";
 import type { ReferenceResolver, ReportResolverScope } from "../../report-model/reference-resolver.js";
+import type { ProvFactKeeper } from "../../provenance/recorder.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../../provenance/seam.js";
+import { turnCallOf } from "../../provenance/turn-call.js";
 import { atomBlocks, type AtomBlock } from "../../report-render/build-view.js";
 import { plottedPoints } from "../../report-render/chart-export.js";
 import { cellText, tableStatus } from "../../report-render/report-text.js";
 import type { ReadAccess } from "../../workspace/read-access.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
+import { recordingReads } from "../lib/call-reads.js";
 import { openReportThread, type ReportSessionStateGateway, type SessionRefusal } from "../report-authoring/authoring-tools.js";
 import { buildSessionView, unseenCharts, type SessionViewFailure } from "./session-view.js";
 import { showDraft } from "./show-draft.js";
@@ -58,6 +62,8 @@ export type PreviewReportToolDeps = {
     readonly makeResolver?: (scope: ReportResolverScope) => Promise<ReferenceResolver>;
     readonly readAccess: ReadAccess;
     readonly provenance?: ProvenanceSeam;
+    /** Absent on a host with no provenance log. */
+    readonly provRecorder?: Pick<ProvFactKeeper, "recordIn">;
     /** Names the report thread after the rendered document. Omitted, the thread keeps its title. */
     readonly threads?: Pick<ThreadStore, "setAutoTitle">;
     readonly logger?: Logger;
@@ -82,37 +88,41 @@ export function createPreviewReportTool(deps: PreviewReportToolDeps): Tool<Previ
         view: "none",
         describeCall: "none",
         describeResult: (_input, result): string => (result.outcome === "rendered" ? "report rendered" : result.outcome),
-        execute: async (_input, ctx): Promise<Result<PreviewReportResult, ToolError>> => {
-            const opened = await openReportThread(deps.gateway, ctx.session);
-            if (opened.isErr()) return ok({ outcome: "refused", refusal: opened.error });
-            const { threadId, analysisId, state, token, derivations, seenCharts } = opened.value;
-            const { document: draft, snapshot } = state;
+        execute: (_input, ctx) =>
+            recordingReads(async (onRead): Promise<Result<PreviewReportResult, ToolError>> => {
+                const opened = await openReportThread(deps.gateway, ctx.session);
+                if (opened.isErr()) return ok({ outcome: "refused", refusal: opened.error });
+                const { threadId, analysisId, state, token, derivations, seenCharts } = opened.value;
+                const { document: draft, snapshot } = state;
 
-            const finished = finishDraft(draft, snapshot, derivations);
-            if (!finished.valid) return ok({ outcome: "gaps", gaps: finished.gaps, warnings: finished.warnings });
-            const document = finished.document;
+                const finished = finishDraft(draft, snapshot, derivations);
+                if (!finished.valid) return ok({ outcome: "gaps", gaps: finished.gaps, warnings: finished.warnings });
+                const document = finished.document;
 
-            const built = await buildSessionView(
-                { makeResolver: deps.makeResolver, readAccess: deps.readAccess, logger },
-                { analysisId, session: ctx.session, document, snapshot, derivations },
-            );
-            if (built.outcome !== "built") return ok(built);
+                const built = await buildSessionView(
+                    { makeResolver: deps.makeResolver, readAccess: deps.readAccess, onRead, logger },
+                    { analysisId, session: ctx.session, document, snapshot, derivations },
+                );
+                if (built.outcome !== "built") return ok(built);
 
-            const documentHash = computeDraftHash(draft);
-            const shown = await showDraft({ ...deps, logger }, ctx, { threadId, rendered: { hash: documentHash, view: built.view }, token });
-            if (shown.isErr()) {
-                logger.warn("the rendered view did not save", { threadId, analysisId, detail: shown.error });
-                return ok({ outcome: "save-failed", detail: shown.error });
-            }
-            observe({ type: "preview", analysisId, threadId, by: ctx.by, documentHash }, ctx.session);
+                const documentHash = computeDraftHash(draft);
+                const { provRecorder } = deps;
+                const fact = provRecorder && ({ type: "report_previewed", ...turnCallOf(ctx), threadId, documentHash } as const);
+                const also = fact && ((client: TransactionQuerier) => provRecorder.recordIn(client, [fact]));
+                const shown = await showDraft({ ...deps, logger }, ctx, { threadId, rendered: { hash: documentHash, view: built.view }, token, also });
+                if (shown.isErr()) {
+                    logger.warn("the rendered view did not save", { threadId, analysisId, detail: shown.error });
+                    return ok({ outcome: "save-failed", detail: shown.error });
+                }
+                observe({ type: "preview", analysisId, threadId, by: ctx.by, documentHash }, ctx.session);
 
-            return ok({
-                outcome: "rendered",
-                blocks: printedBlocks(document, built.view),
-                chartsToLookAt: unseenCharts(built.view, seenCharts),
-                warnings: finished.warnings,
-            });
-        },
+                return ok({
+                    outcome: "rendered",
+                    blocks: printedBlocks(document, built.view),
+                    chartsToLookAt: unseenCharts(built.view, seenCharts),
+                    warnings: finished.warnings,
+                });
+            }),
     });
 }
 

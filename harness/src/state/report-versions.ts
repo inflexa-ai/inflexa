@@ -32,10 +32,11 @@ import type { Pool } from "pg";
 
 import { ReportDocumentSchema, type ReportDocument } from "../contracts/report-blocks.js";
 import { ReportViewSchema, type ReportView } from "../contracts/report-view.js";
-import { type DbError, tryMutation, tryQuery } from "../lib/db-result.js";
+import { type DbError, type TransactionQuerier, tryMutation, tryQuery, withLimitedTransaction } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import type { DomainError } from "../lib/result.js";
 import type { ReportSnapshot } from "../report-model/reference-resolver.js";
+import type { Querier } from "./db.js";
 import { parseSnapshot, reduceIssues, type SchemaIssue } from "./snapshot-parse.js";
 
 export type { SchemaIssue } from "./snapshot-parse.js";
@@ -45,6 +46,8 @@ export type { SchemaIssue } from "./snapshot-parse.js";
  * conflict target, thus the replace arm binds to the one row of the thread.
  */
 const THREAD_UNIQUE_CONSTRAINT = "cortex_report_versions_one_per_thread";
+
+const PRIMARY_KEY_CONSTRAINT = "cortex_report_versions_pkey";
 
 /** The anchor and the payload of a version to record. */
 export type RecordVersionInput = {
@@ -155,8 +158,14 @@ export type ReportVersionStore = {
      * nothing before the write. A record on a thread that holds a version replaces
      * that row whole, under the same version id. The snapshot, the view, and the
      * anchor store as given, and the reference names a creation or a replacement.
+     *
+     * `also` runs in one transaction with the write, after it, and its `err` rolls the
+     * write back. It gets the reference of this record. A refusal runs no `also`.
      */
-    record(input: RecordVersionInput): ResultAsync<RecordedVersionRef, RecordVersionError>;
+    record(
+        input: RecordVersionInput,
+        also?: (client: TransactionQuerier, ref: RecordedVersionRef) => ResultAsync<void, DbError>,
+    ): ResultAsync<RecordedVersionRef, RecordVersionError>;
     /** One version by its id, or `null` when no row holds it. */
     getVersion(versionId: string): ResultAsync<RecordedVersion | null, DbError | VersionReadError>;
     /** The one version of a thread, or `null` for a thread with no version. */
@@ -281,7 +290,10 @@ export function createReportVersionStore({ pool }: ReportVersionStoreDeps): Repo
         ).map(({ rows }) => rows[0]?.analysis_id ?? null);
     }
 
-    function record(input: RecordVersionInput): ResultAsync<RecordedVersionRef, RecordVersionError> {
+    function record(
+        input: RecordVersionInput,
+        also?: (client: TransactionQuerier, ref: RecordedVersionRef) => ResultAsync<void, DbError>,
+    ): ResultAsync<RecordedVersionRef, RecordVersionError> {
         const parsed = ReportDocumentSchema.safeParse(input.document);
         if (!parsed.success) {
             return errAsync({ type: "malformed_document", op: "report-versions.record", issues: reduceIssues(parsed.error) });
@@ -295,10 +307,10 @@ export function createReportVersionStore({ pool }: ReportVersionStoreDeps): Repo
             return errAsync({ type: "malformed_snapshot", op: "report-versions.record", issues: parsedSnapshot.error });
         }
 
-        const write = (): ResultAsync<RecordedVersionRef, RecordVersionError> => {
+        const writeWith = (querier: Querier): ResultAsync<RecordedVersionRef, DbError> => {
             const minted = input.versionId ?? randomUUID();
             return tryMutation("report-versions.record.write", async (): Promise<RecordedVersionRef> => {
-                const { rows } = await pool.query<{ version_id: string }>({
+                const { rows } = await querier.query<{ version_id: string }>({
                     text: RECORD_SQL,
                     values: [
                         minted,
@@ -319,6 +331,14 @@ export function createReportVersionStore({ pool }: ReportVersionStoreDeps): Repo
                 return { versionId: landed, outcome: landed === minted ? "created" : "replaced" };
             });
         };
+        const attempt = (): ResultAsync<RecordedVersionRef, DbError> =>
+            also === undefined
+                ? writeWith(pool)
+                : withLimitedTransaction(pool, "report-versions.record", (client) => writeWith(client).andThrough((ref) => also(client, ref)));
+        // `ON CONFLICT` names one constraint. Two runs of one first record thus can meet at the primary key, where the second
+        // one waits for the commit of the first one and fails. Then the row is there, and a second attempt takes the replace arm.
+        const write = (): ResultAsync<RecordedVersionRef, RecordVersionError> =>
+            attempt().orElse((error) => (error.type === "constraint_violation" && error.constraint === PRIMARY_KEY_CONSTRAINT ? attempt() : errAsync(error)));
 
         if (input.parentVersionId === undefined) {
             return write();

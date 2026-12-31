@@ -9,14 +9,18 @@ import { err, ok } from "neverthrow";
 
 import { executionLeft, recoverAtCrashPoint } from "../../__tests__/setup/dbos-crash.js";
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
+import { keepingRecorder } from "../../__tests__/setup/prov-facts.js";
+import { silentLogger } from "../../__tests__/setup/logger.js";
 import { registerUnder } from "../../__tests__/setup/registrations.js";
 import { SHORT_WAIT_TIMES } from "../../__tests__/setup/wait-times.js";
 import { fixedTurnAgent } from "../../agents/turn-agent.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
 import { createNoopUsageRecorder } from "../../billing/noop-usage-recorder.js";
+import { createTurnFiles, type TurnFiles } from "../../execution/turn-files.js";
 import { createSignalListener, type SignalListener } from "../../inbox/signals.js";
 import type { AgentDefinition } from "../../loop/types.js";
 import { createThreadStore } from "../../memory/thread-store.js";
+import { hashOf } from "../../provenance/event-id.js";
 import type { ChatProvider } from "../../providers/types.js";
 import type { DraftDocument } from "../../report-model/draft.js";
 import { createFixtureResolver } from "../../report-model/fixture-resolver.js";
@@ -51,6 +55,7 @@ let provider: ChatProvider = scriptedModel([]).provider;
 let signals: SignalListener | undefined;
 let conversation: AgentDefinition;
 let report: AgentDefinition;
+let turnFiles: TurnFiles;
 
 /** The tool whose next call stops the host after its act, and before the turn has the result of the call. */
 let crashing: string | undefined;
@@ -92,6 +97,9 @@ const turns = registerUnder("report-tool-recovery", () =>
         get askGateway() {
             return createAskGateway({ pool: rig.pool });
         },
+        get turnFiles() {
+            return turnFiles;
+        },
         waitTimes: SHORT_WAIT_TIMES,
     }),
 );
@@ -105,7 +113,9 @@ beforeAll(async () => {
     const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(root);
     const reads = diskReads({ resolveWorkspaceRoot, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) });
     const threads = createThreadStore(pool);
-    const { add_block, remove_block, set_title, read_outline, read_block } = createReportAuthoringTools(gateway);
+    const provRecorder = keepingRecorder(pool);
+    turnFiles = createTurnFiles({ provRecorder, readAccess: createReadAccess(reads), pool, logger: silentLogger });
+    const { add_block, remove_block, set_title, read_outline, read_block } = createReportAuthoringTools(gateway, { provRecorder });
     const agent = { systemPrompt: "Test.", model: "scripted-model", maxIterations: 4 };
     conversation = {
         ...agent,
@@ -128,6 +138,7 @@ beforeAll(async () => {
                     resolveWorkspaceRoot,
                     readAccess: createReadAccess(reads),
                     makeResolver: () => Promise.resolve(createFixtureResolver()),
+                    provRecorder,
                 }),
             ),
         ],
@@ -137,7 +148,7 @@ beforeAll(async () => {
             set_title,
             read_outline,
             read_block,
-            ...createReportScriptTools({ gateway, workspaceFs: createWorkspaceFilesystem(reads), resolveWorkspaceRoot, derivations }),
+            ...createReportScriptTools({ gateway, workspaceFs: createWorkspaceFilesystem(reads), resolveWorkspaceRoot, derivations, provRecorder }),
         ].map(thenCrash),
     };
 });
@@ -165,6 +176,15 @@ async function reportThread(draft?: DraftDocument): Promise<string> {
 async function stateOf(threadId: string): Promise<ReportSessionState | null> {
     return (await createReportSessionStateStore({ pool: rig.pool }).readState(threadId))._unsafeUnwrap();
 }
+
+/** The kept facts of a report thread, each one as the last part of its event id. */
+async function factsOf(threadId: string): Promise<string[]> {
+    const { rows } = await rig.pool.query<{ event_id: string }>("SELECT event_id FROM cortex_prov_events WHERE scope = $1 ORDER BY seq", [`chat:${threadId}`]);
+    return rows.map(({ event_id }) => event_id.slice(event_id.indexOf("/") + 1));
+}
+
+/** The facts of a report thread that are an act on the report. */
+const actsOf = async (threadId: string): Promise<string[]> => (await factsOf(threadId)).filter((fact) => fact !== "interrupted" && !fact.startsWith("script:"));
 
 const blockIdsOf = async (threadId: string): Promise<string[]> =>
     ((await stateOf(threadId))?.document?.sections ?? []).flatMap((section) => [section.id, ...section.blocks.map(({ id }) => id)]);
@@ -203,6 +223,20 @@ it("scenario: one call id two times in one turn, and each script does its edit",
     await DBOS.retrieveWorkflow(await startTurn(threadId)).getResult();
 
     expect(await blockIdsOf(threadId)).toEqual(["s1", "s2"]);
+    expect(await actsOf(threadId)).toEqual([`add:${hashOf("s1")}`, `add:${hashOf("s2")}`]);
+});
+
+it("scenario: one call id for a version, an edit, and a second version, and the log has each of them", async () => {
+    const threadId = await reportThread(DRAFT);
+    const record = toolCall("call_0", "record_report_version", {});
+    const edit = script(`return await tools.add_block({ block: { kind: "text", id: "t9", content: { prose: "Two." } }, parentId: "s1" });`, "call_0");
+    provider = scriptedModel([callTools(record), callTools(edit), callTools(record), reply([text("Done.")])]).provider;
+
+    await DBOS.retrieveWorkflow(await startTurn(threadId)).getResult();
+
+    expect(await actsOf(threadId)).toEqual(["version", `add:${hashOf("t9")}`, "version"]);
+    const version = (await createReportVersionStore({ pool: rig.pool }).getThreadVersion(threadId))._unsafeUnwrap();
+    expect(version?.document.sections[0]?.blocks.map(({ id }) => id)).toContain("t9");
 });
 
 describe("scenario: a rerun in a chat turn", () => {

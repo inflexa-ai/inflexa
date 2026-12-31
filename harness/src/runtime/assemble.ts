@@ -757,6 +757,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps, provRecorder?: ProvFa
             createProductionResolver({
                 readAccess: conversation.workspaceFs.readAccess,
                 session: scope.session,
+                onRead: scope.onRead,
                 readCache: reportArtifactReads.forAnalysis(scope.analysisId),
                 cap: deps.reportHostReadCapBytes,
             }),

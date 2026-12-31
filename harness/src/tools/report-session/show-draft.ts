@@ -2,6 +2,7 @@
 
 import { err, ok, type Result } from "neverthrow";
 
+import type { AlsoWrite } from "../../lib/db-result.js";
 import type { Logger } from "../../lib/logger.js";
 import type { ThreadStore } from "../../memory/thread-store.js";
 import type { RenderedView } from "../../state/report-session-state.js";
@@ -20,14 +21,16 @@ export type ShownDraft = {
     readonly rendered: RenderedView;
     /** The draft that the view shows, as the call loaded it. A draft that changed since then keeps its saved view. */
     readonly token: SessionStateToken;
+    /** Runs in the transaction of the save, and its `err` rolls the save back. */
+    readonly also?: AlsoWrite;
 };
 
 /**
  * Save the view of a finished draft, and tell each client. The save comes before the `data-report-rendered` part, thus
  * a client that reads the view on the part reads the new one. The error is the reason that nothing changed.
  */
-export async function showDraft(deps: ShowDraftDeps, ctx: ToolContext, { threadId, rendered, token }: ShownDraft): Promise<Result<void, string>> {
-    const saved = await deps.gateway.saveRenderedView(threadId, rendered, token);
+export async function showDraft(deps: ShowDraftDeps, ctx: ToolContext, { threadId, rendered, token, also }: ShownDraft): Promise<Result<void, string>> {
+    const saved = await deps.gateway.saveRenderedView(threadId, rendered, token, also);
     switch (saved.outcome) {
         case "stamped":
             break;

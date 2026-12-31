@@ -31,12 +31,15 @@ import { z } from "zod";
 
 import type { AgentSession } from "../../auth/types.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
+import type { AlsoWrite, TransactionQuerier } from "../../lib/db-result.js";
 import type { Logger } from "../../lib/logger.js";
 import { capCodePoints, DETAIL_NEEDLE_MAX_LENGTH } from "../../loop/tool-detail.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { bindSessionEmit, type ProvenanceSeam, type SessionProvenanceEvent } from "../../provenance/seam.js";
-import { turnCallKey } from "../../provenance/turn-call.js";
+import type { ProvFact } from "../../provenance/event-map.js";
+import type { ProvFactKeeper } from "../../provenance/recorder.js";
+import { type CallOfTool, turnCallKey, turnCallOf } from "../../provenance/turn-call.js";
 import { isSafeId } from "../../workspace/paths.js";
 import {
     addBlock,
@@ -215,6 +218,15 @@ type EventOfDraft = Extract<SessionProvenanceEvent, { type: "add-block" | "chang
 /** An act with no model. The call names it at the emit, on the first run and on a rerun alike. */
 type DraftAct = EventOfDraft extends infer Event ? (Event extends EventOfDraft ? Omit<Event, "by"> : never) : never;
 
+const BLOCK_ACTS = { "add-block": "add", "change-block": "change", "remove-block": "remove", "move-block": "move" } as const;
+
+/** The act as a fact of the provenance log. */
+function factOf(act: DraftAct, call: CallOfTool): ProvFact {
+    const ofCall = { ...turnCallOf(call), threadId: act.threadId };
+    if (act.type === "set-title") return { type: "report_title_set", ...ofCall, title: act.title };
+    return { type: "report_block", ...ofCall, act: BLOCK_ACTS[act.type], blockId: act.blockId, blockKind: act.blockKind };
+}
+
 /** What a stored result carries beside the landing. The harness wrote each event, thus a check of the event type is enough. */
 const StoredEventsSchema = z.object({
     events: z.array(z.custom<DraftAct>((value) => z.object({ type: z.string() }).safeParse(value).success)),
@@ -349,8 +361,11 @@ export type ReportSessionStateGateway = {
     load(threadId: string, session: AgentSession, callKey?: string): Promise<SessionStateLoad>;
     /** A persist with a `call` stores the result of the call in the transaction of the document. */
     persist(threadId: string, document: DraftDocument, expected: SessionStateToken, call?: AuthoringCall): Promise<SessionStatePersist>;
-    /** Save the view of a finished draft with the hash of that draft. A draft that changed after `expected` gives `conflict`. */
-    saveRenderedView(threadId: string, rendered: RenderedView, expected: SessionStateToken): Promise<StampResult | { outcome: "conflict" }>;
+    /**
+     * Save the view of a finished draft with the hash of that draft. A draft that changed after `expected` gives `conflict`. `also`
+     * runs in the transaction of the save, and its `err` rolls the save back.
+     */
+    saveRenderedView(threadId: string, rendered: RenderedView, expected: SessionStateToken, also?: AlsoWrite): Promise<StampResult | { outcome: "conflict" }>;
     /** Stamp the hash of the chart that a look showed, for one block. */
     stampSeenChart(threadId: string, blockId: string, hash: string): Promise<StampResult>;
 };
@@ -681,6 +696,8 @@ function containerIn(document: DraftDocument, parentId: string | undefined): Cha
 export type ReportAuthoringToolDeps = {
     /** The provenance seam; an unbound session emit emits nothing and each tool acts the same. */
     readonly provenance?: ProvenanceSeam;
+    /** Absent on a host with no provenance log. */
+    readonly provRecorder?: Pick<ProvFactKeeper, "recordIn">;
     /** Operational logging seam; omitted falls back to no-op. */
     readonly logger?: Logger;
 };
@@ -750,13 +767,14 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
      * site owns the rule, and a refusal, a conflict, and a persist fault each emit nothing. It reads the two
      * documents for the same reason that `holders` does: a removed block sits in the first alone, and an
      * added block sits in the second alone. A caller that cannot name the block of its own operation gives
-     * no event.
+     * no event. On a host with a log, each act of `logged` is a fact, in the transaction of the document.
      */
     const land = async (
         opened: OpenedMutation,
         result: Result<DraftDocument, DraftRefusal>,
         holders: (previous: DraftDocument, next: DraftDocument) => (string | undefined)[],
         events: (previous: DraftDocument, next: DraftDocument) => readonly DraftAct[],
+        logged = events,
     ): Promise<Result<MutationResult, ToolError>> => {
         if (result.isErr()) {
             return ok(refuse(result.error));
@@ -768,8 +786,13 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
         const unique = [...new Set(holders(previous, next))];
         const landed: LandedResult = { applied: true, changed: unique.map((parentId) => containerIn(next, parentId)) };
         const observed = events(previous, next);
-        const key = ctx.script === undefined ? turnCallKey(ctx) : undefined;
-        const call = key === undefined ? undefined : { key, result: { ...landed, events: observed } };
+        const { provRecorder } = deps;
+        // A call that can have no fact throws here, before its act.
+        const facts = provRecorder && logged(previous, next).map((act) => factOf(act, ctx));
+        const also = facts && ((client: TransactionQuerier) => provRecorder.recordIn(client, facts));
+        const key = turnCallKey(ctx);
+        const stored = ctx.script === undefined ? { ...landed, events: observed } : undefined;
+        const call = key === undefined || (stored === undefined && also === undefined) ? undefined : { key, result: stored, also };
         const persisted = await gateway.persist(opened.threadId, next, opened.token, call);
         if (persisted.outcome === "conflict") {
             return ok(refuse({ reason: "stale-state", detail: "another turn changed the report since this turn read it, thus read the state again" }));
@@ -885,6 +908,15 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
                 // The next document holds no removed block, thus the event states the kind that the
                 // previous one carried.
                 (previous) => blockActOf("remove-block", { analysisId, threadId }, previous, input.targetId),
+                // The log has an entry for each block that went away, thus no reader needs the draft to know them.
+                (previous) =>
+                    subtreeOf(previous, input.targetId).map(({ id, kind }) => ({
+                        type: "remove-block",
+                        analysisId,
+                        threadId,
+                        blockId: id,
+                        blockKind: kind,
+                    })),
             );
         },
     });

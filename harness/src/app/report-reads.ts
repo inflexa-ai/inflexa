@@ -71,6 +71,9 @@ function causeOf(failure: SessionViewFailure): LogFields {
 export function createReportReads(deps: ReportReadsDeps): ReportReads {
     const logger = (deps.logger ?? createNoopLogger()).named("report-reads");
 
+    // A person opens the report here, and no agent gets its content, thus the log has no read of it.
+    const viewDeps = { ...deps, logger, onRead: () => undefined };
+
     function unavailable(detail: string): Result<never, ReportReadError> {
         return err({ type: "report_unavailable", detail });
     }
@@ -97,7 +100,7 @@ export function createReportReads(deps: ReportReadsDeps): ReportReads {
         const snapshot = serveMembership(state.snapshot, derivations);
         const finished = finishDraft(document, snapshot, derivations);
         if (!finished.valid) return ok(null);
-        const built = await buildSessionView({ ...deps, logger }, { analysisId, session, document: finished.document, snapshot, derivations });
+        const built = await buildSessionView(viewDeps, { analysisId, session, document: finished.document, snapshot, derivations });
         if (built.outcome === "built") return ok({ view: built.view, current: true });
         logger.warn("a finished draft gives no view", { threadId, analysisId, ...causeOf(built) });
         return unavailable("the draft of the report is finished, but it cannot show now");
@@ -126,7 +129,7 @@ export function createReportReads(deps: ReportReadsDeps): ReportReads {
         const state = await deps.state.readState(threadId);
         if (state.isErr()) return stored(threadId, state.error);
         const derivations = state.value?.derivations ?? [];
-        const built = await buildSessionView({ ...deps, logger }, { analysisId, session, document, snapshot, derivations });
+        const built = await buildSessionView(viewDeps, { analysisId, session, document, snapshot, derivations });
         if (built.outcome === "built") return ok(built.view);
         logger.warn("a recorded version gives no view", { threadId, analysisId, ...causeOf(built) });
         return unavailable("a source of the recorded report changed or is absent, thus the report cannot show");

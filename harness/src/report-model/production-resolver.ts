@@ -33,12 +33,20 @@ import { ownBuffer, withDecodeSlot } from "../lib/host-workers.js";
 import { parseJsonAs } from "../lib/parse-json.js";
 import { presentAt } from "../lib/present.js";
 import type { AgentSession } from "../auth/types.js";
+import { workspaceReadOf } from "../provenance/workspace-reads.js";
 import type { FindOutcome, OpenFile, ReadableFile, ReadAccess } from "../workspace/read-access.js";
 import { checkValueAssertion } from "./assert-rules.js";
 import { PARQUET_COMPRESSORS } from "./parquet-compressors.js";
 import { parquetFooterFits } from "./parquet-footer.js";
 import { fail, readArtifactTable, resolveCitation, resolveDerivation, selectRow } from "./reference-read.js";
-import { fileTypeHoldsNoCell, snapshotEntry, type ReferenceResolver, type ReportSnapshot, type ResolvedValue } from "./reference-resolver.js";
+import {
+    fileTypeHoldsNoCell,
+    snapshotEntry,
+    type ReferenceResolver,
+    type ReportResolverScope,
+    type ReportSnapshot,
+    type ResolvedValue,
+} from "./reference-resolver.js";
 
 /** One artifact row, as plain cells. A text-backed format holds a numeric column as a string. */
 export type Row = Record<string, string | number>;
@@ -159,6 +167,7 @@ export function createArtifactReadStore(): ArtifactReadStore {
 export type ProductionResolverDeps = {
     readonly readAccess: ReadAccess;
     readonly session: AgentSession;
+    readonly onRead: ReportResolverScope["onRead"];
     readonly cap?: number;
     readonly readCache?: ArtifactReadCache;
 };
@@ -608,18 +617,22 @@ async function hashOf({ file, bytes }: OpenFile): Promise<string> {
 
 /** The identity of a file that the access component found. A cached hash serves only the version that it came from. */
 async function identityOf(deps: ProductionResolverDeps, path: string, found: FindOutcome, fileType: string | null | undefined): Promise<Identity> {
-    const { readAccess, session, readCache } = deps;
+    const { readAccess, session, readCache, onRead } = deps;
+    const ready = (file: ReadableFile, hash: string): Identity => {
+        onRead(workspaceReadOf({ target: file.target, version: file.version, size: file.size, part: { digest: hash } }, true));
+        return { kind: "ready", fileType, file, hash };
+    };
     if (found.kind === "out_of_scope") return { kind: "unreadable", detail: `the artifact path ${path} is outside the files that this session reads` };
     const unreadable: Identity = { kind: "unreadable", detail: `the artifact at ${path} is not readable` };
     if (found.kind !== "file") return unreadable;
     const key = found.file.target.canonical;
     const shared = readCache?.get(key);
-    if (shared !== undefined && shared.version === found.file.version) return { kind: "ready", fileType, file: found.file, hash: shared.hash };
+    if (shared !== undefined && shared.version === found.file.version) return ready(found.file, shared.hash);
     const read = await readAccess.open(session, found.file, {}, hashOf);
     if (read.isErr() || read.value.kind !== "ok") return unreadable;
     const { file, value: hash } = read.value;
     readCache?.set(key, { version: file.version, hash });
-    return { kind: "ready", fileType, file, hash };
+    return ready(file, hash);
 }
 
 /**
