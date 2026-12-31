@@ -17,9 +17,20 @@ import {
 } from "@inflexa-ai/prov-kernel";
 import { err, ok, ResultAsync, type Result } from "neverthrow";
 
+import { decodeStrictUtf8 } from "../../lib/bytes.ts";
 import { describeCause } from "../../lib/cause.ts";
 import { visibleRow } from "../../lib/env.ts";
-import { errnoCode, isAbsence, lookAtPath, READ_NO_FOLLOW_FLAGS, READ_NONBLOCK_FLAGS } from "../../lib/fs.ts";
+import {
+    closeQuietly,
+    errnoCode,
+    fillFromHandle,
+    isAbsence,
+    lookAtPath,
+    readBoundedFromHandle,
+    readRegularFileBounded,
+    READ_NO_FOLLOW_FLAGS,
+    READ_NONBLOCK_FLAGS,
+} from "../../lib/fs.ts";
 import { keysOf } from "../../lib/types.ts";
 
 // Offline verification of an exported provenance proof bundle (directory or ZIP) or a released
@@ -54,7 +65,6 @@ const MAX_ZIP_COMPRESSED_READ_BYTES = BUNDLE_LIMITS.bytes * 2;
 /** Maximum bytes of content in the entries that the verification does not read. */
 const MAX_ZIP_REST_BYTES = GIB;
 
-const READ_CHUNK_BYTES = 64 * KIB;
 const INFLATE_CHUNK_BYTES = 16 * KIB;
 
 const SIG_LFH = 0x04034b50;
@@ -218,76 +228,10 @@ export function verifyOutcomeExitCode(outcome: VerifyExportOutcome): 0 | 1 | 2 {
 
 // --- Bounded low-level file reading ---
 
-/**
- * Read up to `limit + 1` bytes from an already-open regular-file handle, starting at byte 0.
- * Stops as soon as `limit + 1` bytes are observed so a growing file cannot exceed the bound.
- */
-async function readBoundedFromHandle(handle: FileHandle, limit: number): Promise<Uint8Array> {
-    const target = limit + 1;
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    let position = 0;
-    while (total < target) {
-        const want = Math.min(READ_CHUNK_BYTES, target - total);
-        const buf = Buffer.allocUnsafe(want);
-        const { bytesRead } = await handle.read(buf, 0, want, position);
-        if (bytesRead === 0) break;
-        chunks.push(bytesRead === want ? buf : buf.subarray(0, bytesRead));
-        total += bytesRead;
-        position += bytesRead;
-    }
-    if (chunks.length === 0) return new Uint8Array(0);
-    if (chunks.length === 1) return chunks[0] ?? new Uint8Array(0);
-    return Buffer.concat(chunks, total);
-}
-
 /** Read exact `length` bytes at `offset` from `handle`, returning `null` if EOF is hit early. */
 async function readExactFromHandle(handle: FileHandle, offset: number, length: number): Promise<Buffer | null> {
-    if (length === 0) return Buffer.alloc(0);
     const buf = Buffer.allocUnsafe(length);
-    let read = 0;
-    while (read < length) {
-        const { bytesRead } = await handle.read(buf, read, length - read, offset + read);
-        if (bytesRead === 0) return null;
-        read += bytesRead;
-    }
-    return buf;
-}
-
-async function closeQuietly(handle: FileHandle): Promise<void> {
-    try {
-        await handle.close();
-    } catch {
-        // Closing a read-only handle on teardown has no recovery action.
-    }
-}
-
-type BoundedReadError = { kind: "absent" } | { kind: "not_file" } | { kind: "too_large" } | { kind: "io"; cause: unknown };
-
-/**
- * Open a top-level user-supplied regular file (following symlinks on the top-level path itself,
- * never blocking on a FIFO) and read at most `limit` bytes. Returns `too_large` without allocating
- * a full `limit + 1` buffer when `stats.size > limit` or when the file grows past `limit`.
- */
-async function readRegularFileBounded(path: string, limit: number): Promise<Result<Uint8Array, BoundedReadError>> {
-    let handle: FileHandle;
-    try {
-        handle = await open(path, READ_NONBLOCK_FLAGS);
-    } catch (cause) {
-        return isAbsence(cause) ? err({ kind: "absent" }) : err({ kind: "io", cause });
-    }
-    try {
-        const info = await handle.stat();
-        if (!info.isFile()) return err({ kind: "not_file" });
-        if (info.size > limit) return err({ kind: "too_large" });
-        const bytes = await readBoundedFromHandle(handle, limit);
-        if (bytes.length > limit) return err({ kind: "too_large" });
-        return ok(bytes);
-    } catch (cause) {
-        return err({ kind: "io", cause });
-    } finally {
-        await closeQuietly(handle);
-    }
+    return (await fillFromHandle(handle, buf, offset)) === length ? buf : null;
 }
 
 /**
@@ -1090,16 +1034,6 @@ async function inflateBoundedEntry(
 }
 
 // --- Trust file and receipt loaders ---
-
-const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
-
-function decodeStrictUtf8(bytes: Uint8Array): string | null {
-    try {
-        return strictUtf8.decode(bytes);
-    } catch {
-        return null;
-    }
-}
 
 /** Load and validate a trust file from disk (bounded to 64 KiB, parsed via `parseTrustFile`). */
 export async function loadTrustFile(path: string): Promise<Result<TrustFile, VerifyFileError>> {

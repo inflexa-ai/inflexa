@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUIDv7 } from "bun";
@@ -14,6 +15,7 @@ import { buildProgram, isOfflineCommand } from "../../../cli/index.ts";
 import { present } from "../../../lib/present.ts";
 import { logServiceFixture, writeBundleDir } from "../../../test_support/bundle_dir.ts";
 import { runCliAsync } from "../../../test_support/cli.ts";
+import { captureConsole, type CapturedConsole } from "../../../test_support/console_capture.ts";
 import { parsedJson } from "../../../test_support/json.ts";
 import { writeLegacyExport } from "../../../test_support/legacy_export.ts";
 import { filesToZip } from "./zip_fixture.ts";
@@ -137,36 +139,12 @@ describe("verifyPayload (file-path, simple content digest)", () => {
     });
 });
 
-/**
- * Run `fn` with console.log captured into a string. Restores console.log and process.exitCode
- * on exit (even if `fn` throws), so one test's side effects don't leak into the next.
- */
-async function captureConsole(fn: () => Promise<void>): Promise<{ output: string; exitCode: typeof process.exitCode }> {
-    const origLog = console.log;
-    const origExitCode = process.exitCode;
-    let output = "";
-    console.log = (msg: string) => {
-        output += msg;
-    };
-    try {
-        await fn();
-        return { output, exitCode: process.exitCode };
-    } finally {
-        console.log = origLog;
-        // Bun ignores an `undefined` assignment to process.exitCode (Node treats it as a reset), so a
-        // captured failure code must be cleared with an explicit 0 — otherwise it leaks out of this
-        // helper and fails the whole single-process `bun test` run despite 0 failing tests. An unset
-        // code and 0 exit identically, so the substitution is behavior-preserving.
-        process.exitCode = origExitCode ?? 0;
-    }
-}
-
 describe("runVerifyFile (file-based verification, no DB)", () => {
     test("valid legacy export: reports integrity only, legacy format, key not bound and exits 2", async () => {
         const { provPath } = await writeLegacyExport(useTempKeyDir());
 
-        const { output, exitCode } = await captureConsole(() => runVerifyFile(provPath));
-        expect(output).toContain("Cannot confirm. Integrity only, legacy format, key not bound.");
+        const { stdout, exitCode } = await captureConsole(() => runVerifyFile(provPath));
+        expect(stdout).toContain("Cannot confirm. Integrity only, legacy format, key not bound.");
         expect(exitCode).toBe(2);
     });
 
@@ -175,9 +153,9 @@ describe("runVerifyFile (file-based verification, no DB)", () => {
 
         writeFileSync(provPath, '{"entity":{"inflexa:analysis-file-test":{"tampered":true}}}');
 
-        const { output, exitCode } = await captureConsole(() => runVerifyFile(provPath));
-        expect(output).toContain("Failed.");
-        expect(output).toContain("LEGACY_DIFFERS");
+        const { stdout, exitCode } = await captureConsole(() => runVerifyFile(provPath));
+        expect(stdout).toContain("Failed.");
+        expect(stdout).toContain("LEGACY_DIFFERS");
         expect(exitCode).toBe(1);
     });
 
@@ -185,8 +163,8 @@ describe("runVerifyFile (file-based verification, no DB)", () => {
         const { provPath } = await writeLegacyExport(useTempKeyDir());
         writeFileSync(`${provPath}.sig.json`, "{not valid json");
 
-        const { output, exitCode } = await captureConsole(() => runVerifyFile(provPath));
-        expect(output).toContain("FILE_UNREADABLE");
+        const { stdout, exitCode } = await captureConsole(() => runVerifyFile(provPath));
+        expect(stdout).toContain("FILE_UNREADABLE");
         expect(exitCode).toBe(1);
     });
 
@@ -195,9 +173,9 @@ describe("runVerifyFile (file-based verification, no DB)", () => {
         const provPath = join(present(tempDir), "no-attestation.json");
         writeFileSync(provPath, '{"entity":{}}');
 
-        const { output, exitCode } = await captureConsole(() => runVerifyFile(provPath));
-        expect(output).toContain("Cannot confirm.");
-        expect(output).toContain("No proof bundle or .sig.json attestation found");
+        const { stdout, exitCode } = await captureConsole(() => runVerifyFile(provPath));
+        expect(stdout).toContain("Cannot confirm.");
+        expect(stdout).toContain("No proof bundle or .sig.json attestation found");
         expect(exitCode).toBe(2);
     });
 
@@ -211,40 +189,40 @@ describe("runVerifyFile (file-based verification, no DB)", () => {
         writeFileSync(receiptPath, logServiceFixture.receipts[0] ?? "");
 
         const withCustomTrust = await captureConsole(() => runVerifyFile(bundleDir, { trust: trustPath, receipt: [receiptPath] }));
-        expect(withCustomTrust.output).toStartWith(`Trust: file "${trustPath}"\nConfirmed.\n`);
+        expect(withCustomTrust.stdout).toStartWith(`Trust: file "${trustPath}"\nConfirmed.\n`);
         expect(withCustomTrust.exitCode ?? 0).toBe(0);
 
         __setReleaseTrustJsonForTest(JSON.stringify(logServiceFixture.trust));
         const withReleaseTrust = await captureConsole(() => runVerifyFile(bundleDir));
-        expect(withReleaseTrust.output).toStartWith("Trust: of this release.\nConfirmed. No receipt was compared.\n");
+        expect(withReleaseTrust.stdout).toStartWith("Trust: of this release.\nConfirmed. No receipt was compared.\n");
         expect(withReleaseTrust.exitCode ?? 0).toBe(0);
 
         __setReleaseTrustJsonForTest(null);
         const withoutTrust = await captureConsole(() => runVerifyFile(bundleDir));
-        expect(withoutTrust.output).toContain("Cannot confirm.");
-        expect(withoutTrust.output).toContain("no trust file");
+        expect(withoutTrust.stdout).toContain("Cannot confirm.");
+        expect(withoutTrust.stdout).toContain("no trust file");
         expect(withoutTrust.exitCode).toBe(2);
 
         // Cannot confirm bundle (missing head claim) -> exit 2 + Trust:
         const noHeadDir = join(dir, "no-head");
         writeBundleDir(noHeadDir, { ...logServiceFixture.files, "head.intoto.json": null });
         const cannotConfirm = await captureConsole(() => runVerifyFile(noHeadDir, { trust: trustPath }));
-        expect(cannotConfirm.output).toStartWith(`Trust: file "${trustPath}"\nCannot confirm.`);
+        expect(cannotConfirm.stdout).toStartWith(`Trust: file "${trustPath}"\nCannot confirm.`);
         expect(cannotConfirm.exitCode).toBe(2);
 
         // Failed bundle (tampered document) -> exit 1 + Trust:
         const tamperedDir = join(dir, "tampered");
         writeBundleDir(tamperedDir, { ...logServiceFixture.files, "document.prov.json": '{"prefix":{"inflexa":"https://inflexa.ai/prov#"}}' });
         const failed = await captureConsole(() => runVerifyFile(tamperedDir, { trust: trustPath }));
-        expect(failed.output).toStartWith(`Trust: file "${trustPath}"\nFailed.`);
-        expect(failed.output).toContain("DOCUMENT_DIFFERS");
+        expect(failed.stdout).toStartWith(`Trust: file "${trustPath}"\nFailed.`);
+        expect(failed.stdout).toContain("DOCUMENT_DIFFERS");
         expect(failed.exitCode).toBe(1);
 
         // Stored ZIP bundle -> Confirmed + exit 0
         const zipPath = join(dir, "bundle.zip");
         writeFileSync(zipPath, filesToZip(logServiceFixture.files, { method: 0 }));
         const zipOut = await captureConsole(() => runVerifyFile(zipPath, { trust: trustPath }));
-        expect(zipOut.output).toStartWith(`Trust: file "${trustPath}"\nConfirmed. No receipt was compared.\n`);
+        expect(zipOut.stdout).toStartWith(`Trust: file "${trustPath}"\nConfirmed. No receipt was compared.\n`);
         expect(zipOut.exitCode ?? 0).toBe(0);
     });
 
@@ -315,14 +293,14 @@ describe("runVerifyFile (file-based verification, no DB)", () => {
         writeFileSync(damaged, "not a signed checkpoint note\n");
         writeFileSync(oversized, "x".repeat(MAX_SMALL_FILE + 1));
 
-        const { output, exitCode } = await captureConsole(async () => {
+        const { stdout, exitCode } = await captureConsole(async () => {
             await buildProgram().parseAsync(["prov", "verify-file", bundleDir, "--trust", trustPath, "--receipt", damaged, "--receipt", oversized], {
                 from: "user",
             });
         });
-        expect(output).toContain("[RECEIPT_UNREADABLE, receipt 1]");
-        expect(output).toContain("[LIMIT, receipt 2]");
-        expect(output).toContain(`Trust: file "${trustPath}"`);
+        expect(stdout).toContain("[RECEIPT_UNREADABLE, receipt 1]");
+        expect(stdout).toContain("[LIMIT, receipt 2]");
+        expect(stdout).toContain(`Trust: file "${trustPath}"`);
         expect(exitCode).toBe(2);
     });
 
@@ -414,12 +392,12 @@ describe("runAuditPhi (standalone zero-PHI audit gate)", () => {
         );
 
         const verifyOut = await captureConsole(() => runVerifyFile(provPath));
-        expect(verifyOut.output).toContain("Integrity only, legacy format, key not bound.");
+        expect(verifyOut.stdout).toContain("Integrity only, legacy format, key not bound.");
         expect(verifyOut.exitCode).toBe(2);
 
         const auditOut = await captureConsole(() => Promise.resolve(runAuditPhi(provPath, { json: true, allowPath: ["runs/r1"] })));
         expect(auditOut.exitCode ?? 0).toBe(0);
-        const report = parsedJson(auditOut.output, auditReportSchema);
+        const report = parsedJson(auditOut.stdout, auditReportSchema);
         expect(report.passed).toBe(true);
         expect(report.payloadDigest).toBe(digest);
         expect(report.findings).toEqual([]);
@@ -448,7 +426,7 @@ describe("runAuditPhi (standalone zero-PHI audit gate)", () => {
 
         const res = await captureConsole(() => Promise.resolve(runAuditPhi(leakyPath, { json: true, allowPath: ["runs/"], forbidPattern: ["Cohort"] })));
         expect(res.exitCode).toBe(1);
-        const report = parsedJson(res.output, auditReportSchema);
+        const report = parsedJson(res.stdout, auditReportSchema);
         expect(report.passed).toBe(false);
         expect(report.findings.map((f) => `${f.rule}@${f.fieldPath}`)).toEqual([
             'mrn_identifier@entity["inflexa:file-1"]["inflexa:path"]',
@@ -460,5 +438,98 @@ describe("runAuditPhi (standalone zero-PHI audit gate)", () => {
             'email_attribute@agent["inflexa:agent-user-bob_clinic_org"]["inflexa:email"]',
             'email_address@agent["inflexa:agent-user-bob_clinic_org"]["inflexa:email"]',
         ]);
+    });
+});
+
+describe("prov key show", () => {
+    class ExitCalled extends Error {}
+    const shownSchema = z.strictObject({
+        keyId: z.string(),
+        publicKey: z.strictObject({ kty: z.literal("OKP"), crv: z.literal("Ed25519"), x: z.string() }),
+        path: z.string(),
+    });
+    const storedSchema = z.object({ publicKey: z.object({ x: z.string() }), privateKey: z.object({ d: z.string() }) });
+
+    /** Run `inflexa prov key show` with `flags`, and give what it printed. */
+    async function show(...flags: string[]): Promise<CapturedConsole> {
+        const exit = spyOn(process, "exit").mockImplementation((code): never => {
+            process.exitCode = code ?? undefined;
+            throw new ExitCalled();
+        });
+        try {
+            return await captureConsole(async () => {
+                process.exitCode = 0;
+                try {
+                    await buildProgram().parseAsync(["prov", "key", "show", ...flags], { from: "user" });
+                } catch (cause) {
+                    if (!(cause instanceof ExitCalled)) throw cause;
+                }
+            });
+        } finally {
+            exit.mockRestore();
+        }
+    }
+
+    test("shows the RFC 9278 id, the public key, and the path, and never the private key", async () => {
+        const file = join(useTempKeyDir(), "prov_key.json");
+        (await loadOrGenerateKeypair())._unsafeUnwrap();
+        const body = readFileSync(file, "utf8");
+        const { publicKey, privateKey } = parsedJson(body, storedSchema);
+        const thumbprint = createHash("sha256").update(`{"crv":"Ed25519","kty":"OKP","x":"${publicKey.x}"}`).digest("base64url");
+        const keyId = `urn:ietf:params:oauth:jwk-thumbprint:sha-256:${thumbprint}`;
+
+        // From the file, as a new process reads it.
+        resetSigningForTests(file);
+        const text = await show();
+        expect(text).toEqual({
+            stdout: `Key id:     ${keyId}\nPublic key: {"kty":"OKP","crv":"Ed25519","x":"${publicKey.x}"}\nKey file:   ${file}\n`,
+            stderr: "",
+            exitCode: 0,
+        });
+
+        const json = await show("--json");
+        expect(parsedJson(json.stdout, shownSchema)).toEqual({ keyId, publicKey: { kty: "OKP", crv: "Ed25519", x: publicKey.x }, path: file });
+        expect(json.exitCode).toBe(0);
+        expect(text.stdout + json.stdout).not.toContain(privateKey.d);
+        expect(readFileSync(file, "utf8")).toBe(body);
+    });
+
+    test("with no key file, it fails and makes none", async () => {
+        const file = join(useTempKeyDir(), "prov_key.json");
+        for (const flags of [[], ["--json"]]) {
+            const shown = await show(...flags);
+            expect(shown).toMatchObject({ stdout: "", exitCode: 1 });
+            expect(shown.stderr).toContain(`There is no provenance signing key at ${file} yet.`);
+        }
+        expect(existsSync(file)).toBe(false);
+    });
+
+    test.skipIf(process.platform === "win32")("the text for a person has no control character of the path, and the JSON gives the exact path", async () => {
+        const file = join(useTempKeyDir(), "\u009b31mkey.json");
+        resetSigningForTests(file);
+        const absent = await show();
+        expect(absent.stderr).toContain("31mkey.json yet.");
+        expect(absent.stderr).not.toContain("\u009b");
+
+        (await loadOrGenerateKeypair())._unsafeUnwrap();
+        const text = await show();
+        expect(text.stdout).toContain("31mkey.json");
+        expect(text.stdout).not.toContain("\u009b");
+        expect(parsedJson((await show("--json")).stdout, shownSchema).path).toBe(file);
+    });
+
+    test("with a damaged key file, it gives the refusal, not the private key, and keeps the file", async () => {
+        const file = join(useTempKeyDir(), "prov_key.json");
+        (await loadOrGenerateKeypair())._unsafeUnwrap();
+        const { privateKey } = parsedJson(readFileSync(file, "utf8"), storedSchema);
+        const damaged = JSON.stringify({ privateKey });
+        writeFileSync(file, damaged);
+        resetSigningForTests(file);
+
+        const shown = await show("--json");
+        expect(shown).toMatchObject({ stdout: "", exitCode: 1 });
+        expect(shown.stderr).toContain(`The provenance signing key ${file} is damaged.`);
+        expect(shown.stderr).not.toContain(privateKey.d);
+        expect(readFileSync(file, "utf8")).toBe(damaged);
     });
 });

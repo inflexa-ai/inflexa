@@ -6,6 +6,7 @@ import {
     createKeypairSigner,
     formatBundleVerdict,
     formatPhiAuditReport,
+    keyIdOf,
     verifyProvenance,
     type ProvAttestation,
     type ProvSigningError,
@@ -15,14 +16,14 @@ import { getAnalysisIntegrity } from "../../db/primary_query.ts";
 import { visibleRow } from "../../lib/env.ts";
 import { readFileResult } from "../../lib/fs.ts";
 import { getLogger } from "../../lib/log.ts";
-import { damagedKeyMessage, loadOrGenerateKeypair, loadPublicKey } from "./signing.ts";
+import { damagedKeyMessage, keyPath, loadOrGenerateKeypair, loadPublicJwk, loadPublicKey } from "./signing.ts";
 import { fail } from "../../lib/cli.ts";
 import { describeVerifyFileError, formatTrustLine, verifyExportFile, verifyOutcomeExitCode } from "./verify_file.ts";
 
-// The cli's verification surface: the storage reads (DB integrity columns, the key file) and the
-// command wiring around `@inflexa-ai/prov-kernel`'s verify/attestation primitives. The read of an
-// exported file and its `.sig.json` is in `verify_file.ts`, because the TUI client runs it too. The
-// verification logic and the attestation schema are the kernel's.
+// The cli's verification surface: the storage reads (DB integrity columns, the key file), the wiring
+// around `@inflexa-ai/prov-kernel`'s verify/attestation primitives, and the standalone actions of
+// `prov`. The read of an exported file and its `.sig.json` is in `verify_file.ts`, because the TUI
+// client runs it too. The verification logic and the attestation schema are the kernel's.
 
 const log = getLogger("prov:verify");
 
@@ -145,4 +146,25 @@ export function runAuditPhi(path: string, options: { json?: boolean; allowPath?:
 
     console.log(options.json === true ? JSON.stringify(report, null, 2) : formatPhiAuditReport(report));
     if (!report.passed) process.exitCode = 1;
+}
+
+/**
+ * CLI action for `inflexa prov key show`: print the id, the public key, and the path of the key that signs the provenance
+ * of this machine. It never makes or changes the key file. With no key, or a damaged one, it exits `1`.
+ */
+export async function runKeyShow(options: { readonly json?: boolean } = {}): Promise<void> {
+    const publicKey = (await loadPublicJwk()).match(
+        (key) => key,
+        (error) => fail(damagedKeyMessage(error)),
+    );
+    const path = keyPath();
+    if (publicKey === null) {
+        fail(`There is no provenance signing key at ${visibleRow(path)} yet. Inflexa makes one when it first records provenance.`);
+    }
+    const keyId = keyIdOf(publicKey);
+    if (options.json) {
+        console.log(JSON.stringify({ keyId, publicKey, path }, null, 2));
+        return;
+    }
+    console.log(`Key id:     ${keyId}\nPublic key: ${JSON.stringify(publicKey)}\nKey file:   ${visibleRow(path)}`);
 }

@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUIDv7 } from "bun";
@@ -8,7 +8,7 @@ import { z } from "zod";
 import { computeChainHash, signHexDigest, verifyHexDigest } from "@inflexa-ai/prov-kernel";
 
 import { parsedJson } from "../../../test_support/json.ts";
-import { damagedKeyMessage, loadOrGenerateKeypair, loadPublicKey, resetSigningForTests } from "../signing.ts";
+import { damagedKeyMessage, loadOrGenerateKeypair, loadPublicKey, MAX_KEY_FILE_BYTES, resetSigningForTests } from "../signing.ts";
 
 const CHILD = join(import.meta.dir, "../../../test_support/signing_child.ts");
 
@@ -102,6 +102,25 @@ describe("keypair lifecycle", () => {
         expect(readdirSync(dirname(file))).toEqual(["prov_key.json"]);
     });
 
+    test("a key file with a byte that is not UTF-8 is refused and kept, also in a member that nothing reads", async () => {
+        const file = join(useTempKeyDir(), "prov_key.json");
+        (await loadOrGenerateKeypair())._unsafeUnwrap();
+        const good = Buffer.from(readFileSync(file, "utf8").replace('"publicKey": {', '"publicKey": {"note":"~",'));
+        const at = good.indexOf("~");
+        expect(at).toBeGreaterThan(0);
+        const bytes = Buffer.from(good);
+        bytes[at] = 0xff;
+
+        writeFileSync(file, good);
+        resetSigningForTests(file);
+        expect((await loadPublicKey())._unsafeUnwrap()).not.toBeNull();
+
+        writeFileSync(file, bytes);
+        resetSigningForTests(file);
+        expect((await loadPublicKey())._unsafeUnwrapErr().type).toBe("keypair_corrupt");
+        expect(Buffer.compare(readFileSync(file), bytes)).toBe(0);
+    });
+
     test("a real key file that was cut short is refused and kept", async () => {
         const file = await storedKeyFile();
         const half = readFileSync(file, "utf8").slice(0, 120);
@@ -109,6 +128,93 @@ describe("keypair lifecycle", () => {
 
         expect((await loadOrGenerateKeypair())._unsafeUnwrapErr().type).toBe("keypair_corrupt");
         expect(readFileSync(file, "utf8")).toBe(half);
+    });
+
+    test("the key file of a released version, with each member that WebCrypto exports, loads and stays as it is", async () => {
+        const file = join(useTempKeyDir(), "prov_key.json");
+        const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+        const publicKey = await crypto.subtle.exportKey("jwk", pair.publicKey);
+        const body = JSON.stringify({ publicKey, privateKey: await crypto.subtle.exportKey("jwk", pair.privateKey) }, null, 2);
+        expect(Object.keys(publicKey)).toContain("key_ops");
+        writeFileSync(file, body);
+
+        const loaded = (await loadOrGenerateKeypair())._unsafeUnwrap();
+        expect(loaded.publicJwk).toEqual({ kty: "OKP", crv: "Ed25519", x: publicKey.x ?? "" });
+        expect(readFileSync(file, "utf8")).toBe(body);
+    });
+
+    // Windows gives ENOENT here, and then the first write of a key fails.
+    test.skipIf(process.platform === "win32")("a file at the place of the config folder is a damaged key, not an absent one", async () => {
+        const folder = join(useTempKeyDir(), "config");
+        writeFileSync(folder, "");
+        resetSigningForTests(join(folder, "prov_key.json"));
+        expect((await loadPublicKey())._unsafeUnwrapErr().type).toBe("keypair_corrupt");
+    });
+
+    test("a public key that no verifier of the log accepts is refused and kept", async () => {
+        const file = await storedKeyFile();
+        const good = storedPair.parse(await Bun.file(file).json());
+        const { x } = good.publicKey;
+        // The last character of `x` holds 4 bits of the key and 2 pad bits, thus the next letter is the same key.
+        const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+        const padBits = x.slice(0, -1) + (alphabet[alphabet.indexOf(x.slice(-1)) + 1] ?? "");
+
+        // Two points of small order: the neutral element, and one of order 4.
+        const smallOrder = ["AQ".padEnd(43, "A"), "A".repeat(43)];
+
+        for (const other of [`${x}=`, padBits, ...smallOrder]) {
+            const body = JSON.stringify({ ...good, publicKey: { ...good.publicKey, x: other } });
+            writeFileSync(file, body);
+            resetSigningForTests(file);
+
+            expect((await loadOrGenerateKeypair())._unsafeUnwrapErr().type).toBe("keypair_corrupt");
+            expect((await loadPublicKey())._unsafeUnwrapErr().type).toBe("keypair_corrupt");
+            expect(readFileSync(file, "utf8")).toBe(body);
+        }
+    });
+
+    test("a key file at the bound loads, and one byte more is refused and kept", async () => {
+        const file = await storedKeyFile();
+        // The padding is before the pair, thus a read that stops early loses the pair.
+        const body = readFileSync(file, "utf8").padStart(MAX_KEY_FILE_BYTES);
+        writeFileSync(file, body);
+        expect((await loadPublicKey())._unsafeUnwrap()).not.toBeNull();
+
+        resetSigningForTests(file);
+        writeFileSync(file, `${body} `);
+        const error = (await loadOrGenerateKeypair())._unsafeUnwrapErr();
+        if (error.type !== "keypair_corrupt") throw new Error(`unexpected error ${error.type}`);
+        expect(damagedKeyMessage(error)).toContain(`${file} is damaged: it is larger than 65536 bytes.`);
+        expect(readFileSync(file, "utf8")).toBe(`${body} `);
+    });
+
+    test.skipIf(process.platform === "win32")(
+        "a FIFO at the key path is refused with no wait",
+        () => {
+            const file = join(useTempKeyDir(), "prov_key.json");
+            expect(Bun.spawnSync(["mkfifo", file]).exitCode).toBe(0);
+            // In a child: a synchronous open that waits also stops the timer of this test.
+            const child = Bun.spawnSync([process.execPath, CHILD, file, "refused"], { env: Bun.env, timeout: 10_000 });
+            expect(child.stdout.toString()).toBe("keypair_corrupt\n");
+        },
+        30_000,
+    );
+
+    test.skipIf(process.platform === "win32")("a link to a key file is followed, and a link that leads nowhere is refused and kept", async () => {
+        const good = await storedKeyFile();
+        const link = join(useTempKeyDir(), "prov_key.json");
+        symlinkSync(good, link);
+        expect((await loadPublicKey())._unsafeUnwrap()).not.toBeNull();
+
+        resetSigningForTests(link);
+        rmSync(good);
+        for (const load of [loadPublicKey, loadOrGenerateKeypair]) {
+            const error = (await load())._unsafeUnwrapErr();
+            if (error.type !== "keypair_corrupt") throw new Error(`unexpected error ${error.type}`);
+            expect(damagedKeyMessage(error)).toContain(`${link} cannot be read (ENOENT)`);
+        }
+        expect(readdirSync(dirname(link))).toEqual(["prov_key.json"]);
+        expect(existsSync(good)).toBe(false);
     });
 
     test("two halves of different keys are refused, also when both name the same `x`", async () => {
@@ -130,9 +236,22 @@ describe("keypair lifecycle", () => {
         const file = join(useTempKeyDir(), "prov_key.json");
         mkdirSync(file);
 
-        expect((await loadOrGenerateKeypair())._unsafeUnwrapErr().type).toBe("keypair_corrupt");
         expect((await loadPublicKey())._unsafeUnwrapErr().type).toBe("keypair_corrupt");
+        const error = (await loadOrGenerateKeypair())._unsafeUnwrapErr();
+        if (error.type !== "keypair_corrupt") throw new Error(`unexpected error ${error.type}`);
+        // Windows does not open a folder, thus its message gives the code of the system.
+        if (process.platform !== "win32") expect(damagedKeyMessage(error)).toContain(`${file} is damaged: it is not a regular file.`);
         expect(statSync(file).isDirectory()).toBe(true);
+    });
+
+    test.skipIf(process.platform === "win32")("the message of a refusal has no control character of the path", async () => {
+        const file = join(useTempKeyDir(), "\x1b[31mkey.json");
+        writeFileSync(file, "not json");
+        resetSigningForTests(file);
+
+        const error = (await loadPublicKey())._unsafeUnwrapErr();
+        expect(damagedKeyMessage(error)).toContain("key.json is damaged.");
+        expect(damagedKeyMessage(error)).not.toContain("\x1b");
     });
 
     test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
@@ -156,14 +275,25 @@ describe("keypair lifecycle", () => {
         const winner = readFileSync(await storedKeyFile(), "utf8");
         for (const body of [winner, "not json"]) {
             const file = join(useTempKeyDir(), "prov_key.json");
-            // The load reads the absent file before its first await, thus this write lands before the link of the new key.
-            const load = loadOrGenerateKeypair();
-            writeFileSync(file, body);
+            // The load generates only after its read found no file, thus this write lands between the read and the link.
+            const generate = crypto.subtle.generateKey.bind(crypto.subtle);
+            const appear = (): Promise<CryptoKeyPair> => {
+                writeFileSync(file, body);
+                return generate("Ed25519", true, ["sign", "verify"]);
+            };
+            // SAFETY: a mock has one type for all overloads, and the load calls only the overload that gives a pair.
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the same reason
+            const appears = spyOn(crypto.subtle, "generateKey").mockImplementationOnce(appear as never);
 
-            const loaded = await load;
-            expect(readFileSync(file, "utf8")).toBe(body);
-            if (body === winner) expect(await publicX(loaded._unsafeUnwrap().publicKey)).toBe(parsedJson(winner, storedPair).publicKey.x);
-            else expect(loaded._unsafeUnwrapErr().type).toBe("keypair_corrupt");
+            try {
+                const loaded = await loadOrGenerateKeypair();
+                expect(appears).toHaveBeenCalledTimes(1);
+                expect(readFileSync(file, "utf8")).toBe(body);
+                if (body === winner) expect(await publicX(loaded._unsafeUnwrap().publicKey)).toBe(parsedJson(winner, storedPair).publicKey.x);
+                else expect(loaded._unsafeUnwrapErr().type).toBe("keypair_corrupt");
+            } finally {
+                appears.mockRestore();
+            }
         }
     });
 

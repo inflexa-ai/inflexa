@@ -1,7 +1,7 @@
 # prov-signing Specification
 
 ## Purpose
-Ed25519 keypair lifecycle (generate-on-first-use, JWK persistence at `env.provKeyPath`) and the sign/verify primitives over SHA-256 chain hashes — the cryptographic foundation for provenance integrity. Lives in `src/modules/prov/signing.ts`.
+Ed25519 keypair lifecycle (generate-on-first-use, JWK persistence at `env.provKeyPath`) and the sign/verify primitives over SHA-256 chain hashes — the cryptographic foundation for provenance integrity. Lives in `src/modules/prov/signing.ts`. The action of `prov key show` is in `src/modules/prov/verify.ts`.
 
 ## Requirements
 
