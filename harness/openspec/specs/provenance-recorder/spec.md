@@ -1290,7 +1290,7 @@ A background call that has no process and that can write files MUST be a gap, ke
 
 ### Requirement: The log has what an agent outside a step read
 
-On a host with a log, each file whose content a tool gave to an agent outside a step MUST be in the log, with the turn, the call, the person, and the model. This MUST be true for each such agent: the chat, a report session, a sub-agent, and the agent of a run. The harness MUST keep the fact before the call gives its result. A search MUST be a read of each file that it gives a line of. A call that fails after its read MUST be a read too, because its reason can name a part of the file. A search with no match, a refused path, an absent file, and a refusal that gives only the size of a file MUST NOT be a read. A tool that shows the pinned files or the blocks of a report session is not in this rule, because the facts of the report name these files.
+On a host with a log, each file whose content a tool gave to an agent outside a step MUST be in the log, with the turn, the call, the person, and the model. This MUST be true for each such agent: the chat, a report session, a sub-agent, and the agent of a run. The harness MUST keep the fact before the call gives its result. A search MUST be a read of each file that it gives a line of. A call that fails after its read MUST be a read too, because its reason can name a part of the file. A search with no match, a refused path, an absent file, and a refusal that gives only the size of a file MUST NOT be a read. A tool that shows a report, or records it, MUST be a read of each pinned file that it opened, also when the process had the content of that version from an earlier call.
 
 The file MUST have the name that its maker and each other reader give it. A file of a step MUST have the name of the output only when that step ended, and released each lease of its workflow, before the call started. The clock of the database gives each time, and the harness MUST ask it before the call reads. The start of a script is the start of each of its nested calls. When the step can still write, the file has the version of the host. The harness deletes the row of a released lease after 5 minutes. When a failed release came later, and the row went before the names were made, the lease counts as released before the call started.
 
@@ -1362,6 +1362,21 @@ On a host with no log, the harness MUST ask nothing more, and each call has the 
 - **WHEN** the process stops after the entry of a read, the file changes, and the call runs again
 - **THEN** the log has one entry for the call and the file
 
+#### Scenario: The files behind a version
+
+- **WHEN** a report has a table and a figure, and the agent records its version
+- **THEN** the log has a read of each of the two files in the call that recorded the version, with the digest of the whole file
+
+#### Scenario: A preview that reads nothing from the disk
+
+- **WHEN** the agent previews one report two times, and the process has the rows of its table from the first time
+- **THEN** each of the two calls has its read of the table
+
+#### Scenario: The columns of a pinned table
+
+- **WHEN** the agent asks for the columns of a pinned table that is larger than 16 KiB
+- **THEN** the log has a read of the first 16 KiB, and not of the whole file
+
 ### Requirement: The log has each script of a chat
 
 On a host with a log, each script of a chat and of a report session MUST be one entry with the saved script, each file that it read, each file that it derived, the tools that it called, and its result. The link to the saved script MUST have the role `script`. A script that read and derived nothing MUST have its entry too, because no other entry names the maker of the saved script.
@@ -1394,3 +1409,61 @@ A script of an agent with no scratch directory is not saved. Each nested read of
 
 - **WHEN** a script of a planner reads two tables
 - **THEN** the log has two reads, each one with the id of its nested call
+
+### Requirement: The log has each act of a report
+
+On a host with a log, each act of a report session MUST be an entry with the person, the model, and the call. The entry of a derived table has the name of the table in place of the call, and the entry of its script names the call and the same table. The acts are: a block that came, changed, moved, or went away, a title, a derived table, a preview, and a recorded version. One add or one removal of a section MUST have one entry for the section and one for each block in it. The entry of a block has its id and its kind, and no content of the block. After a change it has the new kind, and for a removal the kind that the block had.
+
+The harness MUST keep the entry in the transaction that writes the act. An act that is refused, that meets a conflict, or that rolls back MUST have no entry. When the database cannot keep the entry, the act MUST NOT stand, and the agent gets an error. A second run of a call MUST NOT add an entry.
+
+The view that a record saves for the person has no entry of its own, because the version has its entry. On a host with no log, the log MUST add no transaction to an act, and each call has the same result.
+
+#### Scenario: A section with two blocks
+
+- **WHEN** a script of the report agent adds a section with a text and a chart
+- **THEN** the log has three entries, one for each block, with the id of the nested call
+
+#### Scenario: A section that goes away
+
+- **WHEN** a script of the report agent removes a section with two texts
+- **THEN** the log has three entries, one for each block that went away, with the kind that the block had
+
+#### Scenario: A block that is not there
+
+- **WHEN** the agent removes a block that the draft does not hold
+- **THEN** the log has no entry
+
+#### Scenario: Two turns change one draft
+
+- **WHEN** another turn changed the draft after the call read it
+- **THEN** the call is refused, and the log has no entry for it
+
+#### Scenario: A derived table
+
+- **WHEN** a script reads a pinned table and writes `by_group.csv` for the report
+- **THEN** the log has an entry with the path and the digest of the table, the digest of the script, and the path and the digest of each source
+
+#### Scenario: A preview that does not save
+
+- **WHEN** the draft changes while a preview runs, thus the view does not save
+- **THEN** the log has no entry for the preview
+
+#### Scenario: A version that replaces another one
+
+- **WHEN** the agent records a version, changes the report, and records it again
+- **THEN** the log has two entries with one version, and only the second one says that it replaced a version
+
+#### Scenario: The process stops after a version
+
+- **WHEN** the process stops after the first version landed, and the call runs again
+- **THEN** the log has one entry for the version, and it does not say that it replaced one
+
+#### Scenario: The log cannot keep the entry
+
+- **WHEN** the table of the facts does not answer while a script adds a block
+- **THEN** the draft does not hold the block, and the script gets a refusal
+
+#### Scenario: A host that leaves texts out
+
+- **WHEN** the agent sets the title of a report on a host whose filter leaves out each text
+- **THEN** the log has the entry, and no title in it

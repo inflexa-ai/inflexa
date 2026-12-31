@@ -7,12 +7,18 @@ A chat thread and a report session write files outside a run, and the run agent 
 
 ### Requirement: A file of a session reaches the file sync of the host
 
-The harness MUST declare an optional notice `syncSessionFile` on `CoreRuntimeDeps`. Each file that a chat thread or a report session writes outside a run MUST reach it with the session of the tool call, its analysis-relative path, its hash, its size, its exact bytes, and its owner. The call MUST run inside the tool step of the write, thus a step that runs again calls it again with the same file. A failed notice MUST go to the log, and the write MUST stay done.
+The harness MUST declare an optional notice `syncSessionFile` on `CoreRuntimeDeps`. Each file that a chat thread or a report session writes outside a run MUST reach it with the session of the tool call, its analysis-relative path, its hash, its size, its exact bytes, and its owner. The call MUST run inside the tool step of the write, thus a step that runs again calls it again with the same file. A script of a report session does not run again after the record of its derived table landed, thus the call for a derived table MUST end before its record lands. A failed notice MUST go to the log, and the write MUST stay done.
 
 #### Scenario: No hook
 
 - **WHEN** no `syncSessionFile` is bound
 - **THEN** each write lands in the workspace tree, each session write but a clone copy lands in the artifact ledger, and nothing else changes
+
+#### Scenario: The host stops after a derived table
+
+- **GIVEN** a script of a report session that derives a table
+- **WHEN** the host stops after the record of the table landed
+- **THEN** the hook received the table
 
 ### Requirement: The synthesis of a run reaches the file sync of the host
 
@@ -81,7 +87,7 @@ In the runtime that `assembleCoreRuntime` builds, each file that a chat thread o
 #### Scenario: A write again of the same bytes gives the notice again
 
 - **GIVEN** a derived file of a session whose first notice did not land
-- **WHEN** the step of the script or the call of `write_derived` runs again and finds the same bytes
+- **WHEN** the step of the script runs again and finds the same bytes
 - **THEN** the notice receives the file again, with the same owner, and the item has the hash of those bytes
 
 #### Scenario: An item of a step keeps its run

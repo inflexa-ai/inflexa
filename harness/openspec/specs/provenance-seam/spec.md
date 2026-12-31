@@ -180,12 +180,17 @@ emits nothing.
 A durable step can stop after its act lands and before its emit. A rerun of
 the step then finds the act. Thus a rerun that finds a landed act MUST emit
 the events of that act again. This applies to the spawn of a report session,
-and to an authoring act that lands the document. A consumer gets each of
-these acts at least one time, and it can get an act two times.
+and to an authoring call of the model that lands the document. A consumer gets
+each of these acts at least one time, and it can get an act two times.
+
+A script that changed a report session does not run again. Thus the events of
+its acts come one time, directly after each act lands. When the host stops
+between an act and its events, no rerun gives them. The provenance log has the
+fact of the act in the transaction of the act.
 
 #### Scenario: A rerun of a landed authoring act emits again
 
-- **GIVEN** an `add_block` call whose step landed its block and then stopped
+- **GIVEN** an `add_block` call of the model whose step landed its block and then stopped
 - **WHEN** the step runs again and finds the stored result of the call
 - **THEN** the member receives the `add-block` event of the block again
 - **AND** the draft holds the block one time
@@ -255,7 +260,7 @@ these acts at least one time, and it can get an act two times.
 
 ### Requirement: A script that reads or writes a file emits one event
 
-The harness MUST emit one `run-script` session event for each script of `run_script` that read or wrote a file. The event MUST carry the analysis id, the thread id when the scope holds one, the invocation id of the `run_script` call, the saved script, each file that the script read with its hash, each file that it wrote with its hash and size, the tools that it called, and `ok`. The event MUST come from the fold of the call record, thus a replay emits it again with the same values.
+The harness MUST emit one `run-script` session event for each script of `run_script` that ran to its end and that read or wrote a file. The event MUST carry the analysis id, the thread id when the scope holds one, the invocation id of the `run_script` call, the saved script, each file that the script read with its hash, each file that it wrote with its hash and size, the tools that it called, and `ok`. The event MUST come from the fold of the call record, thus a replay emits it again with the same values. A script that the agent refused before its start emits none.
 
 #### Scenario: A script that derived a file emits
 
