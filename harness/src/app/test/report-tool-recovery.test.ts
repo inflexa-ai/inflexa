@@ -6,10 +6,11 @@ import { join } from "node:path";
 
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { err, ok } from "neverthrow";
+import { z } from "zod";
 
 import { executionLeft, recoverAtCrashPoint } from "../../__tests__/setup/dbos-crash.js";
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
-import { keepingRecorder } from "../../__tests__/setup/prov-facts.js";
+import { keepingRecorder, keptFacts } from "../../__tests__/setup/prov-facts.js";
 import { silentLogger } from "../../__tests__/setup/logger.js";
 import { registerUnder } from "../../__tests__/setup/registrations.js";
 import { SHORT_WAIT_TIMES } from "../../__tests__/setup/wait-times.js";
@@ -28,13 +29,15 @@ import { createReportSessionStateStore, type ReportSessionState } from "../../st
 import { createReportVersionStore } from "../../state/report-versions.js";
 import { callTools, reply, scriptedModel, text, toolCall } from "../../testing.js";
 import { createAskGateway } from "../../tools/approval/gateway.js";
-import type { Tool } from "../../tools/define-tool.js";
-import { createReportAuthoringTools } from "../../tools/report-authoring/authoring-tools.js";
+import { defineTool, type Tool } from "../../tools/define-tool.js";
+import { createReportAuthoringTools, refuseSecondRunOf } from "../../tools/report-authoring/authoring-tools.js";
 import { createRecordVersionTool } from "../../tools/report-session/record-version.js";
 import { createReportScriptTools } from "../../tools/report-session/script-tools.js";
+import { createScriptScratch } from "../../tools/script/scratch.js";
 import { createStartReportSessionTool } from "../../tools/start-report-session.js";
 import { diskReads, refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
 import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
+import { reportSessionDir } from "../../workspace/paths.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { createReadAccess } from "../../workspace/read-access.js";
 import { reportSessionSeeds } from "../__fixtures__/report-session-seeds.js";
@@ -57,23 +60,37 @@ let conversation: AgentDefinition;
 let report: AgentDefinition;
 let turnFiles: TurnFiles;
 
-/** The tool whose next call stops the host after its act, and before the turn has the result of the call. */
-let crashing: string | undefined;
+/** The tool that stops the host after its act, and before the turn has the result of the call, and how many of its calls that takes. */
+let crashing: { readonly tool: string; calls: number } | undefined;
 let parked = false;
+/** How many of the next lookups fail. */
+let failingLookups = 0;
 
 function thenCrash(tool: Tool): Tool {
     return {
         ...tool,
         execute: async (input, ctx) => {
             const result = await tool.execute(input, ctx);
-            if (crashing !== tool.id) return result;
+            if (crashing?.tool !== tool.id || --crashing.calls > 0) return result;
             crashing = undefined;
+            failingLookups = 2;
             parked = true;
             if (!ctx.signal.aborted) await new Promise<void>((resolve) => ctx.signal.addEventListener("abort", () => resolve(), { once: true }));
             throw new Error("the host stopped");
         },
     };
 }
+
+/** A lookup of a service that is away for two calls after the host stopped. */
+const lookup = defineTool({
+    id: "lookup",
+    description: "A lookup.",
+    inputSchema: z.object({}),
+    concurrent: true,
+    view: "none",
+    describeCall: "none",
+    execute: () => Promise.resolve(failingLookups-- > 0 ? err({ error: "the service is away", retryable: true }) : ok({})),
+});
 
 const turns = registerUnder("report-tool-recovery", () =>
     registerChatTurns({
@@ -148,8 +165,11 @@ beforeAll(async () => {
             set_title,
             read_outline,
             read_block,
+            lookup,
             ...createReportScriptTools({ gateway, workspaceFs: createWorkspaceFilesystem(reads), resolveWorkspaceRoot, derivations, provRecorder }),
         ].map(thenCrash),
+        scriptScratch: createScriptScratch({ resolveWorkspaceRoot, sessionDir: reportSessionDir, provRecorder }),
+        refuseScript: refuseSecondRunOf(gateway),
     };
 });
 
@@ -200,9 +220,10 @@ async function startTurn(threadId: string): Promise<string> {
     return started.turnId;
 }
 
-/** Runs one call in a turn that stops after the act of `tool`, recovers the turn, and gives what the model reads as the result of the call. */
-async function crashAfter(tool: string, threadId: string, call: ReturnType<typeof toolCall>): Promise<string> {
-    crashing = tool;
+/** Runs one call in a turn that stops after the act of the `calls`-th call of `tool`, recovers the turn, and gives what the model reads as the result of the call. */
+async function crashAfter(tool: string, threadId: string, call: ReturnType<typeof toolCall>, calls = 1): Promise<string> {
+    crashing = { tool, calls };
+    failingLookups = 0;
     parked = false;
     const scripted = scriptedModel([callTools(call), reply([text("Done.")])]);
     provider = scripted.provider;
@@ -214,6 +235,155 @@ async function crashAfter(tool: string, threadId: string, call: ReturnType<typeo
 
 const script = (code: string, id = "c1"): ReturnType<typeof toolCall> => toolCall(id, "run_script", { description: "A script.", code });
 const derive = (name: string): string => `return await tools.write_derived({ name: "${name}", rows: [{ n: 1 }], inputs: ["${PINNED}"] });`;
+
+/** What the agent reads when an earlier run of its script changed the report. */
+const NOT_AGAIN = "Thus the script did not run again";
+
+describe("scenario: a script whose first run changed the report", () => {
+    const TWO_TEXTS: DraftDocument = {
+        ...DRAFT,
+        sections: [{ ...SECTION, blocks: [...SECTION.blocks, { kind: "text", id: "t2", content: { prose: "Two." } }] }],
+    };
+    const addNew = `await tools.add_block({ block: { kind: "text", id: "t9", content: { prose: "New." } }, parentId: "s1" });`;
+    const removeOld = `await tools.remove_block({ targetId: "t1" });`;
+    const removeTexts = `const { outline } = await tools.read_outline({});
+        for (const { id, kind } of outline) if (kind === "text") await tools.remove_block({ targetId: id });`;
+    const guarded = `const { outline } = await tools.read_outline({});
+        if (outline.some(({ id }) => id === "t9")) return "nothing to do";
+        ${addNew}
+        ${removeOld}`;
+
+    type Case = { name: string; draft: DraftDocument | undefined; code: string; stop: string; calls?: number; blocks: string[]; edits: string[] };
+
+    it.each<Case>([
+        {
+            name: "adds a section",
+            draft: undefined,
+            code: `await tools.add_block({ block: ${JSON.stringify(SECTION)} });`,
+            stop: "add_block",
+            blocks: ["s1", "t1"],
+            edits: ["add s1", "add t1"],
+        },
+        { name: "removes a text", draft: DRAFT, code: removeOld, stop: "remove_block", blocks: ["s1"], edits: ["remove t1"] },
+        {
+            name: "removes each text that the outline has",
+            draft: TWO_TEXTS,
+            code: removeTexts,
+            stop: "remove_block",
+            blocks: ["s1", "t2"],
+            edits: ["remove t1"],
+        },
+        { name: "replaces each text", draft: DRAFT, code: `${removeTexts} ${addNew}`, stop: "add_block", blocks: ["s1", "t9"], edits: ["remove t1", "add t9"] },
+        {
+            name: "removes a text that is not there and then adds it",
+            draft: DRAFT,
+            code: `await tools.remove_block({ targetId: "t9" }); ${addNew}`,
+            stop: "add_block",
+            blocks: ["s1", "t1", "t9"],
+            edits: ["add t9"],
+        },
+        {
+            name: "makes two edits only when the outline does not have the first one",
+            draft: DRAFT,
+            code: guarded,
+            stop: "add_block",
+            blocks: ["s1", "t1", "t9"],
+            edits: ["add t9"],
+        },
+        {
+            name: "makes two edits only when the first block is not there",
+            draft: DRAFT,
+            code: `if ((await tools.read_block({ targetId: "t9" })).found) return "nothing to do"; ${addNew} ${removeOld}`,
+            stop: "add_block",
+            blocks: ["s1", "t1", "t9"],
+            edits: ["add t9"],
+        },
+        {
+            name: "tries a lookup again before it reads the outline",
+            draft: DRAFT,
+            code: `for (let n = 0; n < 3; n += 1) try { await tools.lookup({}); break; } catch {} ${guarded}`,
+            stop: "add_block",
+            blocks: ["s1", "t1", "t9"],
+            edits: ["add t9"],
+        },
+        {
+            name: "makes its refused edit possible with a table",
+            draft: DRAFT,
+            code: `const add = () => tools.add_block({ block: { kind: "table", id: "t9", binding: { kind: "artifact-table", path: "DERIVED/a.csv" } }, parentId: "s1" });
+                if (!(await add()).applied) { await tools.write_derived({ name: "a.csv", rows: [{ n: 1 }], inputs: ["${PINNED}"] }); await add(); ${removeOld} }`,
+            stop: "add_block",
+            calls: 2,
+            blocks: ["s1", "t1", "t9"],
+            edits: ["add t9"],
+        },
+    ])("a script that $name: the report keeps each landed edit, and the agent reads what landed", async ({ draft, code, stop, calls, blocks, edits }) => {
+        const threadId = await reportThread(draft);
+
+        const answered = await crashAfter(stop, threadId, script(code.replaceAll("DERIVED", `report-sessions/${threadId}/derived`)), calls);
+
+        expect(await blockIdsOf(threadId)).toEqual(blocks);
+        expect((await actsOf(threadId)).filter((act) => !act.startsWith("table:"))).toEqual(
+            edits.map((edit) => edit.split(" ")).map(([act = "", id = ""]) => `${act}:${hashOf(id)}`),
+        );
+        expect(answered).toContain(NOT_AGAIN);
+        expect(answered).toContain(edits.map((edit) => edit.replace(" ", "-block ")).join(", "));
+        expect(await factsOf(threadId)).toContain("interrupted");
+    });
+
+    it.each([
+        [
+            "derives a table with another name in each run",
+            "return await tools.write_derived({ name: `${Math.random()}.csv`, rows: [{ n: 1 }], inputs: [PINNED] });",
+        ],
+        [
+            "makes its refused edit possible with a table, and stops before the edit",
+            `const add = () => tools.add_block({ block: { kind: "table", id: "t9", binding: { kind: "artifact-table", path: "DERIVED/a.csv" } }, parentId: "s1" });
+                if (!(await add()).applied) { await tools.write_derived({ name: "a.csv", rows: [{ n: 1 }], inputs: [PINNED] }); await add(); ${removeOld} }`,
+        ],
+    ])("a script that %s: the session and the log have the one table, and the agent reads its path", async (_name, code) => {
+        const threadId = await reportThread(DRAFT);
+
+        const answered = await crashAfter(
+            "write_derived",
+            threadId,
+            script(`const PINNED = "${PINNED}"; ${code.replaceAll("DERIVED", `report-sessions/${threadId}/derived`)}`),
+        );
+
+        const paths = ((await stateOf(threadId))?.derivations ?? []).map(({ outputPath }) => outputPath);
+        expect(paths).toHaveLength(1);
+        expect(await blockIdsOf(threadId)).toEqual(["s1", "t1"]);
+        expect(answered).toContain(NOT_AGAIN);
+        expect(answered).toContain(`The changes of that run: derive ${paths[0] ?? "no table"}`);
+        expect((await actsOf(threadId)).map((act) => act.split(":")[0])).toEqual(["table"]);
+        expect(await factsOf(threadId)).toContain("interrupted");
+    });
+
+    it("keeps the first title in the report and in the log", async () => {
+        const threadId = await reportThread(DRAFT);
+
+        const answered = await crashAfter("set_title", threadId, script("return await tools.set_title({ title: `Title ${Math.random()}` });"));
+
+        expect(answered).toContain(NOT_AGAIN);
+        expect(answered).toContain("set-title");
+        const titles = (await keptFacts(rig.pool, ANALYSIS))
+            .filter(({ eventId }) => eventId.endsWith("/title"))
+            .map(({ delta }) => JSON.stringify(delta))
+            .filter((delta) => delta.includes(threadId));
+        expect(titles).toHaveLength(1);
+        expect(titles[0]).toContain((await stateOf(threadId))?.document?.title ?? "no title");
+    });
+});
+
+it("scenario: a script whose first run changed nothing runs again", async () => {
+    const threadId = await reportThread(DRAFT);
+    const code = `await tools.read_outline({}); return await tools.add_block({ block: { kind: "text", id: "t9", content: { prose: "New." } }, parentId: "s1" });`;
+
+    const answered = await crashAfter("read_outline", threadId, script(code));
+
+    expect(await blockIdsOf(threadId)).toEqual(["s1", "t1", "t9"]);
+    expect(answered).toContain("applied");
+    expect(answered).not.toContain(NOT_AGAIN);
+});
 
 it("scenario: one call id two times in one turn, and each script does its edit", async () => {
     const threadId = await reportThread();
@@ -271,26 +441,6 @@ describe("scenario: a rerun in a chat turn", () => {
 
         expect((await stateOf(threadId))?.document?.sections).toEqual([{ ...SECTION, blocks: [] }]);
         expect(answered).toContain('"applied":true');
-    });
-
-    it("write_derived: one derived table", async () => {
-        const threadId = await reportThread();
-
-        const answered = await crashAfter("write_derived", threadId, script(derive("a.csv")));
-
-        expect((await stateOf(threadId))?.derivations.map(({ outputPath }) => outputPath)).toEqual([`report-sessions/${threadId}/derived/a.csv`]);
-        expect(answered).toContain("derived/a.csv");
-    });
-
-    it("write_derived: the call gets the table that its second run names", async () => {
-        const threadId = await reportThread();
-        const code = `return await tools.write_derived({ name: \`\${Math.random()}.csv\`, rows: [{ n: 1 }], inputs: ["${PINNED}"] });`;
-
-        const answered = await crashAfter("write_derived", threadId, script(code));
-
-        const paths = ((await stateOf(threadId))?.derivations ?? []).map(({ outputPath }) => outputPath);
-        expect(paths).toHaveLength(2);
-        expect(answered).toContain(paths[1] ?? "no second table");
     });
 
     it("record_report_version: one version, and it replaced none", async () => {

@@ -33,7 +33,7 @@ import { createReadFileTool } from "../../workspace/read-file.js";
 import { createSessionWorkspaceMutator } from "../../workspace/mutator.js";
 import { createWriteFileTool } from "../../workspace/write-file.js";
 import { createReadScriptTools, createScriptFileTools } from "../file-tools.js";
-import { createRunScriptTool } from "../run-script.js";
+import { createRunScriptTool, type RefuseScript } from "../run-script.js";
 import { createScriptScratch } from "../scratch.js";
 
 const A = "aaaaaaaa-0000-4000-8000-000000000001";
@@ -116,7 +116,7 @@ const hooks = [
     ),
 ];
 
-function toolOf(isSaved = true, db: Querier = pool): Tool {
+function toolOf(isSaved = true, db: Querier = pool, refuseScript?: RefuseScript): Tool {
     const record: ProvFactKeeper["record"] = (some) => {
         facts.push(...some);
         return okAsync(undefined);
@@ -124,7 +124,8 @@ function toolOf(isSaved = true, db: Querier = pool): Tool {
     const resolveWorkspaceRoot = () => Promise.resolve(root);
     const workspaceFs = createWorkspaceFilesystem(diskReads({ resolveWorkspaceRoot, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) }));
     const turnFiles = createTurnFiles({ provRecorder: { record }, readAccess: workspaceFs.readAccess, pool: db, logger: silentLogger });
-    if (!isSaved) return createRunScriptTool([...createReadScriptTools({ workspaceFs }), createReadFileTool(workspaceFs), ...hooks], {}, { turnFiles });
+    if (!isSaved)
+        return createRunScriptTool([...createReadScriptTools({ workspaceFs }), createReadFileTool(workspaceFs), ...hooks], {}, { turnFiles, refuseScript });
     const syncSessionFile = withSessionItems({ pool, logger: silentLogger }, (file) =>
         file.path.includes("/derived/") && onSync ? onSync(file) : okAsync(undefined),
     );
@@ -135,7 +136,11 @@ function toolOf(isSaved = true, db: Querier = pool): Tool {
         syncSessionFile,
     });
     const write = createWriteFileTool({ mutator: createSessionWorkspaceMutator({ resolveWorkspaceRoot, provRecorder: { record }, syncSessionFile }) });
-    return createRunScriptTool([...createScriptFileTools({ workspaceFs, scratch }), write, ...hooks], {}, { scratch, turnFiles, isFatal: isFatalToolError });
+    return createRunScriptTool(
+        [...createScriptFileTools({ workspaceFs, scratch }), write, ...hooks],
+        {},
+        { scratch, turnFiles, refuseScript, isFatal: isFatalToolError },
+    );
 }
 
 const run = (code: string, tool = toolOf(), invocationId = "c1") => {
@@ -219,6 +224,35 @@ describe("the entry of a saved script", () => {
         readEnd.resolve(undefined);
         (await run("await tools.read_late({}); return 1;"))._unsafeUnwrap();
         expect(scripts()).toMatchObject([{ reads: ["data/late.csv"] }]);
+    });
+
+    test("of a script that must not run again has no call, and the log has a gap for the run that did not end", async () => {
+        const code = "await tools.mark({}); return 1;";
+        await expect(run(code.replace("return 1", "await tools.stop({})"))).rejects.toThrow();
+        facts = [];
+        stop = new AbortController();
+        const refusal = { error: "the first run changed the report", retryable: false };
+
+        const again = await run(
+            code.replace("return 1", "await tools.stop({})"),
+            toolOf(true, pool, () => Promise.resolve(refusal)),
+        );
+
+        expect(again._unsafeUnwrapErr()).toEqual(refusal);
+        expect(marks).toBe(1);
+        expect(facts).toMatchObject([{ type: "call_interrupted", callId: "c1" }, { type: "script_run" }]);
+        expect(scripts()).toEqual([{ ...entry, ok: false }]);
+    });
+
+    test("of a script that the host could not start is the one of the run that started later", async () => {
+        const answers = [{ error: "the database does not answer", retryable: true }, undefined];
+        const tool = toolOf(true, pool, () => Promise.resolve(answers.shift()));
+        (await run("return 1;", tool))._unsafeUnwrapErr();
+        expect(scripts()).toEqual([]);
+
+        (await run("return 1;", tool))._unsafeUnwrap();
+
+        expect(scripts()).toMatchObject([{ ok: true }]);
     });
 
     test("has the pages that it got of a PDF, also after a read of a page after the end", async () => {

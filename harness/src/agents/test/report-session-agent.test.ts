@@ -19,6 +19,7 @@ import type { ReportSessionStateStore } from "../../state/report-session-state.j
 import type { ReportVersionStore } from "../../state/report-versions.js";
 import type { ReportSessionStateGateway } from "../../tools/report-authoring/authoring-tools.js";
 import { unlistedToolsOf } from "../../tools/__fixtures__/reads.js";
+import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { makeFakeWorkspaceFs } from "../sandbox/__fixtures__/deps.js";
 import type { AgentCatalog } from "../../catalog/types.js";
 
@@ -36,6 +37,9 @@ const refuseGateway: ReportSessionStateGateway = {
         throw new Error("not used at composition time");
     },
     persist() {
+        throw new Error("not used at composition time");
+    },
+    claimScript() {
         throw new Error("not used at composition time");
     },
     saveRenderedView() {
@@ -73,13 +77,13 @@ const refuseDerivations: Pick<ReportSessionStateStore, "appendDerivation"> = {
     },
 };
 
-function buildAgent(toolOutputStore?: ToolOutputStore, catalog: AgentCatalog = createInMemoryCatalog()) {
+function buildAgent(toolOutputStore?: ToolOutputStore, catalog: AgentCatalog = createInMemoryCatalog(), gateway = refuseGateway) {
     return createReportSessionAgent({
         model: "anthropic/claude-opus-4-8",
         pool: new Pool(),
         embedding: unusedEmbedding,
         workspaceFs: makeFakeWorkspaceFs(),
-        gateway: refuseGateway,
+        gateway,
         resolveWorkspaceRoot: (id: string) => Promise.resolve(join("/sessions", id)),
         store: refuseStore,
         threads: refuseThreads,
@@ -191,6 +195,29 @@ describe("createReportSessionAgent", () => {
 
         expect(agent.scriptTools?.map((tool) => tool.id)).toEqual([...DRAFT_EDITS, "read_table", "write_derived", "read_pdf", "render_chart"]);
         expect(agent.scriptScratch).toBeDefined();
+    });
+
+    test("a script whose earlier run changed the report does not run again", async () => {
+        const session = makeSession({ scope: { kind: "analysis", analysisId: "analysis-1", projectId: "p1", threadId: "t-1" } });
+        const agent = await buildAgent(undefined, undefined, {
+            ...refuseGateway,
+            load: () =>
+                Promise.resolve({
+                    outcome: "found",
+                    state: { document: { title: "", sections: [] }, snapshot: { artifacts: {} } },
+                    analysisId: "analysis-1",
+                    token: null,
+                    seenCharts: {},
+                    renderedHash: null,
+                    derivations: [],
+                }),
+            claimScript: () => Promise.resolve({ outcome: "claimed", changes: ["add-block t9"] }),
+        });
+        const { ctx } = makeToolContext();
+
+        const refusal = await agent.refuseScript?.({ ...ctx, session, turn: { turnId: "turn-1", atMs: 0 } }, "run-2");
+
+        expect(refusal?.error).toContain("The changes of that run: add-block t9");
     });
 
     test("a tool output store adds read_tool_output after grep, and no store leaves it out", async () => {

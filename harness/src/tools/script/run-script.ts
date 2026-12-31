@@ -18,9 +18,10 @@
 import { CodemodeSandboxBase, schemaToType, toCodemodeIdentifier, type CodemodeError, type CodemodeTool } from "@earendil-works/pi-codemode";
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { ChildProcess } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 
-import { ok, type Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import type { ChatFrame, ChatPartFrame, EventSource } from "../../contracts/chat-events.js";
@@ -132,8 +133,13 @@ export type RunScriptOptions = {
      */
     readonly isFatal?: (failure: unknown) => boolean;
     readonly scratch?: ScriptScratch;
+    /** See `AgentDefinition`. */
+    readonly refuseScript?: RefuseScript;
     readonly logger?: Logger;
 };
+
+/** Gives the error of a script that must not run, or nothing. `run` is the id of this execution, which each nested call has too. */
+export type RefuseScript = (ctx: ToolContext, run: string) => Promise<ToolError | undefined>;
 
 /** One tool call of a script. `note` is the note of a result that names a limit, for example a table read cut at its budget. */
 export type ScriptCall = { readonly tool: string; readonly ok: boolean; readonly note?: string };
@@ -186,6 +192,7 @@ function issuesOf(error: z.ZodError): string {
 type ScriptState = {
     readonly code: string;
     readonly description: string;
+    readonly run: string;
     readonly reserveCall: () => { readonly index: number; readonly invocationId: string };
     readonly recordCall: (index: number, call: ScriptCall) => void;
     /** Mark the files of a call whose result the script got. */
@@ -385,7 +392,7 @@ async function runNestedCall(
                     invocationId,
                     turn: ctx.turn && { ...ctx.turn, atMs: Date.now() },
                     signal: callSignal,
-                    script: { code: state.code, description: state.description },
+                    script: { code: state.code, description: state.description, callId: ctx.invocationId, run: state.run },
                 };
                 return state.trackCall(index, tool.id, nestedCtx, tool.execute(parsed.data, nestedCtx));
             };
@@ -772,6 +779,14 @@ function buildRunScriptTool(
             const title = normalizeDetail(description) ?? "Script";
             const script = await scratch?.saveScript({ ctx, code });
             const keepFiles = await turnFiles?.ofScript(ctx);
+            const run = randomUUID();
+            const refusal = await options.refuseScript?.(ctx, run);
+            if (refusal !== undefined) {
+                // The entry of a script comes at its end, thus an earlier run that did not end has none. The first entry of a call
+                // stays, thus a refusal that can pass later leaves the place to the run that comes then.
+                if (!refusal.retryable) await keepFiles?.({ script, calls: [], tools: [], ok: false });
+                return err(refusal);
+            }
             const caller = ctx.session.provenance;
             const tracker = createSubAgentActivityTracker();
             // The tracker reads the call of the script first, thus each nested call belongs to it. Only a call of the
@@ -805,6 +820,7 @@ function buildRunScriptTool(
             const state: ScriptState = {
                 code,
                 description: title,
+                run,
                 reserveCall: () => {
                     const index = started;
                     started += 1;

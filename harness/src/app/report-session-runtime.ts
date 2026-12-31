@@ -291,6 +291,8 @@ export function createReportSessionRuntime(deps: ReportSessionRuntimeDeps): Repo
                 case "conflict":
                     // A concurrent turn landed first. The turn refuses and reads the state again.
                     return { outcome: "conflict" };
+                case "taken-over":
+                    return { outcome: "taken-over" };
                 case "replayed": {
                     // An earlier run of the call landed while this run waited on the row lock.
                     const stored = call === undefined ? null : (await store.readCallResult(threadId, call.key)).unwrapOr(null);
@@ -306,6 +308,12 @@ export function createReportSessionRuntime(deps: ReportSessionRuntimeDeps): Repo
                     log.error("the session-state persist matched no row", { threadId });
                     return { outcome: "failed", detail: "no report session state row exists to persist the document" };
             }
+        },
+        async claimScript(threadId, key, run) {
+            const claimed = await store.claimScript(threadId, key, run);
+            if (claimed.isOk()) return { outcome: "claimed", changes: claimed.value };
+            log.error("the claim of a script failed", { threadId, ...log.errorFields(claimed.error.cause) });
+            return { outcome: "failed", detail: describeDbError(claimed.error) };
         },
         saveRenderedView: async (threadId, rendered, expected, also) =>
             stampOf(threadId, "the save of the rendered view failed", await store.saveRenderedView(threadId, rendered, expected, also)),

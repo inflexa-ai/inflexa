@@ -19,6 +19,7 @@ import type { ToolContext } from "../../define-tool.js";
 import type { ActSession, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import {
     createReportAuthoringTools,
+    refuseSecondRunOf,
     type ReportAuthoringTools,
     type ReportAuthoringToolDeps,
     type ReportSessionState,
@@ -34,6 +35,7 @@ import { awaitOk } from "../../../lib/test/result-assert.js";
 const stampStubs = {
     saveRenderedView: (): Promise<StampResult> => Promise.resolve({ outcome: "stamped" }),
     stampSeenChart: (): Promise<StampResult> => Promise.resolve({ outcome: "stamped" }),
+    claimScript: (): ReturnType<ReportSessionStateGateway["claimScript"]> => Promise.resolve({ outcome: "claimed", changes: [] }),
 };
 
 /** An empty snapshot. Most tests here need no resolvable artifact, thus the map holds nothing. */
@@ -79,6 +81,7 @@ function peeked(gateway: FakeGateway, threadId: string): ReportSessionState {
 function makeFakeGateway(): FakeGateway {
     const rows = new Map<string, { state: ReportSessionState; analysisId: string }>();
     const calls = new Map<string, unknown>();
+    const scripts = new Map<string, { run: string; changes: string[] }>();
     let fault = false;
     let persistFault = false;
     return {
@@ -117,6 +120,14 @@ function makeFakeGateway(): FakeGateway {
             });
         },
         ...stampStubs,
+        claimScript(_threadId, key, run) {
+            if (fault) {
+                return Promise.resolve({ outcome: "failed", detail: "the store is down" });
+            }
+            const changes = scripts.get(key)?.changes ?? [];
+            scripts.set(key, { run, changes });
+            return Promise.resolve({ outcome: "claimed", changes: [...changes] });
+        },
         persist(threadId, document, _expected, call): Promise<SessionStatePersist> {
             if (fault) {
                 return Promise.resolve({ outcome: "failed", detail: "the store is down" });
@@ -125,11 +136,16 @@ function makeFakeGateway(): FakeGateway {
             if (persistFault) {
                 return Promise.resolve({ outcome: "failed", detail: "the persist failed" });
             }
+            if (call !== undefined && "run" in call) {
+                const script = scripts.get(call.key);
+                if (script?.run !== call.run) return Promise.resolve({ outcome: "taken-over" });
+                script.changes.push(...call.changes);
+            }
             const existing = rows.get(threadId);
             const snapshotOfThread = existing?.state.snapshot ?? snapshot;
             const analysisId = existing?.analysisId ?? DEFAULT_ANALYSIS_ID;
             rows.set(threadId, { state: { document: structuredClone(document), snapshot: snapshotOfThread }, analysisId });
-            if (call !== undefined) calls.set(call.key, structuredClone(call.result));
+            if (call !== undefined && "result" in call) calls.set(call.key, structuredClone(call.result));
             return Promise.resolve({ outcome: "persisted" });
         },
     };
@@ -959,22 +975,78 @@ describe("the report observation", () => {
         expect(peeked(gateway, "t1").document.sections[0]?.blocks.map((block) => block.id)).toEqual(["t1", "t2", "t3"]);
     });
 
-    it("does each edit of a script, and stores no result for one", async () => {
-        const { tools, gateway } = seeded();
-        const inScript = (position: number): ToolContext => ({
-            ...ctxForThread("t1"),
-            invocationId: `toolu_1:${String(position)}`,
-            turn: { turnId: "turn-1", atMs: 0 },
-            script: { code: "" },
+    describe("the edits of a script", () => {
+        const callOf = (invocationId: string, turnId = "turn-1"): ToolContext => ({ ...ctxForThread("t1"), invocationId, turn: { turnId, atMs: 0 } });
+        const inScript = (position: number, run = "run-1"): ToolContext => ({
+            ...callOf(`toolu_1:${String(position)}`),
+            script: { code: "", callId: "toolu_1", run },
         });
-        const add = (id: string) => ({ block: { kind: "text", id, content: { prose: "c" } }, parentId: "s1" });
-        (await tools.add_block.execute(add("t3"), inScript(1)))._unsafeUnwrap();
-        (await tools.add_block.execute(add("t4"), inScript(2)))._unsafeUnwrap();
+        const text = (id: string) => ({ block: { kind: "text", id, content: { prose: "c" } }, parentId: "s1" });
 
-        const again = (await tools.add_block.execute(add("t3"), inScript(1)))._unsafeUnwrap();
+        it("land one after the other, and a second run of the script gets their list and does not start", async () => {
+            const { tools, gateway } = seeded();
+            expect(await refuseSecondRunOf(gateway)(callOf("toolu_1"), "run-1")).toBeUndefined();
 
-        expect(peeked(gateway, "t1").document.sections[0]?.blocks.map((block) => block.id)).toEqual(["t1", "t2", "t3", "t4"]);
-        expect(again).toMatchObject({ applied: false });
+            (await tools.add_block.execute(text("t3"), inScript(1)))._unsafeUnwrap();
+            (await tools.add_block.execute(text("t3"), inScript(2)))._unsafeUnwrap();
+            (await tools.add_block.execute(text("t4"), inScript(3)))._unsafeUnwrap();
+            (await tools.remove_block.execute({ targetId: "t1" }, inScript(4)))._unsafeUnwrap();
+            (await tools.set_title.execute({ title: "The genes" }, inScript(5)))._unsafeUnwrap();
+
+            expect(peeked(gateway, "t1").document.sections[0]?.blocks.map((block) => block.id)).toEqual(["t2", "t3", "t4"]);
+            const refusal = await refuseSecondRunOf(gateway)(callOf("toolu_1"), "run-2");
+            expect(refusal?.error).toStartWith("An earlier run of this script gave no result, and the report session has what that run changed");
+            expect(refusal?.error).toContain("the script did not run again");
+            expect(refusal?.error).toEndWith("The changes of that run: add-block t3, add-block t4, remove-block t1, set-title");
+            expect(refusal?.retryable).toBe(false);
+        });
+
+        it("stop no other script, no script of another turn, and no script that landed no edit", async () => {
+            const { tools, gateway } = seeded();
+            await refuseSecondRunOf(gateway)(callOf("toolu_1"), "run-1");
+            (await tools.remove_block.execute({ targetId: "t9" }, inScript(1)))._unsafeUnwrap();
+            expect(await refuseSecondRunOf(gateway)(callOf("toolu_1"), "run-2")).toBeUndefined();
+
+            (await tools.add_block.execute(text("t3"), inScript(2, "run-2")))._unsafeUnwrap();
+
+            expect(await refuseSecondRunOf(gateway)(callOf("toolu_2"), "run-3")).toBeUndefined();
+            expect(await refuseSecondRunOf(gateway)(callOf("toolu_1", "turn-2"), "run-4")).toBeUndefined();
+        });
+
+        it("change nothing after a later run of the script started, and the call fails", async () => {
+            const events: SessionProvenanceEvent[] = [];
+            const { tools, gateway } = seeded({ provenance: { emitSessionEvent: (event) => events.push(event) } });
+            await refuseSecondRunOf(gateway)(callOf("toolu_1"), "run-1");
+            await refuseSecondRunOf(gateway)(callOf("toolu_1"), "run-2");
+            const before = peeked(gateway, "t1").document;
+
+            const late = await tools.add_block.execute(text("t3"), inScript(1));
+
+            expect(late._unsafeUnwrapErr()).toEqual({
+                error: "The host started this script again, thus this run can change nothing more. Read the report, and make in a new call only what is not there",
+                retryable: false,
+            });
+            expect(peeked(gateway, "t1").document).toEqual(before);
+            expect(events).toEqual([]);
+        });
+
+        it("are not known when the report does not load, thus the script does not start", async () => {
+            const { gateway } = seeded();
+            const refusal = {
+                error:
+                    "The host cannot tell whether an earlier run of this script changed the report, thus the script did not run. " +
+                    "Read the report before you make the script again. The cause: the store is down",
+                retryable: true,
+            };
+
+            const claimFails: ReportSessionStateGateway = {
+                ...gateway,
+                claimScript: () => Promise.resolve({ outcome: "failed", detail: "the store is down" }),
+            };
+            expect(await refuseSecondRunOf(claimFails)(callOf("toolu_1"), "run-1")).toEqual(refusal);
+            gateway.setFault(true);
+            expect(await refuseSecondRunOf(gateway)(callOf("toolu_1"), "run-1")).toEqual(refusal);
+        });
     });
 
     it("names the kind of a section that the call adds", async () => {

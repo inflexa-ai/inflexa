@@ -26,7 +26,7 @@ import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import type { Tool, ToolContext } from "../../define-tool.js";
-import { createReportAuthoringTools, type ReportSessionStateGateway } from "../../report-authoring/authoring-tools.js";
+import { createReportAuthoringTools, refuseSecondRunOf, type ReportSessionStateGateway } from "../../report-authoring/authoring-tools.js";
 import { createPreviewReportTool, createRecordVersionTool } from "../index.js";
 import { createReportScriptTools } from "../script-tools.js";
 
@@ -126,19 +126,26 @@ async function reportWith(draft?: DraftDocument, lockMs?: number): Promise<Repor
         }),
     ];
 
+    const started = new Set<string>();
     const scope: Scope = { kind: "analysis", analysisId, projectId: "p1", threadId };
     const { ctx } = makeToolContext();
-    // An id with a position is the one of a call that a script makes. Only a script derives a table.
+    // An id with a position is the one of a call that a script makes. Only a script derives a table. Each script runs one time.
     const contextOf = (id: ReportToolId, invocationId: string): ToolContext => {
+        const [callId = "", position] = invocationId.split(":");
         const call = { ...ctx, invocationId, session: { ...ctx.session, identity: { ...ctx.session.identity, user: "u-42" }, scope }, turn };
-        return invocationId.includes(":") || id === "write_derived" ? { ...call, script: { code: CODE, description: "A script." } } : call;
+        return position === undefined && id !== "write_derived" ? call : { ...call, script: { code: CODE, description: "A script.", callId, run: callId } };
     };
     return {
         threadId,
         call: async (id, input, callId) => {
             const tool = tools.find((one) => one.id === id);
             if (tool === undefined) throw new Error(`no tool ${id}`);
-            const result = await tool.execute(input, contextOf(id, callId));
+            const call = contextOf(id, callId);
+            if (call.script !== undefined && !started.has(call.script.callId)) {
+                started.add(call.script.callId);
+                expect(await refuseSecondRunOf(runtime.gateway)({ ...call, invocationId: call.script.callId }, call.script.run)).toBeUndefined();
+            }
+            const result = await tool.execute(input, call);
             return result.isOk() ? result.value : result.error;
         },
         facts: () => keptFacts(pool, analysisId),
@@ -291,7 +298,7 @@ describe("a call with no act has no fact", () => {
 
     test("a table whose name another run records during the call", async () => {
         const report = await reportWith();
-        report.duringNextCall(async () => void (await report.call("write_derived", derived("by_group.csv"), "c1:2")));
+        report.duringNextCall(async () => void (await report.call("write_derived", derived("by_group.csv"), "c1:1")));
 
         expect(await report.call("write_derived", derived("by_group.csv"), "c1:1")).toMatchObject({
             error: `another turn recorded report-sessions/${report.threadId}/derived/by_group.csv first, thus this table takes a new name`,

@@ -40,6 +40,15 @@
  * `cortex_authoring_results`, in the transaction of the document and under the lock
  * of the row. A second persist of the same call finds that result and writes nothing.
  *
+ * A script has one row in the same table, with the key of its `run_script` call. The row
+ * names the run that can change the session, and it lists the changes of the script: its
+ * edits and its derived tables. A claim gives the row to a new run. A change adds its
+ * lines in its own transaction, and only while the row names its run. Thus a run that lost
+ * its claim lands nothing more, and the list that a claim gives is final.
+ *
+ * Each transaction locks the row of the session before the row of a result, in the order of
+ * the purge of the analysis. Thus no two of them wait for each other.
+ *
  * A purge of the analysis removes the row through the analysis-id cascade.
  */
 
@@ -48,7 +57,7 @@ import type { Querier } from "../state/db.js";
 import { z } from "zod";
 
 import type { ReportView } from "../contracts/report-view.js";
-import { type AlsoWrite, type Connectable, type DbError, tryMutation, tryQuery, withLimitedTransaction } from "../lib/db-result.js";
+import { type AlsoWrite, type Connectable, type DbError, type TransactionQuerier, tryMutation, tryQuery, withLimitedTransaction } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import { nullProtoRecord } from "../lib/null-proto.js";
 import type { DomainError } from "../lib/result.js";
@@ -73,9 +82,6 @@ export type DerivationSource = {
  *
  * `outputPath` is the workspace-root-relative path of the derived file, and it is the key that the served
  * membership holds. A record is immutable, thus a new derivation takes a new output path.
- *
- * `callKey` is the key of the call that made the record, thus a rerun of that call finds its own table. A
- * record of a call outside a turn has none, and it matches no call.
  */
 export type DerivationRecord = {
     readonly outputPath: string;
@@ -85,7 +91,6 @@ export type DerivationRecord = {
     readonly script: string;
     /** The one-line description that the call of the script gave. */
     readonly scriptName?: string | undefined;
-    readonly callKey?: string | undefined;
 };
 
 const DerivationSourceSchema = z.object({ path: z.string(), hash: z.string() });
@@ -97,16 +102,25 @@ const DerivationRecordSchema = z.object({
     scriptHash: z.string(),
     script: z.string(),
     scriptName: z.string().optional(),
-    callKey: z.string().optional(),
 });
 
 const DerivationListSchema = z.array(DerivationRecordSchema);
 
+const ScriptChangesSchema = z.array(z.string());
+
+/** What one run of a script changed. `key` is the key of its `run_script` call, and `run` is the id of this run. */
+export type ScriptChange = {
+    readonly key: string;
+    readonly run: string;
+    readonly changes: readonly string[];
+};
+
 /**
  * The outcome of an append. `appended` landed the record. `duplicate` means that a record already holds the
- * output path, thus the list stays as it is. `absent` means that no row holds the thread.
+ * output path, thus the list stays as it is. `absent` means that no row holds the thread. `taken-over` means
+ * that the script has no claim for this run, thus the append wrote nothing.
  */
-export type AppendDerivationOutcome = "appended" | "duplicate" | "absent";
+export type AppendDerivationOutcome = "appended" | "duplicate" | "absent" | "taken-over";
 
 /** The state of one report session, as the store gives it back. */
 export type ReportSessionState = {
@@ -148,32 +162,34 @@ export type PersistDocumentInput = {
      */
     readonly expected: DraftDocument | null;
     /**
-     * The authoring call that lands the document, keyed by its turn and its id. Its result
-     * lands in the transaction of the document, under the lock of the row.
+     * The authoring call that lands the document, keyed by its turn and its id. What the store keeps
+     * for it lands in the transaction of the document, under the lock of the row.
      */
     readonly call?: AuthoringCall;
 };
 
-/** One authoring call of a turn, and the result that it gives when its document lands. */
+/**
+ * The call of the model that lands the document, and what the store keeps for it: the `result` of a direct call, or the `changes` of one
+ * run of a script. A script makes many edits with one key, thus none of them is a replay.
+ */
 export type AuthoringCall = {
     readonly key: string;
-    /** The result, stored as given. Absent: the call stores none. */
-    readonly result?: unknown;
     /**
-     * Runs in the transaction of the persist, after the document and the result, and its `err`
-     * rolls them back. Only the persist that landed the document runs it.
+     * Runs in the transaction of the persist, after the document and the result or the changes, and
+     * its `err` rolls them back. Only the persist that landed the document runs it.
      */
     readonly also?: AlsoWrite;
-};
+} & ({ readonly result: unknown } | Pick<ScriptChange, "run" | "changes">);
 
 /**
  * The outcome of a persist. `persisted` landed the document. `conflict` means the row
  * no longer holds the expected prior document, thus a concurrent turn landed first and
  * this turn must read the state again. `absent` means no row holds the thread.
  * `replayed` means that the row already holds a result for the call, thus an earlier
- * run of the call landed, and the persist wrote nothing.
+ * run of the call landed, and the persist wrote nothing. `taken-over` means that the
+ * script has no claim for this run, thus the persist wrote nothing.
  */
-export type PersistOutcome = "persisted" | "conflict" | "absent" | "replayed";
+export type PersistOutcome = "persisted" | "conflict" | "absent" | "replayed" | "taken-over";
 
 /**
  * The outcome of a stamp. `stamped` wrote the hash on the row. `absent` means that no row holds the
@@ -231,8 +247,16 @@ export type ReportSessionStateStore = {
      * concurrent turn landed first, and `absent` means no row holds the thread.
      */
     persistDocument(input: PersistDocumentInput): ResultAsync<PersistOutcome, DbError>;
-    /** The stored result of one authoring call of a thread, or `null` when that call landed no document. */
+    /** The stored result of a direct call of a thread. `null` when that call landed no document. */
     readCallResult(threadId: string, callKey: string): ResultAsync<{ readonly result: unknown } | null, DbError>;
+    /**
+     * Give the session to the run `run` of the script `key`, and give the changes that the earlier runs of the script landed, in their
+     * order. No earlier run lands a change after that, also when it still lives.
+     *
+     * The claim takes the row also when there are changes, thus the caller refuses the run then. A thread with no row gives an empty
+     * list and keeps no claim.
+     */
+    claimScript(threadId: string, key: string, run: string): ResultAsync<readonly string[], DbError>;
     /**
      * Save the view and hash together while the row still holds the expected document.
      * `conflict` means the document differs. `absent` means that no row holds the thread.
@@ -256,10 +280,13 @@ export type ReportSessionStateStore = {
      * thus a repeated path refuses with `duplicate` and the stored list stays as it is. `absent` means
      * that no row holds the thread.
      *
-     * `also` runs in one transaction with the append, after it, and its `err` rolls the append back. Only
-     * the outcome `appended` runs it.
+     * `script` is the run of the script that derived the table. Its changes land in one transaction with
+     * the append.
+     *
+     * `also` runs in one transaction with the append, after it and after the changes, and its `err` rolls
+     * them back. Only the outcome `appended` runs it.
      */
-    appendDerivation(threadId: string, record: DerivationRecord, also?: AlsoWrite): ResultAsync<AppendDerivationOutcome, DbError>;
+    appendDerivation(threadId: string, record: DerivationRecord, also?: AlsoWrite, script?: ScriptChange): ResultAsync<AppendDerivationOutcome, DbError>;
 };
 
 export type ReportSessionStateStoreDeps = {
@@ -302,6 +329,13 @@ function parseSeenCharts(stored: unknown): Readonly<Record<string, string>> | nu
         seen[blockId] = hash;
     }
     return seen;
+}
+
+/** The error that rolls back the transaction of a run with no claim. The store gives it as an outcome. */
+type TakenOver = "taken-over";
+
+function takenOverAsOutcome(error: DbError | TakenOver): Result<TakenOver, DbError> {
+    return error === "taken-over" ? ok(error) : err(error);
 }
 
 function rowToState(row: SessionStateRow): Result<ReportSessionState, SessionStateReadError> {
@@ -376,10 +410,15 @@ function rowToState(row: SessionStateRow): Result<ReportSessionState, SessionSta
  * `cortex_report_session_state` table is provisioned by the state-init DDL.
  */
 export function createReportSessionStateStore({ pool }: ReportSessionStateStoreDeps): ReportSessionStateStore {
-    function withAlso<T>(op: string, act: T, also: AlsoWrite | undefined, statement: (querier: Querier) => ResultAsync<T, DbError>): ResultAsync<T, DbError> {
+    function withAlso<T, E>(
+        op: string,
+        act: T,
+        also: ((client: TransactionQuerier) => ResultAsync<void, E>) | undefined,
+        statement: (querier: Querier) => ResultAsync<T, DbError>,
+    ): ResultAsync<T, E | DbError> {
         if (also === undefined) return statement(pool);
-        return withLimitedTransaction(pool, op, (client) =>
-            statement(client).andThrough((outcome): ResultAsync<void, DbError> => (outcome === act ? also(client) : okAsync(undefined))),
+        return withLimitedTransaction<T, E | DbError>(pool, op, (client) =>
+            statement(client).andThrough((outcome): ResultAsync<void, E> => (outcome === act ? also(client) : okAsync(undefined))),
         );
     }
 
@@ -424,35 +463,67 @@ export function createReportSessionStateStore({ pool }: ReportSessionStateStoreD
     }
 
     function persistDocument(input: PersistDocumentInput): ResultAsync<PersistOutcome, DbError> {
-        const { call } = input;
+        const { threadId, call } = input;
         if (call === undefined) return swapDocument(pool, input);
-        return withLimitedTransaction(pool, "report-session-state.persistDocument", (client) =>
+        return withLimitedTransaction<PersistOutcome, DbError | TakenOver>(pool, "report-session-state.persistDocument", (client) =>
             // The row lock serializes each persist of the thread. The snapshot of this statement is
             // older than its wait, thus only a later statement sees the result that the first run
             // of the call committed.
             tryQuery("report-session-state.persistDocument.lock", () =>
                 client.query<{ analysis_id: string }>({
                     text: "SELECT analysis_id FROM cortex_report_session_state WHERE thread_id = $1 FOR UPDATE",
-                    values: [input.threadId],
+                    values: [threadId],
                 }),
-            ).andThen(({ rows }): ResultAsync<PersistOutcome, DbError> => {
+            ).andThen(({ rows }): ResultAsync<PersistOutcome, DbError | TakenOver> => {
                 const row = rows[0];
                 if (row === undefined) return okAsync("absent");
-                return swapDocument(client, input).andThrough((outcome): ResultAsync<void, DbError> => {
+                return swapDocument(client, input).andThrough((outcome): ResultAsync<void, DbError | TakenOver> => {
                     if (outcome !== "persisted") return okAsync(undefined);
-                    const kept: ResultAsync<unknown, DbError> =
-                        call.result === undefined
-                            ? okAsync(undefined)
-                            : tryMutation("report-session-state.persistDocument.result", () =>
+                    const kept: ResultAsync<unknown, DbError | TakenOver> =
+                        "result" in call
+                            ? tryMutation("report-session-state.persistDocument.result", () =>
                                   client.query({
                                       text: "INSERT INTO cortex_authoring_results (thread_id, call_key, analysis_id, result) VALUES ($1, $2, $3, $4::jsonb)",
-                                      values: [input.threadId, call.key, row.analysis_id, JSON.stringify(call.result)],
+                                      values: [threadId, call.key, row.analysis_id, JSON.stringify(call.result)],
                                   }),
-                              );
+                              )
+                            : appendChanges(client, threadId, call);
                     return kept.andThen((): ResultAsync<void, DbError> => call.also?.(client) ?? okAsync(undefined));
                 });
             }),
+        ).orElse(takenOverAsOutcome);
+    }
+
+    function claimScript(threadId: string, key: string, run: string): ResultAsync<readonly string[], DbError> {
+        return withLimitedTransaction(pool, "report-session-state.claimScript", (client) =>
+            tryMutation("report-session-state.claimScript", async () => {
+                // `FOR KEY SHARE` and the delete of a purge wait for each other at the row of the session, and the purge
+                // deletes this table after it. Thus no claim stays after a purge.
+                const { rows } = await client.query<{ changes: unknown }>({
+                    text: `INSERT INTO cortex_authoring_results AS stored (thread_id, call_key, analysis_id, result)
+  SELECT thread_id, $2, analysis_id, jsonb_build_object('run', $3::text, 'changes', '[]'::jsonb)
+    FROM cortex_report_session_state
+   WHERE thread_id = $1
+     FOR KEY SHARE
+  ON CONFLICT (thread_id, call_key) DO UPDATE SET result = stored.result || jsonb_build_object('run', $3::text)
+  RETURNING result->'changes' AS changes`,
+                    values: [threadId, key, run],
+                });
+                const row = rows[0];
+                return row === undefined ? [] : ScriptChangesSchema.parse(row.changes);
+            }),
         );
+    }
+
+    function appendChanges(client: TransactionQuerier, threadId: string, { key, run, changes }: ScriptChange): ResultAsync<void, DbError | TakenOver> {
+        return tryMutation("report-session-state.appendChanges", () =>
+            client.query({
+                text: `UPDATE cortex_authoring_results
+   SET result = jsonb_set(result, '{changes}', result->'changes' || $4::jsonb)
+ WHERE thread_id = $1 AND call_key = $2 AND result->>'run' = $3`,
+                values: [threadId, key, run, JSON.stringify(changes)],
+            }),
+        ).andThen(({ rowCount }): Result<void, TakenOver> => (rowCount === 1 ? ok(undefined) : err("taken-over")));
     }
 
     function readCallResult(threadId: string, callKey: string): ResultAsync<{ readonly result: unknown } | null, DbError> {
@@ -473,11 +544,12 @@ export function createReportSessionStateStore({ pool }: ReportSessionStateStoreD
             // matches a fresh row whose document column is null. A JSON `null` would be a
             // distinct jsonb value, and it would never match the null column.
             const expected = input.expected === null ? null : JSON.stringify(input.expected);
+            const replayKey = input.call !== undefined && "result" in input.call ? input.call.key : null;
             // One statement tells a conflict from an absence and from a replay. `existed` counts
             // the row, `held` counts the stored result of the call, and `updated` counts the
             // compare-and-swap. A row that exists but did not update, with no stored result,
             // holds a different prior document, thus a concurrent turn landed first. A persist
-            // with no call sends a NULL key, and it matches no result.
+            // with no call, or of an edit of a script, sends a NULL key, and it matches no result.
             const { rows } = await querier.query<{ existed: number; held: number; updated: number }>({
                 text: `WITH target AS (
     SELECT 1 FROM cortex_report_session_state WHERE thread_id = $1
@@ -491,7 +563,7 @@ export function createReportSessionStateStore({ pool }: ReportSessionStateStoreD
     RETURNING 1
   )
   SELECT (SELECT COUNT(*) FROM target)::int AS existed, (SELECT COUNT(*) FROM held)::int AS held, (SELECT COUNT(*) FROM updated)::int AS updated`,
-                values: [input.threadId, JSON.stringify(input.document), expected, input.call?.key ?? null],
+                values: [input.threadId, JSON.stringify(input.document), expected, replayKey],
             });
             const row = rows[0];
             if (row === undefined || row.existed === 0) return "absent";
@@ -575,8 +647,20 @@ export function createReportSessionStateStore({ pool }: ReportSessionStateStoreD
         });
     }
 
-    function appendDerivation(threadId: string, record: DerivationRecord, also?: AlsoWrite): ResultAsync<AppendDerivationOutcome, DbError> {
-        return withAlso("report-session-state.appendDerivation", "appended", also, (querier) => appendRecord(querier, threadId, record));
+    function appendDerivation(
+        threadId: string,
+        record: DerivationRecord,
+        also?: AlsoWrite,
+        script?: ScriptChange,
+    ): ResultAsync<AppendDerivationOutcome, DbError> {
+        const afterRecord =
+            script === undefined
+                ? also
+                : (client: TransactionQuerier) =>
+                      appendChanges(client, threadId, script).andThen((): ResultAsync<void, DbError> => also?.(client) ?? okAsync(undefined));
+        return withAlso<AppendDerivationOutcome, DbError | TakenOver>("report-session-state.appendDerivation", "appended", afterRecord, (querier) =>
+            appendRecord(querier, threadId, record),
+        ).orElse(takenOverAsOutcome);
     }
 
     function appendRecord(querier: Querier, threadId: string, record: DerivationRecord): ResultAsync<AppendDerivationOutcome, DbError> {
@@ -619,6 +703,7 @@ export function createReportSessionStateStore({ pool }: ReportSessionStateStoreD
         writeSnapshot,
         persistDocument,
         readCallResult,
+        claimScript,
         saveRenderedView,
         readDraft,
         stampSeenChart,
