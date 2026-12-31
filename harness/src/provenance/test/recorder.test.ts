@@ -1356,7 +1356,7 @@ describe("a snapshot", () => {
             throughSeq: 2,
             throughLeafHash: log.read(A)[2]?.leafHash ?? "",
             fold: "inflexa.ai/prov/fold/v1",
-            dialect: "0.15.0",
+            dialect: "0.16.0",
             transform: "none",
         });
 
@@ -1407,7 +1407,7 @@ describe("a snapshot", () => {
         const recorder = runningOf({ store });
         await send(recorder, started(), reads("s1"));
         const damaged = { sha256: "0".repeat(64), throughSeq: 1, throughLeafHash: log.read(A)[1]?.leafHash ?? "" };
-        const named = { ...damaged, fold: "inflexa.ai/prov/fold/v1", dialect: "0.15.0", transform: "none" } as const;
+        const named = { ...damaged, fold: "inflexa.ai/prov/fold/v1", dialect: "0.16.0", transform: "none" } as const;
         const statement = { kind: "snapshot", predicate: { origin, analysisId: A, eventId: "snapshot:1", ...named } } as const;
         (await log.append(A, [(await signStatement(signer, statement))._unsafeUnwrap()]))._unsafeUnwrap();
         await send(recorder, ended);
