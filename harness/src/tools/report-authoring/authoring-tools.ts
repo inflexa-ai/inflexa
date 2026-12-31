@@ -16,13 +16,15 @@
  * The primitive admits a flat object input only. Thus a destination is four optional fields, and not a
  * nested union. A conflict between the flat fields refuses before the core runs.
  *
- * Inside a durable step, a mutation stores its result for the thread, the step, and the call, in the
- * transaction of the document and under the lock of the row. A rerun of the step after the landing, before its
- * checkpoint, gives the stored result. Thus a rerun of `add_block` does not refuse its own block id, and a
+ * Inside a turn, a mutation stores its result for the thread, the turn, and the call, in the
+ * transaction of the document and under the lock of the row. A rerun of the call after the landing, before the
+ * checkpoint of its step, gives the stored result. Thus a rerun of `add_block` does not refuse its own block id, and a
  * rerun of `remove_block` does not refuse its own removed target.
+ *
+ * An edit of a script stores nothing: the second run of the script reads the draft that the first run changed, and it can
+ * take another path. Thus no edit of the second run is the rerun of an edit of the first one.
  */
 
-import type { AnsweredBy } from "../../provenance/answered-by.js";
 import { err, ok, type Result } from "neverthrow";
 import { basename } from "node:path";
 import { z } from "zod";
@@ -34,6 +36,7 @@ import { capCodePoints, DETAIL_NEEDLE_MAX_LENGTH } from "../../loop/tool-detail.
 import { parseJsonAs } from "../../lib/parse-json.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { bindSessionEmit, type ProvenanceSeam, type SessionProvenanceEvent } from "../../provenance/seam.js";
+import { turnCallKey } from "../../provenance/turn-call.js";
 import { isSafeId } from "../../workspace/paths.js";
 import {
     addBlock,
@@ -53,9 +56,8 @@ import { finishDraft, type FinishGap } from "../../report-model/draft-finish.js"
 import { AuthoringBlockSchema } from "../../report-model/authoring-grammar.js";
 import type { DraftBlock, DraftDocument } from "../../report-model/draft.js";
 import type { ReportSnapshot } from "../../report-model/reference-resolver.js";
-import type { DerivationRecord, RenderedView } from "../../state/report-session-state.js";
+import type { AuthoringCall, DerivationRecord, RenderedView } from "../../state/report-session-state.js";
 import { defineTool, type Tool, type ToolContext, type ToolError } from "../define-tool.js";
-import { durableStepKey } from "../workspace/edit-file.js";
 
 /**
  * The block payload.
@@ -194,7 +196,7 @@ export type SessionRefusal = {
  */
 export type MutationResult = LandedResult | { applied: false; refusal: DraftRefusal | SessionRefusal };
 
-/** The result of a mutation that landed its document. A durable step stores it, and a rerun of the step gives it again. */
+/** The result of a mutation that landed its document. A call of a turn stores it, and a rerun of the call gives it again. */
 export type LandedResult = { applied: true; changed: ChangedContainer[] };
 
 /** Each kind of a draft block. The record type names each kind, thus a new kind fails the build here. */
@@ -213,7 +215,7 @@ type EventOfDraft = Extract<SessionProvenanceEvent, { type: "add-block" | "chang
 /** An act with no model. The call names it at the emit, on the first run and on a rerun alike. */
 type DraftAct = EventOfDraft extends infer Event ? (Event extends EventOfDraft ? Omit<Event, "by"> : never) : never;
 
-/** The events that a stored result carries. The harness wrote each one, thus a check of the event type is enough. */
+/** What a stored result carries beside the landing. The harness wrote each event, thus a check of the event type is enough. */
 const StoredEventsSchema = z.object({
     events: z.array(z.custom<DraftAct>((value) => z.object({ type: z.string() }).safeParse(value).success)),
 });
@@ -328,15 +330,6 @@ export type SessionStatePersist =
     | { outcome: "failed"; detail: string };
 
 /**
- * The authoring call of a persist: the key of its durable step, and the result that it gives when the document lands.
- * The result carries the events of the act, thus a rerun that finds the result can emit them again.
- */
-export type LandingCall = {
-    readonly key: string;
-    readonly result: LandedResult & { readonly events: readonly DraftAct[] };
-};
-
-/**
  * The outcome of a gateway stamp. `stamped` wrote the marker. `absent` means that no row holds the thread.
  * `failed` is a transient store fault that names its cause. Each arm is plain data, thus a stamp never
  * throws for one of them.
@@ -352,10 +345,10 @@ export type StampResult = { outcome: "stamped" } | { outcome: "absent" } | { out
  * persist gives success, or a typed failure.
  */
 export type ReportSessionStateGateway = {
-    /** `session` reads the files of the analysis when the load pins the snapshot. `callKey` names the durable step of a mutation, and the found load then carries the stored result of an earlier run. */
+    /** `session` reads the files of the analysis when the load pins the snapshot. With `callKey`, the found load carries what an earlier run of that call stored. */
     load(threadId: string, session: AgentSession, callKey?: string): Promise<SessionStateLoad>;
     /** A persist with a `call` stores the result of the call in the transaction of the document. */
-    persist(threadId: string, document: DraftDocument, expected: SessionStateToken, call?: LandingCall): Promise<SessionStatePersist>;
+    persist(threadId: string, document: DraftDocument, expected: SessionStateToken, call?: AuthoringCall): Promise<SessionStatePersist>;
     /** Save the view of a finished draft with the hash of that draft. A draft that changed after `expected` gives `conflict`. */
     saveRenderedView(threadId: string, rendered: RenderedView, expected: SessionStateToken): Promise<StampResult | { outcome: "conflict" }>;
     /** Stamp the hash of the chart that a look showed, for one block. */
@@ -654,26 +647,19 @@ function blockActOf(
     return [{ type, analysisId: scope.analysisId, threadId: scope.threadId, blockId, blockKind: kind }];
 }
 
+/** A block and each block under it, in document order. An id that the document does not hold gives none. */
+function subtreeOf(document: DraftDocument, blockId: string): DraftBlock[] {
+    const located = locate(document, blockId);
+    const withChildren = (block: DraftBlock): DraftBlock[] => [block, ...(block.kind === "section" ? block.blocks.flatMap(withChildren) : [])];
+    return located === undefined ? [] : withChildren(located.block);
+}
+
 /**
  * The event of each block that one add landed, in document order. A section lands with its children in one
  * call, and a reader of the record places each block by its own event.
  */
 function addedActsOf(scope: { analysisId: string; threadId: string }, document: DraftDocument, blockId: string): DraftAct[] {
-    const located = locate(document, blockId);
-    if (located === undefined) {
-        return [];
-    }
-    const events: DraftAct[] = [];
-    const visit = (block: DraftBlock): void => {
-        events.push({ type: "add-block", analysisId: scope.analysisId, threadId: scope.threadId, blockId: block.id, blockKind: block.kind });
-        if (block.kind === "section") {
-            for (const child of block.blocks) {
-                visit(child);
-            }
-        }
-    };
-    visit(located.block);
-    return events;
+    return subtreeOf(document, blockId).map(({ id, kind }) => ({ type: "add-block", ...scope, blockId: id, blockKind: kind }));
 }
 
 /** Read the child order of one container out of a document. */
@@ -697,15 +683,10 @@ export type ReportAuthoringToolDeps = {
     readonly provenance?: ProvenanceSeam;
     /** Operational logging seam; omitted falls back to no-op. */
     readonly logger?: Logger;
-    /** The key of the durable step that runs the call, `undefined` outside one. Defaults to {@link durableStepKey}. */
-    readonly stepKey?: () => string | undefined;
 };
 
-/** The model and the session of an act. */
-type ActAuthor = { readonly by: AnsweredBy; readonly session: AgentSession };
-
-/** The thread of a mutation, and the key of the durable step that runs the call. */
-type OpenedMutation = OpenedThread & { readonly callKey: string | undefined } & ActAuthor;
+/** The thread of a mutation, and its call. */
+type OpenedMutation = OpenedThread & { readonly ctx: ToolContext };
 
 /**
  * Make the eight authoring tools over a session-state gateway.
@@ -719,51 +700,38 @@ type OpenedMutation = OpenedThread & { readonly callKey: string | undefined } & 
  */
 export function createReportAuthoringTools(gateway: ReportSessionStateGateway, deps: ReportAuthoringToolDeps = {}): ReportAuthoringTools {
     const observe = bindSessionEmit(deps.provenance, (deps.logger ?? createNoopLogger()).named("report-authoring"));
-    const stepKey = deps.stepKey ?? durableStepKey;
-
-    /**
-     * Resolve the thread of the call, and load its state.
-     *
-     * The shared `openReportThread` holds the one resolution. A scope of a different kind, an unsafe or
-     * absent thread id, an absent row, and a gateway fault each refuse before the call reaches a core
-     * operation.
-     */
-    const openThread = (ctx: ToolContext): Promise<Result<OpenedThread, SessionRefusal>> => openReportThread(gateway, ctx.session);
 
     const refuse = (refusal: DraftRefusal | SessionRefusal): MutationResult => ({ applied: false, refusal });
 
     /**
-     * The stored result of an earlier run of the call. The row holds what `land` stored, and a row that does not parse refuses.
+     * The stored result of an earlier run of the call.
      *
      * A crash between the persist and the emit of the earlier run loses its events, thus the rerun emits the stored
      * events again. A consumer can get an act two times, never zero times. The parse of the result drops the events,
      * thus the model reads the result alone.
      */
-    const replayed = (landed: unknown, { by, session }: ActAuthor): MutationResult => {
+    const replayed = (landed: unknown, { by, session }: ToolContext): Result<MutationResult, ToolError> => {
         const parsed = LandedResultSchema.safeParse(landed);
-        if (!parsed.success) {
-            return refuse({ reason: "state-unavailable", detail: "the stored result of an earlier run of this call does not parse" });
-        }
         const stored = StoredEventsSchema.safeParse(landed);
-        for (const observed of stored.success ? stored.data.events : []) {
+        if (!parsed.success || !stored.success) {
+            return ok(refuse({ reason: "state-unavailable", detail: "the stored result of an earlier run of this call does not parse" }));
+        }
+        for (const observed of stored.data.events) {
             observe({ ...observed, by }, session);
         }
-        return parsed.data;
+        return ok(parsed.data);
     };
 
     /**
      * Resolve the thread of a mutation, and load its state with the stored result of an earlier run of the
-     * call. A rerun of a landed call gives that result, and it never reaches the core, which would refuse
+     * call. A rerun of a landed edit gives that result, and it never reaches the core, which would refuse
      * the landing of its own earlier run.
      */
-    const openMutation = async (ctx: ToolContext): Promise<{ readonly done: MutationResult } | { readonly opened: OpenedMutation }> => {
-        // The calls of one script share the step of `run_script`, thus the key names the call inside its step.
-        const step = stepKey();
-        const callKey = step === undefined ? undefined : `${step}:${ctx.invocationId}`;
-        const opened = await openReportThread(gateway, ctx.session, callKey);
-        if (opened.isErr()) return { done: refuse(opened.error) };
+    const openMutation = async (ctx: ToolContext): Promise<{ readonly done: Result<MutationResult, ToolError> } | { readonly opened: OpenedMutation }> => {
+        const opened = await openReportThread(gateway, ctx.session, ctx.script === undefined ? turnCallKey(ctx) : undefined);
+        if (opened.isErr()) return { done: ok(refuse(opened.error)) };
         if (opened.value.landed !== undefined) return { done: replayed(opened.value.landed, ctx) };
-        return { opened: { ...opened.value, callKey, by: ctx.by, session: ctx.session } };
+        return { opened: { ...opened.value, ctx } };
     };
 
     /**
@@ -775,8 +743,8 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
      * tool reports `applied: true` only after the row holds the new document.
      *
      * The persist is a compare-and-swap against the token that the load read. A concurrent turn that landed
-     * first turns the persist into a conflict, and the tool refuses with `stale-state`. Inside a durable
-     * step, the result lands in the transaction of the document, thus a rerun of the step gives it again.
+     * first turns the persist into a conflict, and the tool refuses with `stale-state`. Inside a turn,
+     * the result lands in the transaction of the document, thus a rerun of the call gives it again.
      *
      * `events` gives the observations of the operation, and they emit after the persist landed. Thus one
      * site owns the rule, and a refusal, a conflict, and a persist fault each emit nothing. It reads the two
@@ -789,34 +757,33 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
         result: Result<DraftDocument, DraftRefusal>,
         holders: (previous: DraftDocument, next: DraftDocument) => (string | undefined)[],
         events: (previous: DraftDocument, next: DraftDocument) => readonly DraftAct[],
-    ): Promise<MutationResult> => {
+    ): Promise<Result<MutationResult, ToolError>> => {
         if (result.isErr()) {
-            return { applied: false, refusal: result.error };
+            return ok(refuse(result.error));
         }
+        const { ctx } = opened;
         const previous = opened.state.document;
         const next = result.value;
         // A move inside one container names the same holder two times.
         const unique = [...new Set(holders(previous, next))];
         const landed: LandedResult = { applied: true, changed: unique.map((parentId) => containerIn(next, parentId)) };
         const observed = events(previous, next);
-        const call = opened.callKey === undefined ? undefined : { key: opened.callKey, result: { ...landed, events: observed } };
+        const key = ctx.script === undefined ? turnCallKey(ctx) : undefined;
+        const call = key === undefined ? undefined : { key, result: { ...landed, events: observed } };
         const persisted = await gateway.persist(opened.threadId, next, opened.token, call);
         if (persisted.outcome === "conflict") {
-            return {
-                applied: false,
-                refusal: { reason: "stale-state", detail: "another turn changed the report since this turn read it, thus read the state again" },
-            };
+            return ok(refuse({ reason: "stale-state", detail: "another turn changed the report since this turn read it, thus read the state again" }));
         }
         if (persisted.outcome === "failed") {
-            return { applied: false, refusal: { reason: "state-unavailable", detail: persisted.detail } };
+            return ok(refuse({ reason: "state-unavailable", detail: persisted.detail }));
         }
         if (persisted.outcome === "replayed") {
-            return replayed(persisted.landed, opened);
+            return replayed(persisted.landed, ctx);
         }
         for (const event of observed) {
-            observe({ ...event, by: opened.by }, opened.session);
+            observe({ ...event, by: ctx.by }, ctx.session);
         }
-        return landed;
+        return ok(landed);
     };
 
     const add_block = defineTool({
@@ -842,9 +809,11 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
             return subject === undefined ? `add ${kind}` : `add ${kind} ${subject}`;
         },
         execute: async (input, ctx): Promise<Result<MutationResult, ToolError>> => {
+            const block = decodeBlockPayload(input.block);
+            const addedId = readId(block);
             const opening = await openMutation(ctx);
             if ("done" in opening) {
-                return ok(opening.done);
+                return opening.done;
             }
             const { opened } = opening;
             const { threadId, analysisId, state } = opened;
@@ -852,17 +821,13 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
             if (destination.isErr()) {
                 return ok(refuse(destination.error));
             }
-            const block = decodeBlockPayload(input.block);
-            const addedId = readId(block);
-            return ok(
-                await land(
-                    opened,
-                    addBlock(state.document, { block, destination: destination.value }, state.snapshot),
-                    (_previous, next) => [addedId === undefined ? undefined : holderIdOf(next, addedId)],
-                    // The grammar requires an id on the payload, thus a landed add always names one. A
-                    // payload with no id reaches the core, which refuses it, and no event is due.
-                    (_previous, next) => (addedId === undefined ? [] : addedActsOf({ analysisId, threadId }, next, addedId)),
-                ),
+            return land(
+                opened,
+                addBlock(state.document, { block, destination: destination.value }, state.snapshot),
+                (_previous, next) => [addedId === undefined ? undefined : holderIdOf(next, addedId)],
+                // The grammar requires an id on the payload, thus a landed add always names one. A
+                // payload with no id reaches the core, which refuses it, and no event is due.
+                (_previous, next) => (addedId === undefined ? [] : addedActsOf({ analysisId, threadId }, next, addedId)),
             );
         },
     });
@@ -880,7 +845,7 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
         execute: async (input, ctx): Promise<Result<MutationResult, ToolError>> => {
             const opening = await openMutation(ctx);
             if ("done" in opening) {
-                return ok(opening.done);
+                return opening.done;
             }
             const { opened } = opening;
             const { threadId, analysisId, state } = opened;
@@ -888,15 +853,13 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
             if (operation.isErr()) {
                 return ok(refuse(operation.error));
             }
-            return ok(
-                await land(
-                    opened,
-                    changeBlock(state.document, operation.value, state.snapshot),
-                    (_previous, next) => [holderIdOf(next, input.targetId)],
-                    // A change is permitted to change the kind, thus the event states the kind that the
-                    // document holds after the act.
-                    (_previous, next) => blockActOf("change-block", { analysisId, threadId }, next, input.targetId),
-                ),
+            return land(
+                opened,
+                changeBlock(state.document, operation.value, state.snapshot),
+                (_previous, next) => [holderIdOf(next, input.targetId)],
+                // A change is permitted to change the kind, thus the event states the kind that the
+                // document holds after the act.
+                (_previous, next) => blockActOf("change-block", { analysisId, threadId }, next, input.targetId),
             );
         },
     });
@@ -911,19 +874,17 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
         execute: async (input, ctx): Promise<Result<MutationResult, ToolError>> => {
             const opening = await openMutation(ctx);
             if ("done" in opening) {
-                return ok(opening.done);
+                return opening.done;
             }
             const { opened } = opening;
             const { threadId, analysisId, state } = opened;
-            return ok(
-                await land(
-                    opened,
-                    removeBlock(state.document, { targetId: input.targetId }, state.snapshot),
-                    (previous) => [holderIdOf(previous, input.targetId)],
-                    // The next document holds no removed block, thus the event states the kind that the
-                    // previous one carried.
-                    (previous) => blockActOf("remove-block", { analysisId, threadId }, previous, input.targetId),
-                ),
+            return land(
+                opened,
+                removeBlock(state.document, { targetId: input.targetId }, state.snapshot),
+                (previous) => [holderIdOf(previous, input.targetId)],
+                // The next document holds no removed block, thus the event states the kind that the
+                // previous one carried.
+                (previous) => blockActOf("remove-block", { analysisId, threadId }, previous, input.targetId),
             );
         },
     });
@@ -940,7 +901,7 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
         execute: async (input, ctx): Promise<Result<MutationResult, ToolError>> => {
             const opening = await openMutation(ctx);
             if ("done" in opening) {
-                return ok(opening.done);
+                return opening.done;
             }
             const { opened } = opening;
             const { threadId, analysisId, state } = opened;
@@ -948,13 +909,11 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
             if (destination.isErr()) {
                 return ok(refuse(destination.error));
             }
-            return ok(
-                await land(
-                    opened,
-                    moveBlock(state.document, { targetId: input.targetId, destination: destination.value }, state.snapshot),
-                    (previous, next) => [holderIdOf(previous, input.targetId), holderIdOf(next, input.targetId)],
-                    (_previous, next) => blockActOf("move-block", { analysisId, threadId }, next, input.targetId),
-                ),
+            return land(
+                opened,
+                moveBlock(state.document, { targetId: input.targetId, destination: destination.value }, state.snapshot),
+                (previous, next) => [holderIdOf(previous, input.targetId), holderIdOf(next, input.targetId)],
+                (_previous, next) => blockActOf("move-block", { analysisId, threadId }, next, input.targetId),
             );
         },
     });
@@ -970,24 +929,22 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
         execute: async (input, ctx): Promise<Result<MutationResult, ToolError>> => {
             const opening = await openMutation(ctx);
             if ("done" in opening) {
-                return ok(opening.done);
+                return opening.done;
             }
             const { opened } = opening;
             const { threadId, analysisId, state } = opened;
-            return ok(
-                await land(
-                    opened,
-                    ok(setTitle(state.document, input.title)),
-                    () => [],
-                    () => [
-                        {
-                            type: "set-title",
-                            analysisId,
-                            threadId,
-                            title: input.title,
-                        },
-                    ],
-                ),
+            return land(
+                opened,
+                ok(setTitle(state.document, input.title)),
+                () => [],
+                () => [
+                    {
+                        type: "set-title",
+                        analysisId,
+                        threadId,
+                        title: input.title,
+                    },
+                ],
             );
         },
     });
@@ -1005,7 +962,7 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
         // The input carries no field, thus a hook can only restate the name of the tool.
         describeCall: "none",
         execute: async (_input, ctx): Promise<Result<OutlineResult, ToolError>> => {
-            const opened = await openThread(ctx);
+            const opened = await openReportThread(gateway, ctx.session);
             if (opened.isErr()) {
                 return ok({ refused: opened.error });
             }
@@ -1025,7 +982,7 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
         view: "none",
         describeCall: (input): string => `read ${input.targetId}`,
         execute: async (input, ctx): Promise<Result<ReadBlockResult, ToolError>> => {
-            const opened = await openThread(ctx);
+            const opened = await openReportThread(gateway, ctx.session);
             if (opened.isErr()) {
                 return ok({ refused: opened.error });
             }
@@ -1053,7 +1010,7 @@ export function createReportAuthoringTools(gateway: ReportSessionStateGateway, d
         // The input carries no field, thus a hook can only restate the name of the tool.
         describeCall: "none",
         execute: async (_input, ctx): Promise<Result<FinishToolResult, ToolError>> => {
-            const opened = await openThread(ctx);
+            const opened = await openReportThread(gateway, ctx.session);
             if (opened.isErr()) {
                 return ok({ refused: opened.error });
             }

@@ -46,7 +46,7 @@ import type { Pool } from "pg";
 import { runEndIdOf } from "../execution/run-launcher.js";
 import type { WorkflowPurger } from "../execution/workflow-purger.js";
 import { createNoopLogger } from "../lib/console-logger.js";
-import { tryMutation, tryQuery, withTransaction, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import { tryMutation, tryQuery, withLimitedTransaction, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import { waitForMessageIdBackfill } from "../memory/message-ids.js";
 import type { MemoryPort } from "../memory/port.js";
@@ -129,7 +129,6 @@ const ANALYSIS_KEYED_STATEMENTS: readonly { readonly op: string; readonly sql: s
     { op: "purgeAnalysis.toolOutputs", sql: "DELETE FROM cortex_tool_outputs WHERE analysis_id = $1" },
     { op: "purgeAnalysis.editIntents", sql: "DELETE FROM cortex_edit_intents WHERE analysis_id = $1" },
     { op: "purgeAnalysis.appliedMemoryEdits", sql: "DELETE FROM cortex_applied_memory_edits WHERE analysis_id = $1" },
-    { op: "purgeAnalysis.authoringResults", sql: "DELETE FROM cortex_authoring_results WHERE analysis_id = $1" },
     { op: "purgeAnalysis.pausedWork", sql: "DELETE FROM cortex_paused_work WHERE analysis_id = $1" },
     { op: "purgeAnalysis.plans", sql: "DELETE FROM cortex_plans WHERE analysis_id = $1" },
     { op: "purgeAnalysis.reportVersions", sql: "DELETE FROM cortex_report_versions WHERE analysis_id = $1" },
@@ -140,6 +139,9 @@ const ANALYSIS_KEYED_STATEMENTS: readonly { readonly op: string; readonly sql: s
     { op: "purgeAnalysis.memoryWrites", sql: "DELETE FROM cortex_memory_writes WHERE analysis_id = $1" },
     { op: "purgeAnalysis.workbenchStates", sql: "DELETE FROM cortex_workbench_states WHERE analysis_id = $1" },
     { op: "purgeAnalysis.analysisState", sql: "DELETE FROM cortex_analysis_state WHERE analysis_id = $1" },
+    // After the last delete that removes a report session, also through the cascade of the row of the analysis. An open edit
+    // holds the row of its session, thus that delete waits for the edit, and only a later statement sees the result that it stored.
+    { op: "purgeAnalysis.authoringResults", sql: "DELETE FROM cortex_authoring_results WHERE analysis_id = $1" },
 ];
 
 /**
@@ -199,16 +201,12 @@ function refuse(op: string, message: string): ResultAsync<AnalysisPurgeOutcome, 
  * column that is in no key locks `FOR NO KEY UPDATE`, the same as the lock of the runs. `FOR UPDATE` also stops each insert
  * with a foreign key to the analysis or to a run, and such a transaction can hold a row that the purge deletes.
  *
- * `READ COMMITTED`, thus the read of the runs sees the launch that the lock waited for. A transaction of a dead
- * connection, or launches that overlap without a break, can hold a lock, thus each lock wait of the transaction of the
- * purge fails after 10 s. A seed or a start of a step waits for the locks of the purge, thus the server ends the session of
- * a lost purge after 30 s with no statement.
+ * `withLimitedTransaction` is `READ COMMITTED`, thus the read of the runs sees the launch that the lock waited for. A transaction of a dead
+ * connection, or launches that overlap without a break, can hold a lock, thus its limit for a lock wait holds here too. A
+ * seed or a start of a step waits for the locks of the purge, thus the server must end the session of a lost purge.
  */
 function excludeLaunches(client: TransactionQuerier, analysisId: string, collected: string[]): ResultAsync<void, DbError> {
     return tryQuery("purgeAnalysis.analysisLock", async () => {
-        await client.query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED");
-        await client.query("SET LOCAL lock_timeout = '10s'");
-        await client.query("SET LOCAL idle_in_transaction_session_timeout = '30s'");
         await client.query({
             text: `INSERT INTO cortex_analysis_state (analysis_id, status, created_at, updated_at) VALUES ($1, 'active', $2, $2)
                    ON CONFLICT (analysis_id) DO UPDATE SET status = cortex_analysis_state.status`,
@@ -280,7 +278,7 @@ export function createAnalysisPurge({ pool, workflows, memory, logger: injected 
      * no half-deleted analysis behind.
      */
     const deleteCortexRows = (analysisId: string, collected: string[]): ResultAsync<{ readonly threads: number; readonly messages: number }, DbError> =>
-        withTransaction(pool, "purgeAnalysis.cortexRows", (client) =>
+        withLimitedTransaction(pool, "purgeAnalysis.cortexRows", (client) =>
             // `messages` has no `analysis_id` column and no foreign key: the only
             // route from an analysis to its messages is a join through its thread
             // rows. So the messages go first and the thread rows that name them go

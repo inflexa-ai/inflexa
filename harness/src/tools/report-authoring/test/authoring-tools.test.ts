@@ -937,9 +937,8 @@ describe("the report observation", () => {
                     sessions.push(session);
                 },
             },
-            stepKey: () => "wf-1:4",
         });
-        const ctx = ctxForThread("t1");
+        const ctx = { ...ctxForThread("t1"), turn: { turnId: "turn-1", atMs: 0 } };
         const addBlock = (): ReturnType<typeof tools.add_block.execute> =>
             tools.add_block.execute({ block: { kind: "text", id: "t3", content: { prose: "c" } }, parentId: "s1" }, ctx);
 
@@ -960,14 +959,22 @@ describe("the report observation", () => {
         expect(peeked(gateway, "t1").document.sections[0]?.blocks.map((block) => block.id)).toEqual(["t1", "t2", "t3"]);
     });
 
-    it("lands each call of one step, as the calls of a script share the step of run_script", async () => {
-        const { tools, gateway } = seeded({ stepKey: () => "wf-1:4" });
-        const inScript = (invocationId: string): ToolContext => ({ ...ctxForThread("t1"), invocationId });
+    it("does each edit of a script, and stores no result for one", async () => {
+        const { tools, gateway } = seeded();
+        const inScript = (position: number): ToolContext => ({
+            ...ctxForThread("t1"),
+            invocationId: `toolu_1:${String(position)}`,
+            turn: { turnId: "turn-1", atMs: 0 },
+            script: { code: "" },
+        });
+        const add = (id: string) => ({ block: { kind: "text", id, content: { prose: "c" } }, parentId: "s1" });
+        (await tools.add_block.execute(add("t3"), inScript(1)))._unsafeUnwrap();
+        (await tools.add_block.execute(add("t4"), inScript(2)))._unsafeUnwrap();
 
-        (await tools.add_block.execute({ block: { kind: "text", id: "t3", content: { prose: "c" } }, parentId: "s1" }, inScript("toolu_1:1")))._unsafeUnwrap();
-        (await tools.add_block.execute({ block: { kind: "text", id: "t4", content: { prose: "d" } }, parentId: "s1" }, inScript("toolu_1:2")))._unsafeUnwrap();
+        const again = (await tools.add_block.execute(add("t3"), inScript(1)))._unsafeUnwrap();
 
         expect(peeked(gateway, "t1").document.sections[0]?.blocks.map((block) => block.id)).toEqual(["t1", "t2", "t3", "t4"]);
+        expect(again).toMatchObject({ applied: false });
     });
 
     it("names the kind of a section that the call adds", async () => {

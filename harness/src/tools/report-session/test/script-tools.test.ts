@@ -7,6 +7,7 @@ import { errAsync, okAsync, type ResultAsync } from "neverthrow";
 
 import type { DbError } from "../../../lib/db-result.js";
 import { computeSha256 } from "../../../lib/fs-helpers.js";
+import { callKeyOf } from "../../../provenance/event-id.js";
 import type { ActSession, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import type { ReportSnapshot } from "../../../report-model/reference-resolver.js";
@@ -82,6 +83,7 @@ function ctx(invocationId = "toolu_1"): ToolContext {
     return {
         ...makeToolContext().ctx,
         invocationId,
+        turn: { turnId: "turn-1", atMs: 0 },
         session: makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } }),
     };
 }
@@ -125,7 +127,7 @@ describe("the script tools of a report session", () => {
                 sources: [{ path: PINNED, hash: computeSha256(Buffer.from(TABLE)) }],
                 script: derive,
                 scriptHash: computeSha256(Buffer.from(derive)),
-                toolCallId: "toolu_1:2",
+                callKey: callKeyOf({ turnId: "turn-1", callId: "toolu_1:2" }),
             },
         ]);
         expect(events).toMatchObject([{ type: "run-derivation", threadId: THREAD, outputPath }]);

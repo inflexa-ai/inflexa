@@ -268,6 +268,26 @@ export function withTransaction<T, E = DbError>(
     op: string,
     fn: (client: TransactionQuerier) => ResultAsync<T, E>,
 ): ResultAsync<T, E | DbError> {
+    return transact("BEGIN", pool, op, fn);
+}
+
+/**
+ * {@link withTransaction} for writers that wait for each other. The settings go in the message of the `BEGIN`.
+ *
+ * At `READ COMMITTED`, a statement after a wait reads what the holder of the lock committed, also on a host with a stricter
+ * default. A lock wait fails after 10 s. The server keeps the session of a lost host, and with it the locks, thus it ends the
+ * session after 30 s with no statement.
+ */
+export function withLimitedTransaction<T, E = DbError>(
+    pool: Connectable,
+    op: string,
+    fn: (client: TransactionQuerier) => ResultAsync<T, E>,
+): ResultAsync<T, E | DbError> {
+    const limits = "SET LOCAL lock_timeout = '10s'; SET LOCAL idle_in_transaction_session_timeout = '30s'";
+    return transact(`BEGIN ISOLATION LEVEL READ COMMITTED; ${limits}`, pool, op, fn);
+}
+
+function transact<T, E>(begin: string, pool: Connectable, op: string, fn: (client: TransactionQuerier) => ResultAsync<T, E>): ResultAsync<T, E | DbError> {
     return new ResultAsync(
         (async (): Promise<Result<T, E | DbError>> => {
             let client: Awaited<ReturnType<Connectable["connect"]>>;
@@ -278,7 +298,7 @@ export function withTransaction<T, E = DbError>(
             }
             let committed = false;
             try {
-                const begun = await tryMutation(`${op}:begin`, () => client.query("BEGIN"));
+                const begun = await tryMutation(`${op}:begin`, () => client.query(begin));
                 if (begun.isErr()) return err(begun.error);
 
                 const inner = await fn(client);

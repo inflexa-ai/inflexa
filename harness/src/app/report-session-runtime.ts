@@ -46,19 +46,14 @@ import type { DraftDocument } from "../report-model/draft.js";
 import { pinReportSnapshot, type PinSnapshotError } from "../report-model/pin-snapshot.js";
 import type { ArtifactSnapshot, ReportSnapshot } from "../report-model/reference-resolver.js";
 import {
+    type AuthoringCall,
     createReportSessionStateStore,
     type DerivationRecord,
     type ReportSessionState as StoredSessionState,
     type ReportSessionStateStore,
     type SessionStateReadError,
 } from "../state/report-session-state.js";
-import type {
-    ReportSessionStateGateway,
-    LandingCall,
-    SessionStateLoad,
-    SessionStatePersist,
-    SessionStateToken,
-} from "../tools/report-authoring/authoring-tools.js";
+import type { ReportSessionStateGateway, SessionStateLoad, SessionStatePersist, SessionStateToken } from "../tools/report-authoring/authoring-tools.js";
 import type { ReadAccess } from "../workspace/read-access.js";
 
 /** The empty draft of a fresh session. The pin writes the snapshot first, thus the document is empty here. */
@@ -284,7 +279,7 @@ export function createReportSessionRuntime(deps: ReportSessionRuntimeDeps): Repo
             if (stored.isErr()) return { outcome: "failed", detail: describeDbError(stored.error) };
             return stored.value === null ? loaded : { ...loaded, landed: stored.value.result };
         },
-        async persist(threadId: string, document: DraftDocument, expected: SessionStateToken, call?: LandingCall): Promise<SessionStatePersist> {
+        async persist(threadId: string, document: DraftDocument, expected: SessionStateToken, call?: AuthoringCall): Promise<SessionStatePersist> {
             const result = await store.persistDocument({ threadId, document, expected, call });
             if (result.isErr()) {
                 log.error("the session-state persist failed", { threadId, ...log.errorFields(result.error.cause) });

@@ -13,8 +13,8 @@
  * On a pass the store records the document that the gate validated, the pinned snapshot, the view that the gate
  * built, and the anchor from the thread row. A record on a thread that holds a version replaces that version whole, under the same
  * version id. Thus the loop is unbounded: the agent amends, looks again, and records again. A refused record leaves the stored version as it was.
- * The outcome of a pass carries the version id, and it names a replacement. Inside a durable step, the id
- * of a new version is the UUIDv5 of the key of the step. Thus a rerun of the step gives the same version, and
+ * The outcome of a pass carries the version id, and it names a replacement. Inside a turn, the id
+ * of a new version is the UUIDv5 of the key of the call. Thus a rerun of the call gives the same version, and
  * it does not read as a replacement.
  *
  * The prune runs after the version lands. It removes the output file of each derivation that the recorded
@@ -43,9 +43,10 @@ import { deleteSessionOutputs } from "../../state/outputs.js";
 import type { RecordVersionError, ReportVersionStore } from "../../state/report-versions.js";
 import { reportSessionDerivedDir, resolveWorkspacePath, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
-import { durableStepKey, stepUuid } from "../workspace/edit-file.js";
+import { stepUuid } from "../workspace/edit-file.js";
 import { openReportThread, type ReportSessionStateGateway, type SessionRefusal } from "../report-authoring/authoring-tools.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../../provenance/seam.js";
+import { turnCallKey } from "../../provenance/turn-call.js";
 import type { ReadAccess } from "../../workspace/read-access.js";
 import { buildSessionView, unseenCharts, type SessionViewFailure } from "./session-view.js";
 import { showDraft } from "./show-draft.js";
@@ -97,8 +98,6 @@ export type RecordVersionToolDeps = {
     /** The provenance seam; an unbound session emit emits nothing and the record runs the same. */
     readonly provenance?: ProvenanceSeam;
     readonly logger?: Logger;
-    /** The key of the durable step that runs the call, `undefined` outside one. Defaults to {@link durableStepKey}. */
-    readonly stepKey?: () => string | undefined;
 };
 
 /** A short account of a record refusal, for the detail of a transient failure. */
@@ -202,7 +201,6 @@ async function pruneUnusedDerivations(args: {
 export function createRecordVersionTool(deps: RecordVersionToolDeps): Tool<RecordVersionInput, RecordVersionResult> {
     const logger = (deps.logger ?? createNoopLogger()).named("record-report-version");
     const observe = bindSessionEmit(deps.provenance, logger);
-    const stepKey = deps.stepKey ?? durableStepKey;
 
     return defineTool({
         id: "record_report_version",
@@ -263,8 +261,8 @@ export function createRecordVersionTool(deps: RecordVersionToolDeps): Tool<Recor
                 threadId,
                 parentThreadId: thread.value.parentThreadId,
                 parentSeq: thread.value.parentSeq,
-                // A rerun of the step gives the same id, thus the version that its first run made reads as created.
-                versionId: stepUuid(stepKey()),
+                // A rerun of the call gives the same id, thus the version that its first run made reads as created.
+                versionId: stepUuid(turnCallKey(ctx)),
             });
             if (recorded.isOk()) {
                 // The version stands from here, thus the event states a version that a reader can open.

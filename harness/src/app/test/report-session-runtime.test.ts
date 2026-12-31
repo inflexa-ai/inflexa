@@ -23,6 +23,7 @@ import { seedStepItem } from "../../state/__fixtures__/items.js";
 import type { DerivationRecord } from "../../state/report-session-state.js";
 import { insertRun } from "../../state/runs.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
+import type { ToolContext } from "../../tools/define-tool.js";
 import { createReportAuthoringTools } from "../../tools/report-authoring/authoring-tools.js";
 import { createReportSessionRuntime } from "../report-session-runtime.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
@@ -373,16 +374,21 @@ describe("createReportSessionRuntime", () => {
         expect(table).toMatchObject({ kind: "table", id: "t1", binding: { path: record.outputPath, hash: record.outputHash } });
     });
 
-    it("gives a rerun of an authoring call in a durable step the stored result, and lands the call one time", async () => {
+    it("gives a rerun of an authoring call in its turn the stored result, and lands the call one time", async () => {
         const analysisId = "analysis-authoring-rerun";
         const threadId = "thread-authoring-rerun";
         await seedAnalysis(analysisId);
         await seedThread(threadId, analysisId);
         const runtime = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
-        let key = "wf-authoring:3";
-        const tools = createReportAuthoringTools(runtime.gateway, { stepKey: () => key });
+        const tools = createReportAuthoringTools(runtime.gateway);
         const { ctx } = makeToolContext();
-        const call = { ...ctx, session: { ...ctx.session, scope: { kind: "analysis", analysisId, projectId: "p1", threadId } satisfies Scope } };
+        const scope: Scope = { kind: "analysis", analysisId, projectId: "p1", threadId };
+        const callOf = (invocationId: string): ToolContext => ({
+            ...ctx,
+            session: { ...ctx.session, scope },
+            invocationId,
+            turn: { turnId: "turn-1", atMs: 0 },
+        });
         const storedResults = async (): Promise<number> => {
             const { rows } = await pool.query<{ n: number }>({
                 text: "SELECT COUNT(*)::int AS n FROM cortex_authoring_results WHERE thread_id = $1",
@@ -397,17 +403,16 @@ describe("createReportSessionRuntime", () => {
         };
         const section = { block: { kind: "section", id: "s1", title: "Findings", blocks: [] } };
 
-        const added = (await tools.add_block.execute(section, call))._unsafeUnwrap();
-        const addedAgain = (await tools.add_block.execute(section, call))._unsafeUnwrap();
+        const added = (await tools.add_block.execute(section, callOf("c1")))._unsafeUnwrap();
+        const addedAgain = (await tools.add_block.execute(section, callOf("c1")))._unsafeUnwrap();
 
         expect(added.applied).toBe(true);
         expect(addedAgain).toEqual(added);
         expect(await sections()).toEqual(["s1"]);
         expect(await storedResults()).toBe(1);
 
-        key = "wf-authoring:4";
-        const removed = (await tools.remove_block.execute({ targetId: "s1" }, call))._unsafeUnwrap();
-        const removedAgain = (await tools.remove_block.execute({ targetId: "s1" }, call))._unsafeUnwrap();
+        const removed = (await tools.remove_block.execute({ targetId: "s1" }, callOf("c2")))._unsafeUnwrap();
+        const removedAgain = (await tools.remove_block.execute({ targetId: "s1" }, callOf("c2")))._unsafeUnwrap();
 
         expect(removed.applied).toBe(true);
         expect(removedAgain).toEqual(removed);

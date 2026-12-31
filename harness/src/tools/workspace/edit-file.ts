@@ -150,12 +150,12 @@ export function durableStepKey(): string | undefined {
 
 const STEP_UUID_NAMESPACE = "1208d858-ffdc-4f80-acec-32131dad545d";
 
-/** An id that each run of one durable step gives again: the UUIDv5 of the step key. With no step key, nothing reruns, thus the id is random. */
-export function stepUuid(stepKey: string | undefined): string {
-    if (stepKey === undefined) return randomUUID();
+/** An id that each run with one key gives again: the UUIDv5 of the key. With no key, nothing reruns, thus the id is random. */
+export function stepUuid(key: string | undefined): string {
+    if (key === undefined) return randomUUID();
     const hash = createHash("sha1")
         .update(Buffer.from(STEP_UUID_NAMESPACE.replaceAll("-", ""), "hex"))
-        .update(stepKey, "utf8")
+        .update(key, "utf8")
         .digest();
     hash.writeUInt8((hash.readUInt8(6) & 0x0f) | 0x50, 6);
     hash.writeUInt8((hash.readUInt8(8) & 0x3f) | 0x80, 8);

@@ -337,7 +337,7 @@ describe("createRecordVersionTool", () => {
         expect(stored?.document.title).toBe("Report");
     });
 
-    it("gives a rerun of the call in a durable step the same version, and the rerun does not read as a replacement", async () => {
+    it("gives a rerun of the call in its turn the same version, and the rerun does not read as a replacement", async () => {
         const threadId = "thread-record-rerun";
         await anchorThread(threadId, "parent-record-rerun");
         const doc = metricDoc();
@@ -349,11 +349,11 @@ describe("createRecordVersionTool", () => {
             resolveWorkspaceRoot: () => Promise.resolve(suiteRoot),
             readAccess: readAccessOver(suiteRoot),
             makeResolver: () => Promise.resolve(createFixtureResolver()),
-            stepKey: () => "wf-record:8",
         });
+        const call = { ...ctxForThread(threadId), turn: { turnId: "turn-1", atMs: 0 } };
 
-        const first = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
-        const second = (await tool.execute({}, ctxForThread(threadId)))._unsafeUnwrap();
+        const first = (await tool.execute({}, call))._unsafeUnwrap();
+        const second = (await tool.execute({}, call))._unsafeUnwrap();
 
         expect(first).toMatchObject({ outcome: "recorded", replaced: false });
         expect(second).toEqual(first);

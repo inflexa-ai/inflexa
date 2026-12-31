@@ -2,8 +2,8 @@
 
 ## 1. The key of a report tool (inflexa#1193, a commit of its own)
 
-- [ ] 1.1 A test in a real chat turn with background calls and no `stepKey`: the turn stops after the commit of the act and before the record of its step, then it recovers. For `start_report_session`, `add_block`, `remove_block`, and `record_report_version` (Y3). Each one fails first, and the report has the output.
-- [ ] 1.2 The key comes from `callKeyOf` and `ctx.turn`. The option `stepKey` of the three tools and `toolCallId` of the derivation record go away. The tests of 1.1 pass, and a test has one call id in two turns.
+- [x] 1.1 A test in a real chat turn with background calls and no `stepKey`: the turn stops after the commit of the act and before the record of its step, then it recovers. For `start_report_session`, `add_block`, `remove_block`, and `record_report_version` (Y3). Each one fails first, and the report has the output.
+- [x] 1.2 The key comes from `callKeyOf` and `ctx.turn`. The option `stepKey` of the three tools and `toolCallId` of the derivation record go away. The tests of 1.1 pass, and a test has one call id in two turns.
 
 ## 2. The transactions
 

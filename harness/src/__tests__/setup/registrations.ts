@@ -31,3 +31,18 @@ export function takeRegistrations(): TakenRegistrations {
         },
     };
 }
+
+/**
+ * Runs `register` with `prefix` before the name of each workflow. Test files share one process, and DBOS takes a name one time, thus a
+ * second file that runs the workflows of the harness gives them names of its own.
+ */
+export function registerUnder<T>(prefix: string, register: () => T): T {
+    const registerWorkflow = DBOS.registerWorkflow.bind(DBOS);
+    Reflect.set(DBOS, "registerWorkflow", ((workflow, config) =>
+        registerWorkflow(workflow, { ...config, name: `${prefix}-${config?.name ?? workflow.name}` })) satisfies typeof DBOS.registerWorkflow);
+    try {
+        return register();
+    } finally {
+        Reflect.set(DBOS, "registerWorkflow", registerWorkflow);
+    }
+}
