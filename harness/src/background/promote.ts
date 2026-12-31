@@ -285,7 +285,7 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
         readonly incarnation: string;
         readonly controller: AbortController;
         readonly usage: AgentRunUsage;
-        readonly ended: Promise<WorkEnd | "thrown">;
+        readonly ended: Promise<WorkEnd | "thrown" | "none">;
     }): Promise<void> => {
         const settled = new AbortController();
         const isSettled = (): boolean => settled.signal.aborted;
@@ -317,7 +317,7 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
         settled.abort();
         unsubscribe?.();
         await renew;
-        if (isDrained && deps.provRecorder !== undefined && writesFiles(call.tool)) return;
+        if (end === "none") return;
         const usage = hasReportedUsage(call.usage) ? { ...call.usage } : undefined;
         const base: ItemPayload = { callId: call.callId, shortId: call.shortId, tool: call.tool };
         if (usage !== undefined) base.usage = usage;
@@ -429,9 +429,12 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
                 deadline.addEventListener("abort", () => controller.abort("deadline" satisfies StopReason), { once: true });
             }
             // The end reads the output outside each DBOS context, as the work runs.
+            const hasNoEnd = (): boolean => isDrained && deps.provRecorder !== undefined && writesFiles(tool);
             const ended = running.then(
-                async (settled) => await outside(() => endOf(settled)),
+                // The end can keep a long text, thus a call with no end stops before it.
+                async (settled) => (hasNoEnd() ? ("none" as const) : await outside(() => endOf(settled))),
                 (error: unknown) => {
+                    if (hasNoEnd()) return "none" as const;
                     logger.warn("a background call threw", { callId, ...logger.errorFields(error) });
                     return "thrown" as const;
                 },

@@ -465,25 +465,32 @@ type FilesOfJob = { isUnknown: boolean };
 async function land(folder: string, files: readonly ArrivedFile[], publish: PublishFile, state: FilesOfJob): Promise<Result<void, string>> {
     const realFolder = await realpath(folder);
     const moves: { readonly from: string; readonly to: string; readonly shown: string }[] = [];
+    let failure: string | undefined;
     for (const file of files) {
         const to = join(folder, ...file.target);
-        const held = await targetHolds(realFolder, to, file);
-        if (held.isErr()) return err(held.error);
-        if (!held.value) moves.push({ from: file.temp, to, shown: file.target.join("/") });
+        const held = await ResultAsync.fromPromise(targetHolds(realFolder, to, file), (cause) => cause);
+        if (held.isErr()) {
+            // Nobody knows if an earlier run moved this file, thus the gap is sure, and no other look changes it.
+            state.isUnknown = true;
+            return err(failure ?? errorMessageOf(held.error) ?? "the disk gave no answer");
+        }
+        // An earlier run of the call can have moved a file and kept no fact, thus a conflict does not end the look at the others.
+        if (held.value.isErr()) failure ??= held.value.error;
+        else if (held.value.value) state.isUnknown = true;
+        else moves.push({ from: file.temp, to, shown: file.target.join("/") });
     }
-    // Also with no move, because an earlier run of the call can have moved each file and kept no fact.
-    state.isUnknown = true;
+    if (failure !== undefined) return err(failure);
     for (const { from, to, shown } of moves) {
         await mkdir(dirname(to), { recursive: true });
         // A link can take the place of a folder after a check, thus the file goes through the open folder.
         const realParent = await realpath(dirname(to));
         if (!isInside(realFolder, realParent)) return err(leavesFolder(shown));
         const landed = unwrapOrThrow(
-            await openBelow(realFolder, relative(realFolder, realParent).split(sep).join("/"), "directory", async (opened) =>
-                isInside(realFolder, opened.realPath)
-                    ? ResultAsync.fromPromise(publish(from, join(pathThrough(opened), basename(to))), (cause) => cause)
-                    : ("left" as const),
-            ),
+            await openBelow(realFolder, relative(realFolder, realParent).split(sep).join("/"), "directory", async (opened) => {
+                if (!isInside(realFolder, opened.realPath)) return "left" as const;
+                state.isUnknown = true;
+                return ResultAsync.fromPromise(publish(from, join(pathThrough(opened), basename(to))), (cause) => cause);
+            }),
         );
         if (landed.kind !== "ok" || landed.value === "left") return err(leavesFolder(shown));
         if (landed.value.isErr()) {
@@ -745,6 +752,10 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
         }
     };
 
+    const keepGap = async (ctx: ToolContext): Promise<void> => {
+        if (provRecorder !== undefined) unwrapOrThrow(await provRecorder.record([{ type: "call_interrupted", ...callOf(ctx) }]));
+    };
+
     /** Give the files of a job to the host, and record what an agent can read. `request` is the position of the job in its call. */
     const publish = async (
         job: Job,
@@ -816,8 +827,9 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
         // One entry for each page, because the process does nothing else while it makes an entry.
         const also =
             provRecorder && ((client: TransactionQuerier) => eachPage(placed, (some) => provRecorder.recordIn(client, [factOf(some)])).map(() => undefined));
+        if (!isAnswered) await keepGap(ctx);
         unwrapOrThrow(await writeDownloads(deps.pool, rows, also));
-        state.isUnknown = !isAnswered;
+        state.isUnknown = false;
         const { runId, stepId } = ctx.session.runFrame ?? {};
         emitSession(
             {
@@ -874,7 +886,7 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             return { source: job.label, status: "failed", error: errorMessageOf(cause) ?? "the download failed" };
         } finally {
             try {
-                if (state.isUnknown && provRecorder !== undefined) unwrapOrThrow(await provRecorder.record([{ type: "call_interrupted", ...callOf(ctx) }]));
+                if (state.isUnknown) await keepGap(ctx);
             } finally {
                 await rm(partial, { recursive: true, force: true });
                 livePartials.delete(partial);
@@ -927,10 +939,10 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             return plan.value.ask;
         },
         execute: async ({ source, reason }, ctx): Promise<Result<DownloadOutput, ToolError>> => {
-            // A call that can have no fact throws here, before the project gets a file.
-            if (provRecorder !== undefined) callOf(ctx);
             const approved = waitingPlans.get(ctx.invocationId);
             waitingPlans.delete(ctx.invocationId);
+            // A call that can have no fact throws here, before the project gets a file.
+            if (provRecorder !== undefined) callOf(ctx);
             const plan = approved === undefined ? await planOf(source, ctx.session, ctx.invocationId, ctx.signal) : ok(approved);
             if (plan.isErr()) return err({ error: plan.error, retryable: false });
             const gate = await passGate("ProjectDownloads.folderOf", port.folderOf(ctx.session));
