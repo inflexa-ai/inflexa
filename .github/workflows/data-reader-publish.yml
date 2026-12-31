@@ -81,7 +81,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "$ARCH: \`$IMAGE:$version-$ARCH@$digest\`" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.push.outputs.digest }}
@@ -115,7 +115,7 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "all: \`$IMAGE:$VERSION@$digest\`" >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.join.outputs.digest }}
