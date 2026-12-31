@@ -44,9 +44,11 @@ import type { RecordVersionError, ReportVersionStore } from "../../state/report-
 import { reportSessionDerivedDir, resolveWorkspacePath, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
 import { stepUuid } from "../workspace/edit-file.js";
+import { recordingReads } from "../lib/call-reads.js";
 import { openReportThread, type ReportSessionStateGateway, type SessionRefusal } from "../report-authoring/authoring-tools.js";
+import type { ProvFactKeeper } from "../../provenance/recorder.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../../provenance/seam.js";
-import { turnCallKey } from "../../provenance/turn-call.js";
+import { turnCallKey, turnCallOf } from "../../provenance/turn-call.js";
 import type { ReadAccess } from "../../workspace/read-access.js";
 import { buildSessionView, unseenCharts, type SessionViewFailure } from "./session-view.js";
 import { showDraft } from "./show-draft.js";
@@ -97,6 +99,8 @@ export type RecordVersionToolDeps = {
     readonly makeResolver?: (scope: ReportResolverScope) => Promise<ReferenceResolver>;
     /** The provenance seam; an unbound session emit emits nothing and the record runs the same. */
     readonly provenance?: ProvenanceSeam;
+    /** Absent on a host with no provenance log. */
+    readonly provRecorder?: Pick<ProvFactKeeper, "recordIn">;
     readonly logger?: Logger;
 };
 
@@ -222,88 +226,96 @@ export function createRecordVersionTool(deps: RecordVersionToolDeps): Tool<Recor
             if (result.outcome !== "recorded") return result.outcome;
             return result.replaced ? "version updated" : `version ${result.versionId}`;
         },
-        execute: async (_input, ctx): Promise<Result<RecordVersionResult, ToolError>> => {
-            const opened = await openReportThread(deps.gateway, ctx.session);
-            if (opened.isErr()) {
-                return ok({ outcome: "refused", refusal: opened.error });
-            }
-            const { threadId, analysisId, state, token, seenCharts, renderedHash, derivations } = opened.value;
-            const { document: draft, snapshot } = state;
+        execute: (_input, ctx) =>
+            recordingReads(async (onRead): Promise<Result<RecordVersionResult, ToolError>> => {
+                const opened = await openReportThread(deps.gateway, ctx.session);
+                if (opened.isErr()) {
+                    return ok({ outcome: "refused", refusal: opened.error });
+                }
+                const { threadId, analysisId, state, token, seenCharts, renderedHash, derivations } = opened.value;
+                const { document: draft, snapshot } = state;
 
-            const finished = finishDraft(draft, snapshot, derivations);
-            if (!finished.valid) {
-                return ok({ outcome: "gaps", gaps: finished.gaps, warnings: finished.warnings });
-            }
+                const finished = finishDraft(draft, snapshot, derivations);
+                if (!finished.valid) {
+                    return ok({ outcome: "gaps", gaps: finished.gaps, warnings: finished.warnings });
+                }
 
-            const built = await buildSessionView(
-                { makeResolver: deps.makeResolver, readAccess: deps.readAccess, logger },
-                { analysisId, session: ctx.session, document: finished.document, snapshot, derivations },
-            );
-            if (built.outcome !== "built") return ok(built);
-            const blockIds = unseenCharts(built.view, seenCharts);
-            if (blockIds.length > 0) return ok({ outcome: "charts-not-seen", blockIds });
+                const built = await buildSessionView(
+                    { makeResolver: deps.makeResolver, readAccess: deps.readAccess, onRead, logger },
+                    { analysisId, session: ctx.session, document: finished.document, snapshot, derivations },
+                );
+                if (built.outcome !== "built") return ok(built);
+                const blockIds = unseenCharts(built.view, seenCharts);
+                if (blockIds.length > 0) return ok({ outcome: "charts-not-seen", blockIds });
 
-            const thread = await deps.threads.getThread(threadId);
-            if (thread.isErr()) {
-                logger.warn("the thread row read failed", { threadId, analysisId, ...logger.errorFields(thread.error.cause) });
-                return ok({ outcome: "record-failed", detail: describeDbError(thread.error) });
-            }
-            if (thread.value === null) {
-                logger.warn("the report thread row is absent at record", { threadId, analysisId });
-                return ok({ outcome: "record-failed", detail: "the report thread row is absent" });
-            }
+                const thread = await deps.threads.getThread(threadId);
+                if (thread.isErr()) {
+                    logger.warn("the thread row read failed", { threadId, analysisId, ...logger.errorFields(thread.error.cause) });
+                    return ok({ outcome: "record-failed", detail: describeDbError(thread.error) });
+                }
+                if (thread.value === null) {
+                    logger.warn("the report thread row is absent at record", { threadId, analysisId });
+                    return ok({ outcome: "record-failed", detail: "the report thread row is absent" });
+                }
 
-            const recorded = await deps.store.record({
-                document: finished.document,
-                snapshot,
-                view: built.view,
-                analysisId,
-                threadId,
-                parentThreadId: thread.value.parentThreadId,
-                parentSeq: thread.value.parentSeq,
-                // A rerun of the call gives the same id, thus the version that its first run made reads as created.
-                versionId: stepUuid(turnCallKey(ctx)),
-            });
-            if (recorded.isOk()) {
-                // The version stands from here, thus the event states a version that a reader can open.
-                observe(
+                const { provRecorder } = deps;
+                const call = provRecorder && { ...turnCallOf(ctx), threadId };
+                const recorded = await deps.store.record(
                     {
-                        type: "record-version",
+                        document: finished.document,
+                        snapshot,
+                        view: built.view,
                         analysisId,
                         threadId,
-                        by: ctx.by,
-                        versionId: recorded.value.versionId,
-                        replaced: recorded.value.outcome === "replaced",
+                        parentThreadId: thread.value.parentThreadId,
+                        parentSeq: thread.value.parentSeq,
+                        // A rerun of the call gives the same id, thus the version that its first run made reads as created.
+                        versionId: stepUuid(turnCallKey(ctx)),
                     },
-                    ctx.session,
+                    call &&
+                        ((client, { versionId, outcome }) =>
+                            provRecorder.recordIn(client, [{ type: "report_version_recorded", ...call, versionId, replaced: outcome === "replaced" }])),
                 );
-                // An edit of prose needs no new preview, thus the saved view of the draft can be older than the version.
-                const hash = computeDraftHash(draft);
-                if (hash !== renderedHash) {
-                    const shown = await showDraft({ ...deps, logger }, ctx, { threadId, rendered: { hash, view: built.view }, token });
-                    if (shown.isErr()) logger.warn("the draft kept its earlier view", { threadId, analysisId, detail: shown.error });
+                if (recorded.isOk()) {
+                    // The version stands from here, thus the event states a version that a reader can open.
+                    observe(
+                        {
+                            type: "record-version",
+                            analysisId,
+                            threadId,
+                            by: ctx.by,
+                            versionId: recorded.value.versionId,
+                            replaced: recorded.value.outcome === "replaced",
+                        },
+                        ctx.session,
+                    );
+                    // An edit of prose needs no new preview, thus the saved view of the draft can be older than the version.
+                    const hash = computeDraftHash(draft);
+                    if (hash !== renderedHash) {
+                        const shown = await showDraft({ ...deps, logger }, ctx, { threadId, rendered: { hash, view: built.view }, token });
+                        if (shown.isErr()) logger.warn("the draft kept its earlier view", { threadId, analysisId, detail: shown.error });
+                    }
+                    // The prune reclaims the bytes of each derivation that the recorded document ignores, and it
+                    // decides nothing about the outcome. It runs on each record, thus an output that an amend
+                    // unbound goes at the next record.
+                    await pruneUnusedDerivations({
+                        pool: deps.pool,
+                        resolveWorkspaceRoot: deps.resolveWorkspaceRoot,
+                        analysisId,
+                        threadId,
+                        document: finished.document,
+                        derivations,
+                        logger,
+                    });
                 }
-                // The prune reclaims the bytes of each derivation that the recorded document ignores, and it
-                // decides nothing about the outcome. It runs on each record, thus an output that an amend
-                // unbound goes at the next record.
-                await pruneUnusedDerivations({
-                    pool: deps.pool,
-                    resolveWorkspaceRoot: deps.resolveWorkspaceRoot,
-                    analysisId,
-                    threadId,
-                    document: finished.document,
-                    derivations,
-                    logger,
-                });
-            }
-            return recorded.match(
-                (ref): Result<RecordVersionResult, ToolError> =>
-                    ok({ outcome: "recorded", versionId: ref.versionId, replaced: ref.outcome === "replaced", warnings: finished.warnings }),
-                (error): Result<RecordVersionResult, ToolError> => {
-                    logger.warn("the version did not record", { threadId, analysisId, reason: error.type });
-                    return ok({ outcome: "record-failed", detail: describeRecordFailure(error) });
-                },
-            );
-        },
+                return recorded.match(
+                    (ref): Result<RecordVersionResult, ToolError> =>
+                        ok({ outcome: "recorded", versionId: ref.versionId, replaced: ref.outcome === "replaced", warnings: finished.warnings }),
+                    (error): Result<RecordVersionResult, ToolError> => {
+                        logger.warn("the version did not record", { threadId, analysisId, reason: error.type });
+                        return ok({ outcome: "record-failed", detail: describeRecordFailure(error) });
+                    },
+                );
+            }),
     });
 }

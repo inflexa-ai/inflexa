@@ -75,6 +75,9 @@ export type DbError =
 type _AssertDomainError = DbError extends DomainError ? true : never;
 const _assertDomainError: _AssertDomainError = true;
 
+/** A write that joins the transaction of another one, and whose `err` rolls the two back. */
+export type AlsoWrite = (client: TransactionQuerier) => ResultAsync<void, DbError>;
+
 /** pg SQLSTATE classes that mean "connection is gone", mapped to `connection_failed`. */
 const CONNECTION_SQLSTATE = new Set([
     "08000", // connection_exception

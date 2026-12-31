@@ -10,7 +10,7 @@ import type { Logger } from "../../lib/logger.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
 import { entryOf, type ProvActors, type ProvFact } from "../../provenance/event-map.js";
 import type { DownloadedFile, FileRead } from "../../provenance/file-name.js";
-import { createProvRecorder, type ProvRecorder } from "../../provenance/recorder.js";
+import { createProvRecorder, DEFAULT_PROV_RECORDER_TIMES, type ProvRecorder } from "../../provenance/recorder.js";
 import type { TemplateRender } from "../../provenance/types.js";
 import type { Querier } from "../../state/db.js";
 import { silentLogger } from "./logger.js";
@@ -99,10 +99,10 @@ export function factsWithTexts(analysisId: string, text: string): ProvFact[] {
     ];
 }
 
-/** A recorder that keeps facts and never sends one. Do not start it. */
-export function keepingRecorder(pool: Querier & Connectable, logger: Logger = silentLogger): ProvRecorder {
+/** A recorder that keeps facts and never sends one. Do not start it. `lockMs`: how long it waits for a lock of the table of the facts. */
+export function keepingRecorder(pool: Querier & Connectable, logger: Logger = silentLogger, lockMs = DEFAULT_PROV_RECORDER_TIMES.lockMs): ProvRecorder {
     const store = { originOf: unused, append: unused, read: unused, writeDocument: unused };
-    return createProvRecorder({ pool, logger, log: { store, signer, actors, phiFilter: keepAllTexts } });
+    return createProvRecorder({ pool, logger, log: { store, signer, actors, phiFilter: keepAllTexts }, times: { ...DEFAULT_PROV_RECORDER_TIMES, lockMs } });
 }
 
 type KeptFact = { readonly eventId: string; readonly gap: string | null; readonly delta: unknown };

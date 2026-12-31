@@ -31,12 +31,15 @@ import { splitLines } from "../../lib/text.js";
 import { presentAt } from "../../lib/present.js";
 import type { Logger } from "../../lib/logger.js";
 import { tableStart } from "../../input-scan/delimited-table.js";
-import { footerThrough, readParquetHeaders } from "../../input-scan/parquet-header.js";
+import { footerThrough, type ParquetHeader, readParquetHeaders } from "../../input-scan/parquet-header.js";
 import { detectFormat } from "../../report-model/production-resolver.js";
 import { citationRecordOf, fileTypeHoldsNoCell, snapshotEntry } from "../../report-model/reference-resolver.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
+import { recordingReads } from "../lib/call-reads.js";
 import { openReportThread, type ReportSessionStateGateway, type SessionRefusal } from "../report-authoring/authoring-tools.js";
-import type { ReadAccess } from "../../workspace/read-access.js";
+import { type WorkspaceRead, workspaceReadOf } from "../../provenance/workspace-reads.js";
+import { readPartOf } from "../../workspace/filesystem.js";
+import type { ReadableFile, ReadAccess } from "../../workspace/read-access.js";
 
 /** No path lists the pinned set. A path gives the header columns of that one pinned artifact. */
 const listPinnedArtifactsInput = z.object({
@@ -150,6 +153,11 @@ function headerColumns(head: string, more: boolean, delimiter: string): string[]
     return whole.length > 0 ? whole : undefined;
 }
 
+/** The read of the bytes from the offset `from` of a pinned file. */
+function readOf({ target, version, size }: ReadableFile, bytes: Buffer, from: number): WorkspaceRead {
+    return workspaceReadOf({ target, version, size, part: readPartOf(bytes, from, size) }, bytes.length === size);
+}
+
 /** The first names whose JSON fits in {@link HEADER_CAP_BYTES}. A footer can hold far more names than a header line. */
 function namesInCap(names: readonly string[]): string[] {
     let size = 1;
@@ -204,66 +212,73 @@ export function createListPinnedArtifactsTool(deps: ListPinnedArtifactsToolDeps)
             const listed = `${count} ${count === 1 ? "artifact" : "artifacts"}`;
             return result.truncated ? `${listed} of ${result.total}` : listed;
         },
-        execute: async (input, ctx): Promise<Result<ListPinnedArtifactsResult, ToolError>> => {
-            const opened = await openReportThread(deps.gateway, ctx.session);
-            if (opened.isErr()) {
-                return ok({ outcome: "refused", refusal: opened.error });
-            }
-            const { threadId, analysisId, state } = opened.value;
-
-            // A read fault costs the columns of its entry alone and never the whole call: the listing still serves the
-            // path and the file type of each entry.
-            const describe = async (paths: readonly string[]): Promise<{ artifact: PinnedArtifact; columns?: readonly string[] }[]> => {
-                const artifacts = paths.map((path): PinnedArtifact => ({ path, fileType: snapshotEntry(state.snapshot, path)?.fileType ?? undefined }));
-                const tables = artifacts.flatMap(({ path, fileType }) => {
-                    const delimiter = fileTypeHoldsNoCell(fileType) ? undefined : delimiterOf(path);
-                    return delimiter === undefined ? [] : [{ path, delimiter }];
-                });
-                const read = await deps.readAccess.firstBytes(
-                    ctx.session,
-                    tables.map(({ path }) => path),
-                    HEADER_CAP_BYTES,
-                    (head, { size }, index) => headerColumns(head.toString("utf8"), size > head.length, presentAt(tables, index, "a pinned table").delimiter),
-                );
-                const headers = await readParquetHeaders(
-                    footerThrough(deps.readAccess, ctx.session),
-                    artifacts.flatMap(({ path, fileType }) => (!fileTypeHoldsNoCell(fileType) && detectFormat(path) === "parquet" ? [path] : [])),
-                    { logger: logger.with({ threadId, analysisId }), signal: ctx.signal },
-                );
-                const columnsOf = new Map<string, { readonly columns: readonly string[]; readonly columnCount: number }>(headers);
-                for (const [index, { path }] of tables.entries()) {
-                    const outcome = presentAt(read, index, "the header of a pinned table");
-                    if (outcome.kind === "failed") logger.warn("the header of a pinned artifact did not read", { threadId, analysisId, op: outcome.error.op });
-                    if (outcome.kind === "ok" && outcome.value !== undefined)
-                        columnsOf.set(path, { columns: outcome.value, columnCount: outcome.value.length });
+        execute: (input, ctx) =>
+            recordingReads(async (onRead): Promise<Result<ListPinnedArtifactsResult, ToolError>> => {
+                const opened = await openReportThread(deps.gateway, ctx.session);
+                if (opened.isErr()) {
+                    return ok({ outcome: "refused", refusal: opened.error });
                 }
-                return artifacts.map((artifact) => {
-                    const header = columnsOf.get(artifact.path);
-                    return header === undefined ? { artifact } : { artifact: { ...artifact, columnCount: header.columnCount }, columns: header.columns };
-                });
-            };
+                const { threadId, analysisId, state } = opened.value;
+                const readFooter = footerThrough(deps.readAccess, ctx.session);
 
-            if (input.path !== undefined) {
-                if (!Object.hasOwn(state.snapshot.artifacts, input.path)) {
-                    return ok({ outcome: "not-pinned", path: input.path });
+                // A read fault costs the columns of its entry alone and never the whole call: the listing still serves the
+                // path and the file type of each entry.
+                const describe = async (paths: readonly string[]): Promise<{ artifact: PinnedArtifact; columns?: readonly string[] }[]> => {
+                    const artifacts = paths.map((path): PinnedArtifact => ({ path, fileType: snapshotEntry(state.snapshot, path)?.fileType ?? undefined }));
+                    const tables = artifacts.flatMap(({ path, fileType }) => {
+                        const delimiter = fileTypeHoldsNoCell(fileType) ? undefined : delimiterOf(path);
+                        return delimiter === undefined ? [] : [{ path, delimiter }];
+                    });
+                    const read = await deps.readAccess.firstBytes(
+                        ctx.session,
+                        tables.map(({ path }) => path),
+                        HEADER_CAP_BYTES,
+                        (head, file, index) => {
+                            const { delimiter } = presentAt(tables, index, "a pinned table");
+                            const columns = headerColumns(head.toString("utf8"), file.size > head.length, delimiter);
+                            return columns && { columns, columnCount: columns.length, file: readOf(file, head, 0) };
+                        },
+                    );
+                    const headers = await readParquetHeaders(
+                        async (path) => (await readFooter(path)).map(({ bytes, file }) => ({ bytes, file: readOf(file, bytes, file.size - bytes.length) })),
+                        artifacts.flatMap(({ path, fileType }) => (!fileTypeHoldsNoCell(fileType) && detectFormat(path) === "parquet" ? [path] : [])),
+                        { logger: logger.with({ threadId, analysisId }), signal: ctx.signal },
+                    );
+                    const columnsOf = new Map<string, Pick<ParquetHeader<WorkspaceRead>, "columns" | "columnCount" | "file">>(headers);
+                    for (const [index, { path }] of tables.entries()) {
+                        const outcome = presentAt(read, index, "the header of a pinned table");
+                        if (outcome.kind === "failed")
+                            logger.warn("the header of a pinned artifact did not read", { threadId, analysisId, op: outcome.error.op });
+                        if (outcome.kind === "ok" && outcome.value !== undefined) columnsOf.set(path, outcome.value);
+                    }
+                    for (const { file } of columnsOf.values()) onRead(file);
+                    return artifacts.map((artifact) => {
+                        const header = columnsOf.get(artifact.path);
+                        return header === undefined ? { artifact } : { artifact: { ...artifact, columnCount: header.columnCount }, columns: header.columns };
+                    });
+                };
+
+                if (input.path !== undefined) {
+                    if (!Object.hasOwn(state.snapshot.artifacts, input.path)) {
+                        return ok({ outcome: "not-pinned", path: input.path });
+                    }
+                    const { artifact, columns } = presentAt(await describe([input.path]), 0, "the described artifact");
+                    return ok({ outcome: "artifact", artifact: columns === undefined ? artifact : { ...artifact, columns: namesInCap(columns) } });
                 }
-                const { artifact, columns } = presentAt(await describe([input.path]), 0, "the described artifact");
-                return ok({ outcome: "artifact", artifact: columns === undefined ? artifact : { ...artifact, columns: namesInCap(columns) } });
-            }
 
-            const paths = Object.keys(state.snapshot.artifacts).sort();
-            // The cap cuts the tail of the same order, thus a truncated listing is a prefix of the whole
-            // listing and a second call over one snapshot names the same entries.
-            const listed = paths.slice(0, LISTING_CAP);
-            const artifacts = (await describe(listed)).map(({ artifact }) => artifact);
-            // The pin stores the citation keys sorted, thus the listing keeps that order. A snapshot that
-            // pinned no citation gives an empty list, and an empty list is a complete answer. A key with no
-            // pinned record lists bare, thus a stored pin that holds no record map still orients the agent.
-            const citations: PinnedCitation[] = (state.snapshot.citations ?? []).map((key) => {
-                const record = citationRecordOf(state.snapshot.citationRecords, key);
-                return record === undefined ? { key } : { key, citation: record.citation };
-            });
-            return ok({ outcome: "listed", artifacts, total: paths.length, truncated: paths.length > listed.length, citations });
-        },
+                const paths = Object.keys(state.snapshot.artifacts).sort();
+                // The cap cuts the tail of the same order, thus a truncated listing is a prefix of the whole
+                // listing and a second call over one snapshot names the same entries.
+                const listed = paths.slice(0, LISTING_CAP);
+                const artifacts = (await describe(listed)).map(({ artifact }) => artifact);
+                // The pin stores the citation keys sorted, thus the listing keeps that order. A snapshot that
+                // pinned no citation gives an empty list, and an empty list is a complete answer. A key with no
+                // pinned record lists bare, thus a stored pin that holds no record map still orients the agent.
+                const citations: PinnedCitation[] = (state.snapshot.citations ?? []).map((key) => {
+                    const record = citationRecordOf(state.snapshot.citationRecords, key);
+                    return record === undefined ? { key } : { key, citation: record.citation };
+                });
+                return ok({ outcome: "listed", artifacts, total: paths.length, truncated: paths.length > listed.length, citations });
+            }),
     });
 }

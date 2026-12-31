@@ -22,11 +22,13 @@ import { z } from "zod";
 import { analysisScopeOf, type AgentSession } from "../../auth/types.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
+import type { TransactionQuerier } from "../../lib/db-result.js";
 import { tryFs } from "../../lib/fs-result.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { Logger } from "../../lib/logger.js";
+import type { ProvFactKeeper } from "../../provenance/recorder.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../../provenance/seam.js";
-import { turnCallKey, type WritingTool } from "../../provenance/turn-call.js";
+import { turnCallKey, turnCallOf, type WritingTool } from "../../provenance/turn-call.js";
 import { snapshotEntry } from "../../report-model/reference-resolver.js";
 import type { DerivationRecord, DerivationSource, ReportSessionStateStore } from "../../state/report-session-state.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
@@ -62,6 +64,8 @@ export type ReportScriptToolsDeps = {
     readonly resolveWorkspaceRoot: ResolveWorkspaceRoot;
     readonly derivations: Pick<ReportSessionStateStore, "appendDerivation">;
     readonly provenance?: ProvenanceSeam;
+    /** Absent on a host with no provenance log. */
+    readonly provRecorder?: Pick<ProvFactKeeper, "recordIn">;
     /** The notice of each derived table, owned by the thread of the session: the host copy, and in the assembled runtime the ledger row. */
     readonly syncSessionFile?: SyncSessionFile;
     readonly logger?: Logger;
@@ -237,6 +241,8 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
                 return refused(`the evidence of this session already holds ${outputPath}, thus this table takes a new name`);
             }
 
+            const { provRecorder } = deps;
+            const call = provRecorder && { ...turnCallOf(ctx), threadId };
             const workspaceRoot = await deps.resolveWorkspaceRoot(analysisId);
             const landed = await confinedWrite({
                 workspaceRoot,
@@ -262,7 +268,10 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
             // The table is on the disk from here, thus a failure names it too.
             const effect = effectOf(record, landed.bytes.length);
             const failed = (failure: ToolError): Result<never, ToolError> => err(withCallRecordOnFailure(failure, effect));
-            const appended = await deps.derivations.appendDerivation(threadId, record);
+            const { outputHash, scriptHash } = record;
+            const fact = call && ({ type: "report_derivation_run", ...call, outputPath, outputHash, scriptHash, sources } as const);
+            const also = fact && ((client: TransactionQuerier) => provRecorder.recordIn(client, [fact]));
+            const appended = await deps.derivations.appendDerivation(threadId, record, also);
             if (appended.isErr()) {
                 logger.error("the derivation record did not land", { threadId, ...logger.errorFields(appended.error.cause) });
                 return failed({ error: "the derivation record did not land, thus the table is not evidence of this session", retryable: true });

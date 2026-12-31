@@ -7,18 +7,21 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { okAsync, type ResultAsync } from "neverthrow";
 import type { Pool, PoolClient } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import type { ReportView } from "../../contracts/report-view.js";
-import type { Connectable } from "../../lib/db-result.js";
+import { type AlsoWrite, canPassLater, type Connectable, type DbError, type TransactionQuerier, tryQuery } from "../../lib/db-result.js";
 import type { Querier } from "../db.js";
 import type { DraftDocument } from "../../report-model/draft.js";
 import type { ReportSnapshot } from "../../report-model/reference-resolver.js";
 import { upsertAnalysis } from "../analyses.js";
-import { createReportSessionStateStore, type DerivationRecord, type ReportSessionStateStore } from "../report-session-state.js";
+import { createReportSessionStateStore, type DerivationRecord, type PersistDocumentInput, type ReportSessionStateStore } from "../report-session-state.js";
 import { presentAt } from "../../lib/present.js";
+import { makeNotes, notesOf, REFUSED, transactionsOf, writeNote, writeNoteAndFail } from "./__fixtures__/act-notes.js";
+import { begin, holdUntilBlocked, impatientPool, limitsOf, strictPool } from "./__fixtures__/locks.js";
 import { citedSnapshot, validDocument, validDraftDocument } from "./__fixtures__/report-docs.js";
 
 const draftView: ReportView = {
@@ -630,5 +633,207 @@ describe("createReportSessionStateStore", () => {
             expect(failure.part).toBe("derivations");
             expect(failure.issues.length).toBeGreaterThan(0);
         }
+    });
+});
+
+describe("a function that an act of a report session runs in its transaction", () => {
+    const threadId = "thread-also";
+    const analysisId = "analysis-also";
+    const table: DerivationRecord = {
+        outputPath: "report-sessions/thread-also/derived/a.csv",
+        outputHash: "sha256:a",
+        sources: [{ path: "runs/r1/output/de.csv", hash: "abc123" }],
+        scriptHash: "sha256:script",
+        script: "import pandas\n",
+    };
+    const rendered = { hash: "hash-1", view: draftView };
+
+    let pool: Pool;
+    let drop: () => Promise<void>;
+    let store: ReportSessionStateStore;
+
+    beforeEach(async () => {
+        ({ pool, drop } = await withSchema("report_session_also"));
+        await makeNotes(pool);
+        store = createReportSessionStateStore({ pool });
+        (await store.writeSnapshot({ threadId, analysisId, snapshot: citedSnapshot }))._unsafeUnwrap();
+    });
+
+    afterEach(async () => {
+        await drop();
+    });
+
+    type Act = (also?: AlsoWrite, of?: ReportSessionStateStore) => ResultAsync<string, DbError>;
+
+    const persist = (key: string, over: Partial<PersistDocumentInput> = {}): Act => {
+        return (also, of = store) =>
+            of.persistDocument({ threadId, document: validDraftDocument, expected: null, call: { key, result: { landed: 1 }, also }, ...over });
+    };
+    const append =
+        (thread = threadId): Act =>
+        (also, of = store) =>
+            of.appendDerivation(thread, table, also);
+    const save =
+        (thread = threadId): Act =>
+        (also, of = store) =>
+            of.saveRenderedView(thread, rendered, null, also);
+
+    /** The row of the session with the key of each stored result. */
+    async function rowsOfSession(): Promise<unknown[]> {
+        const { rows } = await pool.query<Record<string, unknown>>(
+            "SELECT s.*, (SELECT array_agg(call_key) FROM cortex_authoring_results) AS call_keys FROM cortex_report_session_state s ORDER BY thread_id",
+        );
+        return rows;
+    }
+
+    describe.each([
+        {
+            name: "persistDocument",
+            act: persist("turn-1:c1"),
+            done: "persisted",
+            tables: ["cortex_report_session_state", "cortex_authoring_results"],
+            seen: "SELECT s.document->>'title' || ' of ' || r.call_key AS seen FROM cortex_report_session_state s JOIN cortex_authoring_results r USING (thread_id)",
+            change: "A report of turn-1:c1",
+            timeout: { type: "query_failed", op: "report-session-state.persistDocument.lock" },
+        },
+        {
+            name: "appendDerivation",
+            act: append(),
+            done: "appended",
+            tables: ["cortex_report_session_state"],
+            seen: "SELECT derivations->0->>'outputPath' AS seen FROM cortex_report_session_state",
+            change: table.outputPath,
+            timeout: { type: "mutation_failed", op: "report-session-state.appendDerivation" },
+        },
+        {
+            name: "saveRenderedView",
+            act: save(),
+            done: "stamped",
+            tables: ["cortex_report_session_state"],
+            seen: "SELECT rendered_document_hash AS seen FROM cortex_report_session_state",
+            change: rendered.hash,
+            timeout: { type: "mutation_failed", op: "report-session-state.saveRenderedView" },
+        },
+    ])("$name", ({ act, done, tables, seen, change, timeout }) => {
+        it("sees the change of the act, and commits with it", async () => {
+            const outcome = await act((client) =>
+                tryQuery("test.seen", async () => String(presentAt((await client.query<{ seen: string | null }>(seen)).rows, 0).seen)).andThen((value) =>
+                    writeNote(client, value),
+                ),
+            );
+
+            expect(outcome._unsafeUnwrap()).toBe(done);
+            expect(await notesOf(pool)).toEqual([change]);
+            expect(await transactionsOf(pool, [...tables, "notes"])).toBe(1);
+        });
+
+        it("rolls the act back when it fails, the act gives its error, and a later run does the act", async () => {
+            const before = await rowsOfSession();
+
+            expect((await act((client) => writeNoteAndFail(client, "lost")))._unsafeUnwrapErr()).toBe(REFUSED);
+
+            expect(await rowsOfSession()).toEqual(before);
+            expect(await notesOf(pool)).toEqual([]);
+            expect((await act((client) => writeNote(client, "kept")))._unsafeUnwrap()).toBe(done);
+            expect(await notesOf(pool)).toEqual(["kept"]);
+        });
+
+        it("is READ COMMITTED with limits for a lock and for a silence, on a host whose default is REPEATABLE READ", async () => {
+            const limits: unknown[] = [];
+
+            const outcome = await act(
+                (client) => limitsOf(client).map((of) => void limits.push(of)),
+                createReportSessionStateStore({ pool: strictPool(pool) }),
+            );
+
+            expect(outcome._unsafeUnwrap()).toBe(done);
+            expect(limits).toEqual([{ level: "read committed", lock: "10s", idle: "30s" }]);
+        });
+
+        it("fails with an error that can pass later when the lock of the row does not come", async () => {
+            const holder = await begin(pool);
+            try {
+                await holder.client.query("SELECT FROM cortex_report_session_state FOR UPDATE");
+
+                const failure = (await act(() => okAsync(undefined), createReportSessionStateStore({ pool: impatientPool(pool) })))._unsafeUnwrapErr();
+
+                expect(failure).toMatchObject({ ...timeout, cause: { code: "55P03" } });
+                expect(canPassLater(failure)).toBe(true);
+            } finally {
+                holder.client.release(true);
+            }
+        });
+    });
+
+    it.each([
+        ["a persist whose draft changed", "conflict", persist("turn-1:c2")],
+        ["a persist with no row", "absent", persist("turn-1:c2", { threadId: "thread-none" })],
+        ["a second run of the call of a persist", "replayed", persist("turn-1:c1", { expected: validDraftDocument })],
+        ["a second record of one output path", "duplicate", append()],
+        ["a record with no row", "absent", append("thread-none")],
+        ["a view whose draft changed", "conflict", save()],
+        ["a view with no row", "absent", save("thread-none")],
+    ] as const)("does not run for %s: %s", async (_name, outcome, act) => {
+        expect((await persist("turn-1:c1")())._unsafeUnwrap()).toBe("persisted");
+        expect((await append()())._unsafeUnwrap()).toBe("appended");
+        const before = await rowsOfSession();
+
+        expect((await act((client) => writeNote(client, "no act")))._unsafeUnwrap()).toBe(outcome);
+
+        expect(await notesOf(pool)).toEqual([]);
+        expect(await rowsOfSession()).toEqual(before);
+    });
+
+    it("runs for a call that stores no result", async () => {
+        const call = { key: "turn-1:c1:1", also: (client: TransactionQuerier) => writeNote(client, "an edit of a script") };
+
+        expect((await store.persistDocument({ threadId, document: validDraftDocument, expected: null, call }))._unsafeUnwrap()).toBe("persisted");
+
+        expect(await notesOf(pool)).toEqual(["an edit of a script"]);
+        expect((await store.readCallResult(threadId, "turn-1:c1:1"))._unsafeUnwrap()).toBeNull();
+    });
+
+    it.each([
+        ["two runs of one persist", ["persisted", "replayed"], persist("turn-1:c1"), persist("turn-1:c1")],
+        ["the persists of two calls", ["conflict", "persisted"], persist("turn-1:c1"), persist("turn-1:c2")],
+        ["two runs of one appendDerivation", ["appended", "duplicate"], append(), append()],
+    ] as const)("runs one time for %s at the same time, and the second one waits until it ended", async (_name, outcomes, one, other) => {
+        // The second run must see what the first one committed, also where the default level hides it.
+        const strict = createReportSessionStateStore({ pool: strictPool(pool) });
+        const waitForTheOther: AlsoWrite = (client) => holdUntilBlocked(pool, client).andThen(() => writeNote(client, "one of two"));
+
+        const run = async (act: Act) => (await act(waitForTheOther, strict))._unsafeUnwrap();
+
+        expect((await Promise.all([run(one), run(other)])).sort()).toEqual([...outcomes]);
+
+        expect(await notesOf(pool)).toEqual(["one of two"]);
+    });
+
+    it.each([
+        ["a persist with no call", "persisted", persist("", { call: undefined }), { connects: 0, statements: 1 }],
+        ["a record", "appended", append(), { connects: 0, statements: 1 }],
+        ["a view", "stamped", save(), { connects: 0, statements: 1 }],
+        // The transaction of the stored result: BEGIN, the lock, the document, the result, and COMMIT.
+        ["a persist with a call", "persisted", persist("turn-1:c1"), { connects: 1, statements: 5 }],
+    ] as const)("costs nothing when it is absent: %s", async (_name, outcome, act, asks) => {
+        const asked = { connects: 0, statements: 0 };
+        const counted = (querier: Querier): Querier => ({
+            query: (...args) => {
+                asked.statements += 1;
+                return querier.query(...args);
+            },
+        });
+        const countingPool: Querier & Connectable = {
+            ...counted(pool),
+            connect: async () => {
+                asked.connects += 1;
+                const client = await pool.connect();
+                return { ...counted(client), release: (destroy) => client.release(destroy) };
+            },
+        };
+
+        expect((await act(undefined, createReportSessionStateStore({ pool: countingPool })))._unsafeUnwrap()).toBe(outcome);
+
+        expect(asked).toEqual(asks);
     });
 });

@@ -307,8 +307,8 @@ export function createReportSessionRuntime(deps: ReportSessionRuntimeDeps): Repo
                     return { outcome: "failed", detail: "no report session state row exists to persist the document" };
             }
         },
-        saveRenderedView: async (threadId, rendered, expected) =>
-            stampOf(threadId, "the save of the rendered view failed", await store.saveRenderedView(threadId, rendered, expected)),
+        saveRenderedView: async (threadId, rendered, expected, also) =>
+            stampOf(threadId, "the save of the rendered view failed", await store.saveRenderedView(threadId, rendered, expected, also)),
         stampSeenChart: async (threadId, blockId, hash) =>
             stampOf(threadId, "the stamp of a seen chart failed", await store.stampSeenChart(threadId, blockId, hash)),
     };

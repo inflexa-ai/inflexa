@@ -16,7 +16,7 @@
 import { okAsync, type ResultAsync } from "neverthrow";
 
 import { DownloadSourceSchema, type DownloadSource } from "../downloads/source.js";
-import { tryMutation, tryQuery, withTransaction, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
+import { tryMutation, tryQuery, withTransaction, type AlsoWrite, type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import type { Querier } from "./db.js";
 import { eachPage, isFileKey, isItemPath, ITEM_PAGE_ROWS } from "./file-rows.js";
 import { KEEP_DOWNLOADED } from "./unlisted-keys.js";
@@ -105,11 +105,7 @@ function holdRoots(client: TransactionQuerier, indexRootIds: readonly string[]):
  * `also` runs in the transaction after the rows, and its `err` rolls them back. With no row it runs alone, because the
  * files of a download can all have no key.
  */
-export function writeDownloads(
-    pool: Connectable,
-    rows: readonly DownloadRow[],
-    also?: (client: TransactionQuerier) => ResultAsync<void, DbError>,
-): ResultAsync<void, DbError> {
+export function writeDownloads(pool: Connectable, rows: readonly DownloadRow[], also?: AlsoWrite): ResultAsync<void, DbError> {
     const accepted = rows.filter((row) => isItemPath(row.path) && isFileKey(row.fileKey));
     // The byte order of UTF-8 is the order of the collation `C`; the order of `<` on strings is not.
     const latest = [...new Map(accepted.map((row) => [row.fileKey, row] as const)).values()].sort((a, b) =>

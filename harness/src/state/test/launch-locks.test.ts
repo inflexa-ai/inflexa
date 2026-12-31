@@ -10,15 +10,18 @@ import { NO_WORKFLOWS } from "../../__tests__/setup/workflow-purger.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { putRunItem } from "../../inbox/run-items.js";
 import { presentAt } from "../../lib/present.js";
-import type { TransactionQuerier } from "../../lib/db-result.js";
+import type { AlsoWrite, TransactionQuerier } from "../../lib/db-result.js";
 import { createThreadStore, type ThreadStore } from "../../memory/thread-store.js";
 import { archiveThreadRow } from "../../memory/__fixtures__/archive-thread.js";
 import { insertRunAgent } from "../agent-instances.js";
 import { upsertAnalysis } from "../analyses.js";
 import { lockForLaunch, upsertPlan } from "../plans.js";
 import { createAnalysisPurge } from "../purge-analysis.js";
+import { createReportSessionStateStore } from "../report-session-state.js";
 import { subscribersOf, subscribeThread } from "../run-subscriptions.js";
 import { insertRun, queryNewestPlanRun } from "../runs.js";
+import { holdUntilBlocked } from "./__fixtures__/locks.js";
+import { validDraftDocument } from "./__fixtures__/report-docs.js";
 
 setDefaultTimeout(60_000);
 
@@ -564,5 +567,50 @@ describe("lockForLaunch and the purge of the analysis", () => {
             await first.query("COMMIT");
             await purged;
             expect((await pool.query("SELECT 1 FROM cortex_report_versions WHERE analysis_id = $1", [analysisId])).rowCount).toBe(0);
+        }));
+
+    /** Land the first edit of a report session. `also` runs in the open transaction of the edit. */
+    async function edit(threadId: string, also?: AlsoWrite): Promise<void> {
+        const call = { key: "turn-1:c1", result: { title: validDraftDocument.title }, also };
+        const landed = createReportSessionStateStore({ pool }).persistDocument({ threadId, document: validDraftDocument, expected: null, call });
+        expect(await awaitOk(landed)).toBe("persisted");
+    }
+
+    async function leftOfReport(analysisId: string) {
+        const { rows } = await pool.query<{ sessions: number; results: number }>(
+            `SELECT (SELECT count(*) FROM cortex_report_session_state WHERE analysis_id = $1)::int AS sessions,
+                    (SELECT count(*) FROM cortex_authoring_results WHERE analysis_id = $1)::int AS results`,
+            [analysisId],
+        );
+        return rows[0];
+    }
+
+    it("leaves no stored result of an edit that is open when the purge starts", async () => {
+        const { analysisId } = (await seedAnalysis("failed")).plan;
+        const threadId = `report-${analysisId}`;
+        await pool.query("INSERT INTO cortex_report_session_state (thread_id, analysis_id) VALUES ($1, $2)", [threadId, analysisId]);
+        const purged: Promise<unknown>[] = [];
+        await edit(threadId, (client) => holdUntilBlocked(pool, client, () => purged.push(awaitOk(purge(analysisId)))));
+        await Promise.all(purged);
+        expect(purged).toHaveLength(1);
+        expect(await leftOfReport(analysisId)).toEqual({ sessions: 0, results: 0 });
+    });
+
+    it("leaves no stored result of a session whose row commits after the purge deleted the sessions", () =>
+        inTransactions(async () => {
+            const { analysisId } = (await seedAnalysis("failed")).plan;
+            const threadId = `report-${analysisId}`;
+            await second.query("INSERT INTO cortex_report_session_state (thread_id, analysis_id) VALUES ($1, $2)", [threadId, analysisId]);
+            // The one mode that blocks only the delete of the row of the analysis, thus the purge goes past the sessions and stops there.
+            await first.query("SELECT 1 FROM cortex_analysis_state WHERE analysis_id = $1 FOR KEY SHARE", [analysisId]);
+            const purged = awaitOk(purge(analysisId));
+            purged.catch(() => {});
+            await someoneWaitsOn(pool, second);
+            await second.query("COMMIT");
+            await someoneWaitsOn(pool, first);
+            await edit(threadId);
+            await first.query("COMMIT");
+            await purged;
+            expect(await leftOfReport(analysisId)).toEqual({ sessions: 0, results: 0 });
         }));
 });

@@ -119,7 +119,7 @@ export type ReportSessionAgentDeps = {
      */
     readonly provenance?: ProvenanceSeam;
     /** Absent on a host with no provenance log. */
-    readonly provRecorder?: Pick<ProvFactKeeper, "record">;
+    readonly provRecorder?: Pick<ProvFactKeeper, "record" | "recordIn">;
     /** The notice of each file that the session writes: the item in the assembled runtime, and the host copy. See `withSessionItems`. */
     readonly syncSessionFile?: SyncSessionFile;
     /** The store of the line that says what a script does, for the script and the files that it made. */
@@ -137,12 +137,12 @@ export type ReportSessionAgentDeps = {
 /** Make the report agent with every tool bound to its deps. Each turn adds the skills and the MCP servers of the reporter. */
 export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgent {
     const { model, pool, embedding, workspaceFs, gateway, resolveWorkspaceRoot, store, threads, makeResolver, logger } = deps;
-    const { derivations, provenance, syncSessionFile } = deps;
+    const { derivations, provenance, provRecorder, syncSessionFile } = deps;
     const { readAccess } = workspaceFs;
     // The seam rides into each tool that lands an act of the session, thus the composition binds it one
     // time and no tool reads a second source.
     const observation = provenance ? { provenance } : {};
-    const authoring = createReportAuthoringTools(gateway, { ...observation, logger });
+    const authoring = createReportAuthoringTools(gateway, { ...observation, provRecorder, logger });
 
     const tools: Tool[] = [
         // The read surface toward the analysis. It roams the tree read-only.
@@ -163,7 +163,7 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
             readAccess: workspaceFs.readAccess,
             logger,
         }),
-        createPreviewReportTool({ gateway, readAccess, threads, makeResolver, ...observation, logger }),
+        createPreviewReportTool({ gateway, readAccess, threads, makeResolver, ...observation, provRecorder, logger }),
         createLookAtBlockTool({ gateway, readAccess, makeResolver, resolveAsset: deps.resolveAsset, logger }),
         // The record tool. It gates the whole document, records one version, then prunes each
         // derived table that the recorded document does not bind.
@@ -176,6 +176,7 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
             readAccess,
             makeResolver,
             ...observation,
+            provRecorder,
             logger,
         }),
     ];
@@ -186,7 +187,7 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
         resolveWorkspaceRoot,
         sessionDir: reportSessionDir,
         provenance,
-        provRecorder: deps.provRecorder,
+        provRecorder,
         syncSessionFile,
         nameSessionFiles: deps.nameSessionFiles,
         logger,
@@ -201,7 +202,7 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
         authoring.set_title,
         authoring.read_outline,
         authoring.read_block,
-        ...createReportScriptTools({ gateway, workspaceFs, resolveWorkspaceRoot, derivations, provenance, syncSessionFile, logger }),
+        ...createReportScriptTools({ gateway, workspaceFs, resolveWorkspaceRoot, derivations, provenance, provRecorder, syncSessionFile, logger }),
         createReadPdfTool({ workspaceFs }),
         createRenderChartTool({ workspaceFs, scratch: scriptScratch }),
     ];

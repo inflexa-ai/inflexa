@@ -25,6 +25,7 @@ export type SessionViewDeps = {
     readonly makeResolver?: (scope: ReportResolverScope) => Promise<ReferenceResolver>;
     /** Each figure is read through it, with the session of the call. */
     readonly readAccess: ReadAccess;
+    readonly onRead: ReportResolverScope["onRead"];
     readonly logger: Logger;
 };
 
@@ -51,7 +52,7 @@ export async function buildSessionView(deps: SessionViewDeps, input: SessionView
     if (deps.makeResolver === undefined) return { outcome: "resolver-unavailable" };
     let resolver: ReferenceResolver;
     try {
-        resolver = await deps.makeResolver({ analysisId, identity: session.identity, auth: session.auth, session });
+        resolver = await deps.makeResolver({ analysisId, identity: session.identity, auth: session.auth, session, onRead: deps.onRead });
     } catch (cause) {
         deps.logger.warn("the workspace root did not resolve", { analysisId, ...deps.logger.errorFields(cause) });
         return { outcome: "root-unresolvable", detail: "the workspace root did not resolve" };
