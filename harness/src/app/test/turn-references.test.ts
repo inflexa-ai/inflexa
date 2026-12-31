@@ -15,7 +15,7 @@ import {
     type TurnReference,
     type ViewTurnReference,
 } from "../../contracts/turn-references.js";
-import type { ViewInput } from "../../contracts/view.js";
+import { ViewSchema, type ViewInput } from "../../contracts/view.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
 import { contextRecordOf } from "../../memory/ai-sdk-message-storage.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
@@ -544,6 +544,43 @@ describe("the view of the app", () => {
                 expect(cleaned.active?.compare?.columns).toEqual([safe]);
                 expect(cleaned.cut).toEqual(["each part with a credential or a control character"]);
             }
+        });
+    });
+
+    describe("scenario: A selected intersection of an UpSet chart", () => {
+        const names = Array.from({ length: 50 }, (_, at) => `GENE${String(at)}`);
+        const rule = { kind: "sets", element: "gene", set: "set", names: ["TREATED_UP", "SMALL"], exact: true } as const;
+        const upset = (members: object): ViewInput => ViewSchema.parse({ ...table(), chart: { type: "upset", x: "gene", group: "set" }, ...members });
+        const sentWith = (rule: object): object =>
+            viewOf(table(), { active: { tab: "tab-1", view: { ...table(), chart: { type: "upset", x: "gene", group: "set" }, selection: { rule } } } });
+
+        it("reaches the agent as its sets, with the count and the first names", () => {
+            const view = checked(viewOf(upset({ selection: { rule, count: 412, names } })));
+
+            expect(view).toMatchObject({ cut: [], active: { view: { selection: { rule, count: 412, names } } } });
+            expect(formatOpenView(view)).toContain(
+                '"rule":{"kind":"sets","element":"gene","set":"set","names":["TREATED_UP","SMALL"],"exact":true},"count":412',
+            );
+        });
+
+        it("says with no `exact` that an element can be in more sets, and the text gives the same view back", () => {
+            const { exact: _exact, ...atLeast } = rule;
+            const view = checked(viewOf(upset({ selection: { rule: atLeast } })));
+
+            expect(view).toMatchObject({ active: { view: { selection: { rule: { ...atLeast, exact: false } } } } });
+            expect(ViewTurnReferenceSchema.parse({ kind: "view", version: 1, ...parseJsonAs(viewText(view), ViewTurnReferenceSchema.partial()) })).toEqual(
+                view,
+            );
+        });
+
+        it.each([
+            ["no set", []],
+            ["more sets than an UpSet chart draws", Array.from({ length: 13 }, (_, at) => `S${String(at)}`)],
+            ["one set two times", ["SMALL", "SMALL"]],
+        ])("takes no rule with %s", (_name, sets) => {
+            const parsed = ViewTurnReferenceSchema.safeParse(sentWith({ ...rule, names: sets }));
+
+            expect(parsed.error?.issues.map(({ path }) => path.join("."))).toEqual(["active.view.selection.rule.names"]);
         });
     });
 

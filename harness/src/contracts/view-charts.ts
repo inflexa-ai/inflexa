@@ -54,7 +54,7 @@ const places = columnOf("place");
 const significance = z.number().positive().max(1);
 
 const chartTree = z.strictObject({
-    dataPath: column("The CSV file of the tree: one row for each edge."),
+    dataPath: column("A CSV file with one row for each edge."),
     parent: column("The parent node."),
     child: column("The child node. A leaf is a category of the axis."),
     height: column("The height of the parent."),
@@ -66,7 +66,7 @@ const testTable = z
         first: column("The first group: a value of `x`, or a value of `group` when the test has a `category`."),
         second: column(),
         p: column("The p value, adjusted when the run adjusted it."),
-        category: column("The value of `x` in which the test compares two values of `group`.").optional(),
+        category: column("The `x` in which the test compares two values of `group`.").optional(),
     })
     .optional()
     .describe("Run tests whose p values show over groups. View filters apply to matching columns.");
@@ -133,14 +133,12 @@ export const pair = z.tuple([z.number(), z.number()]);
 const lowToHigh = pair.refine(([low, high]) => low < high, { message: "The low end is less than the high end." });
 
 /** The zoomed part of a chart of points. It is apart from the limits of `axes`, which a person typed and which stay when the zoom ends. */
-export const chartCamera = orNull(z.strictObject({ x: lowToHigh, y: lowToHigh })).describe(
-    "The shown part, in the unit of the limits. Null is the whole chart.",
-);
+export const chartCamera = orNull(z.strictObject({ x: lowToHigh, y: lowToHigh })).describe("In the unit of the limits. Null is the whole chart.");
 
 export const labelPoints = listOf(ViewRowSchema, MAX_VIEW_NAMES).describe("The points with a shown name.");
 
 const labels = z.strictObject({
-    top: orNull(z.int().min(0).max(MAX_VIEW_NAMES)).describe("The count of the names that the chart picks. Null is the count of the chart."),
+    top: orNull(z.int().min(0).max(MAX_VIEW_NAMES)).describe("How many names the chart picks. Null is its own count."),
     points: labelPoints,
 });
 
@@ -439,7 +437,7 @@ export const VIEW_CHARTS = {
             label: names(
                 "Label",
                 "The text beside the point, for 20 points at most.",
-                "The name of the sample. At most 20 samples show it beside the point, and more show it on hover.",
+                "The name of the sample. At most 20 show beside the points, and more show on hover.",
             ).optional(),
         }),
         settings: [...titles, ...limits.x, ...limits.y, ...points, "look.hiddenGroups", "look.hideGrid", "labels.points", "look.textSize"],

@@ -32,6 +32,7 @@ import {
     partRange,
     RANGE_ENDS,
     rangeRule,
+    setsMembers,
     valuesRule,
     ViewRegionSchema,
     ViewRowSchema,
@@ -55,6 +56,7 @@ export {
     MAX_FILTER_ITEMS,
     MAX_LASSO_CORNERS,
     MAX_VIEW_NAMES,
+    UPSET_SET_LIMIT,
     ViewRegionSchema,
     ViewRowSchema,
     type LassoRule,
@@ -124,6 +126,7 @@ const rowsFilter = z.strictObject({ ...rowList, exclude });
 export const ViewFilterSchema = z.discriminatedUnion("kind", [
     ...columnFilters,
     rowsFilter,
+    z.strictObject({ ...setsMembers, exclude }),
     z.strictObject({ kind: z.literal("region"), region: ViewRegionSchema, exclude }),
 ]);
 export type ViewFilter = z.infer<typeof ViewFilterSchema>;
@@ -141,6 +144,7 @@ export const ViewSelectionRuleSchema = z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("cell"), ...ViewRowSchema.shape, column: column() }),
     z.strictObject({ kind: z.literal("column"), column: column() }),
     valuesRule(MAX_VIEW_NAMES),
+    z.strictObject(setsMembers),
     z.strictObject({ kind: z.literal("saved"), id, name: nonEmpty }).describe("A saved region of the table."),
 ]);
 export type ViewSelectionRule = z.infer<typeof ViewSelectionRuleSchema>;
@@ -168,9 +172,9 @@ const tableState = z
     })
     .prefault({});
 
-const hideRegions = z.boolean().default(false).describe("The saved regions on the content.");
+const hideRegions = z.boolean().default(false).describe("The saved regions.");
 
-const saved = orNull(z.strictObject({ id, name: nonEmpty })).describe("The saved region of the shape. Null is an unsaved shape.");
+const saved = orNull(z.strictObject({ id, name: nonEmpty })).describe("Null is an unsaved shape.");
 
 /** A place on one map of cells, in the values of its axes. */
 const cellRegion = z.discriminatedUnion("kind", [
@@ -194,7 +198,7 @@ const cellConditions = [
     z.strictObject({
         kind: z.literal("region").optional().default("region"),
         region: cellRegion,
-        map: nonEmpty.describe("The map of the region, because the filter stays when another map shows."),
+        map: nonEmpty.describe("The map of the region."),
         exclude,
     }),
     ...columnFilters,
@@ -213,7 +217,7 @@ export const ResiduesSchema = z.strictObject({ chain: z.string(), start: z.int()
 
 const GENOME_TRACKS = ["genes", "coverage", "reads", "variants"] as const;
 
-const CELL_COLUMN = "A column is one of the cells, else the names of the cells (the name of the index in the file, or `cell`), else the gene of that name.";
+const CELL_COLUMN = "A column of the cells, else their names (the index name in the file, or `cell`), else the gene of that name.";
 
 export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({
@@ -229,7 +233,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
             .optional()
             .describe("Who set the column of a role, while the chart holds that column there. You set each other one."),
         axes: chartSettings.axes,
-        hideRegions: z.boolean().optional().describe("The saved regions on the chart."),
+        hideRegions: z.boolean().optional().describe("The saved regions."),
         camera: chartSettings.camera,
         filters: listOf(ViewFilterSchema, MAX_VIEW_FILTERS),
         table: tableState,
@@ -268,7 +272,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
                 z.strictObject({
                     by: z.literal("genes"),
                     genes: z.array(nonEmpty).min(1).max(3),
-                    average: z.boolean().default(false).describe("One color for the mean of the genes, in place of one color for each gene."),
+                    average: z.boolean().default(false).describe("One color for the mean of the genes, not one for each."),
                 }),
             ]),
         ),
@@ -304,7 +308,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         // oxlint-disable-next-line eslint-js/no-restricted-syntax -- zod has no schema for a color, and each side that draws takes this one form.
         colors: listOf(z.strictObject({ channel: z.string(), color: z.string().regex(/^#[0-9a-f]{6}$/) }), 64),
         camera: orNull(z.strictObject({ center: pair, zoom: z.number().positive() })).describe(
-            "The middle in pixels of the full image, and the pixels of the screen for each pixel of the full image. Null shows the whole image.",
+            "The middle in pixels of the full image, and the screen pixels for each one. Null is the whole image.",
         ),
         hideRegions,
         region: orNull(ImageRegionSchema).describe("The selected rectangle or free shape of the shown image, in pixels of the full image."),
@@ -318,7 +322,7 @@ export const ViewSchema = z.discriminatedUnion("kind", [
             "From 0, as the slider counts: along the shown plane from the left, the back, or the feet of the patient, or in the order of the series for tilted and uneven slices. `place` wins over it. Null of both is the middle.",
         ),
         camera: orNull(z.strictObject({ center: pair, zoom: z.number().positive() })).describe(
-            "The middle in mm of the shown plane, and the pixels of the screen for each mm. Null shows the whole slice.",
+            "The middle in mm of the plane, and the screen pixels for each mm. Null is the whole slice.",
         ),
         window: orNull(pair),
         hideRegions,

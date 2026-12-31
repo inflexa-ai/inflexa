@@ -28,17 +28,12 @@
 import { err, ok, type Result } from "neverthrow";
 
 import type { ChartBlock } from "../../contracts/report-blocks.js";
+import { UPSET_SET_LIMIT } from "../../contracts/row-rules.js";
 import type { Cell, ChartRow, EchartOption } from "../chart.js";
 import { CHART_EXPORT_SIZES, CHART_INK } from "../design.js";
 import type { RenderProblem } from "../types.js";
 import { axisNameFields, type ChartBox, chartProblem, demandedColumn, EXPORT_SIZES, PAGE_BOX, valueAxis } from "./common.js";
 import type { FigureContext, FigureModule } from "./index.js";
-
-/**
- * The most sets that one figure draws. Each set takes one row of the matrix, and the rows of twelve sets hold
- * one line of the column-export text each.
- */
-export const UPSET_SET_LIMIT = 12;
 
 /** The most intersections that one figure draws. The largest ones draw, and the title states the count of the others. */
 export const UPSET_INTERSECTION_LIMIT = 30;

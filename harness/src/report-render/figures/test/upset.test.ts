@@ -7,9 +7,13 @@
 import { describe, expect, it } from "bun:test";
 
 import type { ChartBlock } from "../../../contracts/report-blocks.js";
+import { FileViewSchema, UPSET_SET_LIMIT } from "../../../contracts/view.js";
 import { deriveChartOption, type ChartRow, type EchartOption } from "../../chart.js";
 import { CHART_EXPORT_SIZES, CHART_INK } from "../../design.js";
-import { UPSET_INTERSECTION_LIMIT, UPSET_SET_LIMIT, upsetSummary } from "../upset.js";
+import { UPSET_INTERSECTION_LIMIT, upsetSummary } from "../upset.js";
+import { deriveView } from "../../derive-view.js";
+import { ViewFactsSchema } from "../../view-facts.js";
+import { viewTable } from "../../view-rows.js";
 import { optionArray, optionAt, optionList, optionNumber, optionNumbers, optionOf, optionStrings, seriesOf } from "../../test/options.js";
 
 type Encoding = NonNullable<ChartBlock["encoding"]>;
@@ -326,5 +330,60 @@ describe("the upset refusals", () => {
 
     it("refuses a channel that it does not read", () => {
         expect(refusal(ROWS, { x: "sample", group: "gene", y: "gene" })).toBe('The upset chart takes no "y" channel.');
+    });
+});
+
+describe("the upset chart of a view", () => {
+    const viewOf = (rows: readonly ChartRow[]) => {
+        const view = FileViewSchema.parse({ kind: "table", source: { path: "/a/sets.csv" }, chart: { type: "upset", x: "sample", group: "gene" } });
+        if (view.kind !== "table" || view.chart === null) throw new Error("the test needs a chart");
+        return deriveView({ ...view, chart: view.chart }, { table: viewTable(["sample", "gene"], rows, false), trees: {} })._unsafeUnwrap();
+    };
+
+    // An app finds the sets and the intersections under these names, for the hover and for the selection.
+    it("scenario: The names that an app reads from the option", () => {
+        const { option } = viewOf(ROWS);
+
+        expect(seriesOf(option).map(({ id }) => id)).toEqual(["intersections", "sets", "absent", "joins", "members"]);
+        expect(axisAt(option, "yAxis", 1).data).toEqual(["DNMT3A", "FLT3", "NPM1", "IDH2"]);
+        expect(seriesById(option, "intersections").data).toEqual([3, 2, 1, 1, 1, 1]);
+        // Each dot is the place of its intersection, and then the place of its set.
+        expect(seriesById(option, "members").data).toEqual([
+            [0, 0],
+            [1, 1],
+            [1, 2],
+            [2, 1],
+            [3, 3],
+            [4, 0],
+            [4, 2],
+            [5, 0],
+            [5, 1],
+            [5, 2],
+        ]);
+    });
+
+    it("scenario: The agent reads how many elements are in more than one set", () => {
+        const { facts } = viewOf(ROWS);
+
+        expect(facts.groups).toContainEqual({ name: "DNMT3A", rows: 5 });
+        expect(ViewFactsSchema.parse(facts).overlap).toEqual({
+            elements: 9,
+            shared: 4,
+            intersections: 6,
+            largestShared: [
+                { sets: ["FLT3", "NPM1"], elements: 2 },
+                { sets: ["DNMT3A", "NPM1"], elements: 1 },
+                { sets: ["DNMT3A", "FLT3", "NPM1"], elements: 1 },
+            ],
+        });
+    });
+
+    it("scenario: Sets that share nothing", () => {
+        expect(viewOf([...member("s1", "FLT3"), ...member("s2", "NPM1")]).facts.overlap).toEqual({
+            elements: 2,
+            shared: 0,
+            intersections: 2,
+            largestShared: [],
+        });
     });
 });

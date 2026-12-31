@@ -269,6 +269,14 @@ The agent picture MUST check the number of aggregated marks, and it MUST give a 
 
 The result of a drawn view MUST have the member `facts`. Its `rows` give the count `file` of the whole file and the count `shown` after the filters. Its `groups` give the `name` and the `rows` of each group of the chart, at most 50, the largest first. Its `names` are the points that the picture names, at most 100. A name of more than 200 characters MUST be cut. Its `leftOut` names each of `axes`, `camera`, `labels`, `look`, and `selection` that the view sets and that the picture does not show. When a figure draws only a part of its table, for example an oncoprint of more genes than fit, its `cut` MUST say which part. When the picture prints only some of the names of a y axis or of a radar, `cut` MUST say so. The oncoprint of a view that names no genes MUST draw the most altered genes first, and a tie goes by the name, with the gene that has no name last. For more than 60 genes it MUST draw the first 30. An oncoprint that names 1 to 60 `genes` MUST draw these in their order.
 
+The facts of an UpSet chart MUST hold `overlap`: the count of its `elements`, the count `shared` of the elements in more than one set, the count of its `intersections`, and the sets and the elements of the largest intersections of two sets or more, at most 10. The `groups` hold the size of each set.
+
+#### Scenario: The overlap of an UpSet chart
+
+- **GIVEN** 9 elements, of which 4 are in more than one set
+- **WHEN** the agent draws the UpSet chart
+- **THEN** `overlap` gives 9 elements and 4 shared ones, and it names the sets of each shared intersection
+
 #### Scenario: The groups of a volcano plot
 
 - **GIVEN** 3 genes up, 2 genes down, and 5 others after the filters

@@ -161,6 +161,8 @@ export function filterColumns(filter: ViewFilter): string[] {
             return [];
         case "region":
             return [filter.region.x.column, filter.region.y.column];
+        case "sets":
+            return [filter.element, filter.set];
         default: {
             const unhandled: never = filter;
             throw new Error(`unhandled filter: ${JSON.stringify(unhandled)}`);
@@ -173,17 +175,61 @@ type Passes = (index: number) => boolean;
 /** The places of the rows that pass each filter of the view. The error is a sentence for the reader of a refusal. */
 export function shownRows(view: ChartView, table: ViewTable): Result<number[], string> {
     const tests: Passes[] = [];
+    const ofSets: SetsFilter[] = [];
     for (const filter of view.filters) {
+        if (filter.kind === "sets") {
+            ofSets.push(filter);
+            continue;
+        }
         const test = testOf(filter, view, table);
         if (test.isErr()) return err(test.error);
         tests.push(test.value);
     }
-    const shown: number[] = [];
-    for (let index = 0; index < table.rowCount; index += 1) if (tests.every((passes) => passes(index))) shown.push(index);
-    return ok(shown);
+    const passing: number[] = [];
+    for (let index = 0; index < table.rowCount; index += 1) if (tests.every((passes) => passes(index))) passing.push(index);
+    // The sets of an element are the ones of the chart, thus of the rows that pass each other filter.
+    const memberships = new Map<string, Memberships>();
+    const setTests = ofSets.map((filter) => {
+        const columns = JSON.stringify([filter.element, filter.set]);
+        const known = memberships.get(columns) ?? membershipsOf(filter, table, passing);
+        memberships.set(columns, known);
+        return setsTest(filter, table, known);
+    });
+    return ok(setTests.length === 0 ? passing : passing.filter((index) => setTests.every((passes) => passes(index))));
 }
 
-function testOf(filter: ViewFilter, view: ChartView, table: ViewTable): Result<Passes, string> {
+type SetsFilter = Extract<ViewFilter, { kind: "sets" }>;
+
+/** The sets of each element. */
+type Memberships = ReadonlyMap<string, ReadonlySet<string>>;
+
+const nameAt = (column: ViewColumn, index: number): string => String(cellOf(column, index) ?? "").trim();
+
+/** `rows` are the ones that say in which sets an element is. */
+function membershipsOf({ element, set }: SetsFilter, table: ViewTable, rows: readonly number[]): Memberships {
+    const [elements, sets] = [readColumn(table, element), readColumn(table, set)];
+    const setsOf = new Map<string, Set<string>>();
+    for (const index of rows) {
+        const [name, setName] = [nameAt(elements, index), nameAt(sets, index)];
+        if (name === "" || setName === "") continue;
+        const held = setsOf.get(name) ?? new Set<string>();
+        held.add(setName);
+        setsOf.set(name, held);
+    }
+    return setsOf;
+}
+
+/** The rows of each element that is in all of the named sets. */
+function setsTest({ element, names, exact, exclude }: SetsFilter, table: ViewTable, setsOf: Memberships): Passes {
+    const elements = readColumn(table, element);
+    const wanted = names.map((name) => name.trim());
+    return unless(exclude, (index) => {
+        const held = setsOf.get(nameAt(elements, index));
+        return held !== undefined && wanted.every((name) => held.has(name)) && (!exact || held.size === wanted.length);
+    });
+}
+
+function testOf(filter: Exclude<ViewFilter, SetsFilter>, view: ChartView, table: ViewTable): Result<Passes, string> {
     switch (filter.kind) {
         case "number":
             return numbersOf(table, filter.column).map(({ values }) => numberTest(filter, values));

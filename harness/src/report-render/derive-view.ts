@@ -19,9 +19,10 @@ import { kmEstimate, type KmEstimate } from "./km-estimate.js";
 import { deriveChart, LARGE_SCATTER_THRESHOLD, type Cell, type ChartRow, type DerivedChart, type EchartOption, type MarkSettings } from "./chart.js";
 import { SCATTER_CROWD_ROWS } from "./design.js";
 import { statisticText, toNumber, type ChartGroup } from "./figures/common.js";
+import { upsetSummary } from "./figures/upset.js";
 import { groupTests } from "./p-brackets.js";
 import type { RenderTrack } from "./types.js";
-import { MAX_FACT_GROUPS, MAX_FACT_NAMES, shortText, type ViewFacts } from "./view-facts.js";
+import { MAX_FACT_GROUPS, MAX_FACT_INTERSECTIONS, MAX_FACT_NAMES, shortText, type ViewFacts } from "./view-facts.js";
 import { drawSettings, groupHider, isInPlot, type ChartSize, type LookedChart } from "./view-look.js";
 import { allRows, cellOf, chartColumns, chartParts, chartRows, shownRows, viewTable, type ChartView, type ViewTable } from "./view-rows.js";
 import { statisticSourceRows, viewStatistics, type CalculatedChart } from "./view-statistics.js";
@@ -155,6 +156,7 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
         counted: aggregated?.facts,
         estimate: estimated?.facts,
         statistics: calculated?.facts,
+        overlap: overlapOf(view.chart, rows),
     };
     return ok({
         ...derived.value,
@@ -165,6 +167,22 @@ export function deriveView(view: ChartView, tables: ViewTables | CountedTable, s
         facts,
         countedMarks: aggregated?.rows.length,
     });
+}
+
+function overlapOf(chart: ChartView["chart"], rows: readonly ChartRow[]): ViewFacts["overlap"] {
+    if (chart.type !== "upset") return undefined;
+    // The figure drew these rows, thus the summary refuses none.
+    const { sets, intersections } = upsetSummary(rows, chart.x, chart.group)._unsafeUnwrap();
+    const sizeOf = (some: typeof intersections): number => some.reduce((sum, { size }) => sum + size, 0);
+    const shared = intersections.filter(({ members }) => members.length > 1);
+    return {
+        elements: sizeOf(intersections),
+        shared: sizeOf(shared),
+        intersections: intersections.length,
+        largestShared: shared
+            .slice(0, MAX_FACT_INTERSECTIONS)
+            .map(({ members, size }) => ({ sets: members.map((place) => shortText(sets[place]?.name ?? "")), elements: size })),
+    };
 }
 
 function statisticBlock(view: ChartView, block: ViewBlock, { encoding, facts }: CalculatedChart): ViewBlock {

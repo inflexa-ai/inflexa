@@ -370,6 +370,7 @@ function filtersOf({ filters }: ViewOf<"cells">, map: CellFacts["maps"][number],
 const columnsOfFilter = (filter: ViewFilter): string[] => {
     if (filter.kind === "rows") return [];
     if (filter.kind === "region") return [filter.region.x.column, filter.region.y.column];
+    if (filter.kind === "sets") return [filter.element, filter.set];
     return "group" in filter && filter.group !== undefined ? [filter.column, filter.group.column] : [filter.column];
 };
 

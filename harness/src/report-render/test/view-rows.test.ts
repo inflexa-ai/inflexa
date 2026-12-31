@@ -83,6 +83,51 @@ describe("the filters of a view", () => {
         expect(viewColumns(viewWith([range]))).toContain("group");
     });
 
+    describe("scenario: The elements of some sets", () => {
+        // a is in A alone, b in A and B, c in A, B, and C, d in B and C.
+        const members = ["a A", "b A", "b B ", "c A", "c B", "c C", "d B", "d C", "e "].map((pair) => ({ gene: pair.slice(0, 1), set: pair.slice(2) }));
+        const table = viewTable(["gene", "set"], members, false);
+        const chart = { type: "upset", x: "gene", group: "set" } as const;
+        const rowsOf = (...filters: NonNullable<TableInput["filters"]>) =>
+            shownRows(viewWith(filters, { chart }), table)
+                ._unsafeUnwrap()
+                .map((row) => `${members[row]?.gene ?? ""}${members[row]?.set.trim() ?? ""}`);
+        const sets = (names: string[], more: { exact?: boolean; exclude?: boolean } = {}) => ({
+            kind: "sets" as const,
+            element: "gene",
+            set: "set",
+            names,
+            ...more,
+        });
+
+        it("keeps each row of an element that is in all of them", () => {
+            expect(rowsOf(sets(["A", "B"]))).toEqual(["bA", "bB", "cA", "cB", "cC"]);
+            expect(rowsOf(sets(["A", "B"], { exact: true }))).toEqual(["bA", "bB"]);
+            expect(rowsOf(sets(["A"], { exact: true }))).toEqual(["aA"]);
+        });
+
+        it("leaves them out, and keeps an element in no set", () => {
+            expect(rowsOf(sets(["A", "B"], { exclude: true }))).toEqual(["aA", "dB", "dC", "e"]);
+        });
+
+        it("keeps the filters of other columns apart", () => {
+            const swapped = { kind: "sets" as const, element: "set", set: "gene", names: ["a"], exact: false, exclude: false };
+            expect(rowsOf(sets(["A"]), swapped, sets(["A"], { exact: true }))).toEqual(["aA"]);
+        });
+
+        it("reads the sets from the rows that pass the other filters, in each order of the filters", () => {
+            const noC = { kind: "set" as const, column: "set", values: ["C"], exclude: true };
+            const both = sets(["A", "B"], { exact: true });
+
+            expect(rowsOf(noC, both)).toEqual(["bA", "bB", "cA", "cB"]);
+            expect(rowsOf(both, noC)).toEqual(["bA", "bB", "cA", "cB"]);
+        });
+
+        it("reads its two columns", () => {
+            expect(viewColumns(viewWith([sets(["A"])])).slice(-2)).toEqual(["gene", "set"]);
+        });
+    });
+
     it("a range can remove its rows, and it keeps a row with no number", () => {
         expect(namesOf(viewWith([{ kind: "range", column: "y", from: 1, to: 4, exclude: true }]))).toEqual(["b", "c", "e"]);
     });

@@ -39,9 +39,9 @@ const rangeMembers = { column: column(), from: z.number(), to: z.number() };
 const columnRange = z.strictObject(rangeMembers).refine(isRising, RANGE_ENDS);
 /** Absent and not null, thus a rule with no group keeps the members of a filter with no group. */
 export const group = z
-    .strictObject({ column: column(), value: z.string().nullable().describe("Null is the rows with no value.") })
+    .strictObject({ column: column(), value: z.string().nullable().describe("Null: rows with no value.") })
     .optional()
-    .describe("The rows of one group of the chart.");
+    .describe("One group of the chart.");
 export const partRange = { kind: z.literal("range").describe("Both ends count."), ...rangeMembers, group };
 export const rangeRule = z.strictObject(partRange).refine(isRising, RANGE_ENDS);
 
@@ -105,6 +105,22 @@ export function isInRange(value: number, { from, to }: { readonly from: number; 
 // oxlint-disable-next-line typescript/explicit-function-return-type -- the shape of the schema is the type.
 export const valuesRule = (most: number) =>
     z.strictObject({ kind: z.literal("values"), column: column(), values: z.array(z.string()).min(1).max(most), group });
+
+/** The most sets that an UpSet chart draws. Each set takes one row of its matrix, and the rows of twelve sets hold one line of the column-export text each. */
+export const UPSET_SET_LIMIT = 12;
+
+/** The elements of an UpSet chart by the sets that hold them, thus an intersection of any size has one length. A name compares without the spaces around it. */
+export const setsMembers = {
+    kind: z.literal("sets").describe("The UpSet elements in each set of `names`."),
+    element: column(),
+    set: column(),
+    names: z
+        .array(nonEmpty)
+        .min(1)
+        .max(UPSET_SET_LIMIT)
+        .refine((names) => new Set(names.map((name) => name.trim())).size === names.length, "a set stands two times"),
+    exact: z.boolean().default(false).describe("And in no other set."),
+};
 
 /** The rows of one group of a chart. */
 export type ViewGroup = NonNullable<z.infer<typeof group>>;
