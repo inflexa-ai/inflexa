@@ -134,7 +134,7 @@ The system SHALL register `inflexa prov verify-file <path>` as a standalone offl
 
 #### Scenario: Hostile or corrupt ZIP bundle
 
-- **WHEN** a ZIP bundle has overlapping entry byte ranges, bytes that no part of the archive claims, an archive comment, entry names that are equal in lower case, an entry below the name of a file, a name with a character or a form that not each tool keeps, a flag that is not for deflate, a data descriptor, or UTF-8 (for example encryption), a stored entry with content and a data descriptor, a data descriptor with no signature, an entry that is a symbolic link or another special file, extra fields other than times, owners, the mark of a `jar` file, and one Zip64 field, a host other than DOS, Unix, NTFS, VFAT, and macOS, the name of a file that the verification asks for in another case, or exceeds archive bounds, or an entry that the verification reads has excessive compressed bytes, bad CRC-32, corrupt deflate data, bytes after its deflate stream, or data expanding past `limit` (a ZIP bomb)
+- **WHEN** a ZIP bundle has overlapping entry byte ranges, bytes that no part of the archive claims, an archive comment, entry names that are equal in lower case, an entry below the name of a file, a name with a character or a form that not each tool keeps, a flag that is not for deflate, a data descriptor, or UTF-8 (for example encryption), a stored entry with content and a data descriptor, a data descriptor with no signature, an entry that is a symbolic link or another special file, an entry of a Unix or macOS host whose Unix type is only in the low half of the attributes (also a type that matches the name), extra fields other than times, owners, the mark of a `jar` file, and one Zip64 field, a host other than DOS, Unix, NTFS, VFAT, and macOS, the name of a file that the verification asks for in another case, or exceeds archive bounds, or an entry that the verification reads has excessive compressed bytes, bad CRC-32, corrupt deflate data, bytes after its deflate stream, or data expanding past `limit` (a ZIP bomb)
 - **THEN** a corrupt, overlapping, or out-of-bounds archive fails with a clear error and exit code `1`, and an entry expanding past `limit` aborts inflation at `limit + 1` bytes and yields `LIMIT` (or `FORMAT_UNSUPPORTED` when `manifest.json` exceeds its limit), exiting `2`
 
 #### Scenario: A bundle that a usual ZIP tool packs again
@@ -164,7 +164,17 @@ The system SHALL register `inflexa prov verify-file <path>` as a standalone offl
 
 ### Requirement: Verification result type
 
-The stored-chain verification result (`prov verify`) SHALL be the kernel's discriminated union `VerifyResult` (`@inflexa-ai/prov-kernel`, re-exported from `src/types/prov.ts` — the cli defines no copy) with its variants (`valid`, `unsigned`, `tampered`, `no-key`, `empty`, `invalid-attestation`, `invalid-key`, `verify-error`). The file and bundle verification result (`prov verify-file` and TUI export verification) SHALL use the kernel's `BundleVerdict` and `bundleSummaryOf` (`confirmed`, `cannot confirm`, `failed`).
+The stored-chain verification result (`prov verify`) SHALL be the kernel's discriminated union `VerifyResult` (`@inflexa-ai/prov-kernel`, re-exported from `src/types/prov.ts` — the cli defines no copy) with these variants:
+
+- `valid`: the chain hash recomputes, and the signature verifies.
+- `unsigned`: no chain hash or no signature is stored. The recorder never stores an unsigned document, thus only an old row gives it.
+- `tampered`: the chain hash does not agree with the stored one, or the signature does not verify. `detail` names which.
+- `no-key`: a signature is stored, but no key file exists.
+- `empty`: no provenance is recorded for the analysis.
+- `verify-error`: a crypto operation failed, or the key file is damaged or cannot be read. `detail` gives the cause. A damaged key file gives this variant before each other one.
+- `invalid-attestation` and `invalid-key`: the kernel gives them only for an attestation, thus never for the stored chain.
+
+The file and bundle verification result (`prov verify-file` and TUI export verification) SHALL use the kernel's `BundleVerdict` and `bundleSummaryOf` (`confirmed`, `cannot confirm`, `failed`).
 
 #### Scenario: Each verification outcome maps to exactly one variant
 

@@ -247,7 +247,7 @@ The system SHALL register `inflexa prov verify <analysis>` under the existing `p
 
 ### Requirement: inflexa prov verify-file checks an exported provenance file
 
-The system SHALL register `inflexa prov verify-file <path>` under the existing `prov` command group that reads a provenance file and its `.sig.json` sidecar from disk, runs file-based verification, and prints the result. No database or analysis row is required. The action SHALL live in `src/modules/prov/verify.ts` and be lazy-imported from `src/cli/index.ts`.
+The system SHALL register `inflexa prov verify-file <path>` under the existing `prov` command group that checks a proof bundle or a released provenance export offline, with the options `--receipt <path>` (repeatable) and `--trust <path>`. The `prov-verify` capability owns what it reads, what it prints, and its exit codes. No database or analysis row is required. The action SHALL live in `src/modules/prov/verify.ts` and be lazy-imported from `src/cli/index.ts`.
 
 #### Scenario: Verify-file subcommand is registered
 
@@ -257,7 +257,7 @@ The system SHALL register `inflexa prov verify-file <path>` under the existing `
 #### Scenario: Verify-file runs on exported files
 
 - **WHEN** `inflexa prov verify-file ./provenance.json` is run with a valid sidecar alongside
-- **THEN** the file and sidecar are read, verification is performed, and the result is printed to stdout
+- **THEN** the file and sidecar are read, verification is performed, and the verdict is printed to stdout
 
 ### Requirement: Each action command declares its command kind
 
@@ -345,3 +345,12 @@ The root `--help` MUST list the commands under group headings, for example Analy
 
 - **WHEN** a test walks the top-level commands
 - **THEN** it fails for a command that belongs to no group
+
+### Requirement: inflexa prov key show is a standalone read
+
+The system SHALL register `inflexa prov key show` in a command group `key` under `prov`, with the kind `standalone` and the agent policy `auto`, whose one permitted option is `--json`. The `prov-signing` capability owns its behavior.
+
+#### Scenario: Key show runs with no server
+
+- **WHEN** `inflexa prov key show` runs while no server runs
+- **THEN** it prints the key of this machine and starts no server
