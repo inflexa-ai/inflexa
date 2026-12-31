@@ -15,6 +15,17 @@ export function formatIecBytes(bytes: number): string {
     return `${value.toFixed(1)} TiB`;
 }
 
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** The text of `bytes`, with a byte order mark kept, or `null` when a byte is not UTF-8. */
+export function decodeStrictUtf8(bytes: Uint8Array): string | null {
+    try {
+        return strictUtf8.decode(bytes);
+    } catch {
+        return null;
+    }
+}
+
 /**
  * The first bytes of a stream as text, and how the read ended: at the end of the stream, past the bound, or at a read
  * fault. A caller tells an output that is too large from a pipe that failed.

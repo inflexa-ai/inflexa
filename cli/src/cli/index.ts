@@ -1457,6 +1457,21 @@ export function buildProgram(): Command {
         },
     );
 
+    // Read-only: the key file is opened for a read only, and the private key is never printed. `--json` only shapes the output.
+    const provKey = prov.command("key").description("The key that signs the provenance of this machine");
+    registerAction(
+        provKey
+            .command("show")
+            .description("Show the id, the public key, and the file of the provenance signing key of this machine")
+            .option("--json", "Print the key as JSON"),
+        "standalone",
+        { kind: "auto", safeFlags: ["json"] },
+        async (options: { json?: boolean }) => {
+            const { runKeyShow } = await import("../modules/prov/verify.ts");
+            await runKeyShow(options);
+        },
+    );
+
     // Read-only: audits an exported PROV-JSON file for PHI/PII patterns and path allowlists, no database needed.
     // All three options only shape stdout or filter the read-only inspection.
     registerAction(

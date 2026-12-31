@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import type { Stats } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync, type Stats } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { isReadableBy, isWritableBy, lookAtPath, type ProcessIdentity } from "../fs.ts";
+import { isReadableBy, isWritableBy, lookAtPath, readBoundedFromHandle, readRegularFileBounded, type PositionedReader, type ProcessIdentity } from "../fs.ts";
 
 // Only the three fields that `isReadableBy` and `isWritableBy` read: constructing a real `Stats`
 // means touching the filesystem, which would test the OS rather than the class resolution.
@@ -96,5 +98,50 @@ describe("lookAtPath", () => {
         expect(await Promise.all(both)).toEqual(["there", "there"]);
         await lookAtPath("/x/hung", look);
         expect(reads).toBe(2);
+    });
+});
+
+describe("readRegularFileBounded", () => {
+    test("reads a file of more than one chunk to its end, at the bound", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "bounded-read-"));
+        try {
+            const path = join(dir, "large");
+            const bytes = Buffer.from(Array.from({ length: 200_000 }, (_, i) => i % 251));
+            writeFileSync(path, bytes);
+
+            const read = (await readRegularFileBounded(path, bytes.length))._unsafeUnwrap();
+            expect(Buffer.compare(read, bytes)).toBe(0);
+            expect((await readRegularFileBounded(path, bytes.length - 1))._unsafeUnwrapErr()).toEqual({ kind: "too_large" });
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+});
+
+describe("readBoundedFromHandle", () => {
+    const content = Buffer.from(Array.from({ length: 70_000 }, (_, i) => i % 251));
+
+    /** A file with `content` that gives at most 64 bytes for each read, and the buffers that the reads got. */
+    function shortReader(): { reader: PositionedReader; buffers: Set<Buffer> } {
+        const buffers = new Set<Buffer>();
+        const read = (buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesRead: number }> => {
+            buffers.add(buffer);
+            return Promise.resolve({ bytesRead: content.copy(buffer, offset, position, position + Math.min(length, 64)) });
+        };
+        return { reader: { read }, buffers };
+    }
+
+    test("fills one buffer with short reads, and does not keep a buffer for each of them", async () => {
+        const { reader, buffers } = shortReader();
+
+        expect(Buffer.compare(await readBoundedFromHandle(reader, 100_000), content)).toBe(0);
+        expect(buffers.size).toBe(2);
+    });
+
+    test.each([1_000, 65_536])("stops one byte above the bound of %d bytes, and takes no larger buffer", async (limit) => {
+        const { reader, buffers } = shortReader();
+
+        expect(Buffer.compare(await readBoundedFromHandle(reader, limit), content.subarray(0, limit + 1))).toBe(0);
+        expect([...buffers].reduce((sum, buffer) => sum + buffer.length, 0)).toBe(limit + 1);
     });
 });

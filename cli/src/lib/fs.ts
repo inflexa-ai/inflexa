@@ -12,7 +12,7 @@ import {
     writeFileSync,
     type Stats,
 } from "node:fs";
-import { access, lstat, mkdir, open, opendir, readlink, realpath, rename, rm, rmdir, stat, unlink, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, open, opendir, readlink, realpath, rename, rm, rmdir, stat, unlink, writeFile, type FileHandle } from "node:fs/promises";
 import { dirname } from "node:path";
 
 import { randomUUIDv7 } from "bun";
@@ -39,7 +39,7 @@ export const READ_NO_FOLLOW_FLAGS = constants.O_RDONLY | platformFlag(constants.
 
 /**
  * The flags of an open for a read that follows a top-level symbolic link (user-supplied path) while never waiting on a FIFO.
- * Windows has no such flag, thus the caller must examine the type of the open file there.
+ * Windows has no such flag. The caller must examine the type of the open file, because the open of a FIFO succeeds.
  */
 export const READ_NONBLOCK_FLAGS = constants.O_RDONLY | platformFlag(constants.O_NONBLOCK);
 
@@ -49,6 +49,81 @@ export function readFileResult(path: string, op: string): Result<string, FsError
         return ok(readFileSync(path, "utf8"));
     } catch (cause) {
         return err({ type: "io_failed", op, cause });
+    }
+}
+
+const READ_CHUNK_BYTES = 64 * 1024;
+
+/** The part of a `FileHandle` that {@link fillFromHandle} uses. */
+export type PositionedReader = { read(buffer: Buffer, offset: number, length: number, position: number): Promise<{ bytesRead: number }> };
+
+/** Read from `position` until `buffer` is full or the file ends, and give the count of the bytes. One read can give fewer. */
+export async function fillFromHandle(handle: PositionedReader, buffer: Buffer, position: number): Promise<number> {
+    let filled = 0;
+    while (filled < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, filled, buffer.length - filled, position + filled);
+        if (bytesRead === 0) break;
+        filled += bytesRead;
+    }
+    return filled;
+}
+
+/**
+ * Read up to `limit + 1` bytes from an already-open regular-file handle, starting at byte 0.
+ * Stops as soon as `limit + 1` bytes are observed so a growing file cannot exceed the bound.
+ */
+export async function readBoundedFromHandle(handle: PositionedReader, limit: number): Promise<Uint8Array> {
+    const target = limit + 1;
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    while (total < target) {
+        const buf = Buffer.allocUnsafe(Math.min(READ_CHUNK_BYTES, target - total));
+        const filled = await fillFromHandle(handle, buf, total);
+        chunks.push(buf.subarray(0, filled));
+        total += filled;
+        if (filled < buf.length) break;
+    }
+    return Buffer.concat(chunks, total);
+}
+
+/** Close a handle that was only read. A failure of the close changes nothing for the caller. */
+export async function closeQuietly(handle: FileHandle): Promise<void> {
+    try {
+        await handle.close();
+    } catch {
+        // A read-only handle has no data to lose.
+    }
+}
+
+/**
+ * Why {@link readRegularFileBounded} gives no bytes. `absent` is ENOENT or ENOTDIR, which the code of `cause` tells apart. A
+ * link that leads nowhere is also ENOENT: a caller that must refuse such a link asks {@link isLink}.
+ */
+export type BoundedReadError = { kind: "absent"; cause: unknown } | { kind: "not_file" } | { kind: "too_large" } | { kind: "io"; cause: unknown };
+
+/**
+ * Open a top-level user-supplied regular file (following a symbolic link on any segment,
+ * never blocking on a FIFO) of at most `limit` bytes. Returns `too_large` with no read when
+ * `stats.size > limit`, and after `limit + 1` bytes when the file grows past `limit`.
+ */
+export async function readRegularFileBounded(path: string, limit: number): Promise<Result<Uint8Array, BoundedReadError>> {
+    let handle: FileHandle;
+    try {
+        handle = await open(path, READ_NONBLOCK_FLAGS);
+    } catch (cause) {
+        return isAbsence(cause) ? err({ kind: "absent", cause }) : err({ kind: "io", cause });
+    }
+    try {
+        const info = await handle.stat();
+        if (!info.isFile()) return err({ kind: "not_file" });
+        if (info.size > limit) return err({ kind: "too_large" });
+        const bytes = await readBoundedFromHandle(handle, limit);
+        if (bytes.length > limit) return err({ kind: "too_large" });
+        return ok(bytes);
+    } catch (cause) {
+        return err({ kind: "io", cause });
+    } finally {
+        await closeQuietly(handle);
     }
 }
 

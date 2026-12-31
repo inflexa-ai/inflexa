@@ -1,11 +1,20 @@
-import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, linkSync, mkdirSync, openSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomUUIDv7 } from "bun";
 import { type Result, ResultAsync, err, errAsync, ok, okAsync } from "neverthrow";
 import { z } from "zod";
-import { importPrivateKeyJwk, importPublicKeyJwk, signHexDigest, verifyHexDigest, type ProvSigningError } from "@inflexa-ai/prov-kernel";
-import { env } from "../../lib/env.ts";
-import { errnoCode, syncFolder } from "../../lib/fs.ts";
+import {
+    importPrivateKeyJwk,
+    importPublicKeyJwk,
+    publicKeySchema,
+    signHexDigest,
+    verifyHexDigest,
+    type Ed25519PublicJwk,
+    type ProvSigningError,
+} from "@inflexa-ai/prov-kernel";
+import { decodeStrictUtf8 } from "../../lib/bytes.ts";
+import { env, visibleRow } from "../../lib/env.ts";
+import { errnoCode, isLink, readRegularFileBounded, syncFolder, type BoundedReadError } from "../../lib/fs.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
 import { getLogger } from "../../lib/log.ts";
 
@@ -25,8 +34,14 @@ import { getLogger } from "../../lib/log.ts";
 
 const log = getLogger("prov:signing");
 
-/** The on-disk JWK keypair shape. A JWK is a loose object, whose members the kernel import checks. */
-const storedKeypairSchema = z.object({ publicKey: unknownRecordSchema, privateKey: unknownRecordSchema });
+/** The largest key file that {@link readKeypair} accepts. */
+export const MAX_KEY_FILE_BYTES = 64 * 1024;
+
+/**
+ * The on-disk JWK keypair shape. The public key obeys the rules of the provenance log: WebCrypto also imports a second
+ * text of one key, and such a key has an id that no verifier accepts. The kernel import checks the private JWK.
+ */
+const storedKeypairSchema = z.object({ publicKey: publicKeySchema, privateKey: unknownRecordSchema });
 
 type StoredKeypair = z.infer<typeof storedKeypairSchema>;
 
@@ -34,14 +49,15 @@ type StoredKeypair = z.infer<typeof storedKeypairSchema>;
 export type DamagedKeyError = Extract<ProvSigningError, { type: "keypair_corrupt" }>;
 
 /** In-memory imported keypair — cached for the process lifetime to avoid re-importing on every flush. */
-export type ImportedKeypair = { publicKey: CryptoKey; privateKey: CryptoKey };
+export type ImportedKeypair = { publicKey: CryptoKey; privateKey: CryptoKey; publicJwk: Ed25519PublicJwk };
 
 let cached: ImportedKeypair | null = null;
 
 /** Resolve the keypair file path — tests override via `keyPathOverride`; production uses `env.provKeyPath`. */
 let keyPathOverride: string | null = null;
 
-function keyPath(): string {
+/** Where the key file of this machine is, or will be. */
+export function keyPath(): string {
     return keyPathOverride ?? env.provKeyPath;
 }
 
@@ -53,7 +69,7 @@ async function generateKeypair(): Promise<CryptoKeyPair> {
 
 async function exportKeypair(kp: CryptoKeyPair): Promise<StoredKeypair> {
     const [publicKey, privateKey] = await Promise.all([crypto.subtle.exportKey("jwk", kp.publicKey), crypto.subtle.exportKey("jwk", kp.privateKey)]);
-    return { publicKey: { ...publicKey }, privateKey: { ...privateKey } };
+    return storedKeypairSchema.parse({ publicKey, privateKey });
 }
 
 const PROBE_DIGEST = "00".repeat(32);
@@ -67,32 +83,56 @@ function importKeypair(stored: StoredKeypair): ResultAsync<ImportedKeypair, Dama
             .andThen(([publicKey, privateKey]) =>
                 signHexDigest(privateKey, PROBE_DIGEST)
                     .andThen((signature) => verifyHexDigest(publicKey, signature, PROBE_DIGEST))
-                    .map((matches): ImportedKeypair | null => (matches ? { publicKey, privateKey } : null)),
+                    .map((matches): ImportedKeypair | null => (matches ? { publicKey, privateKey, publicJwk: stored.publicKey } : null)),
             )
             .mapErr((cause): DamagedKeyError => ({ type: "keypair_corrupt", cause }))
             .andThen((keypair) => (keypair === null ? errAsync<ImportedKeypair, DamagedKeyError>({ type: "keypair_corrupt" }) : okAsync(keypair)))
     );
 }
 
+/** `null` when no file has the name of the key file. Each other failure of its read is a damaged key. */
+function absentOrDamaged(error: BoundedReadError): ResultAsync<null, DamagedKeyError> {
+    switch (error.kind) {
+        case "not_file":
+            return errAsync({ type: "keypair_corrupt", cause: "it is not a regular file" });
+        case "too_large":
+            return errAsync({ type: "keypair_corrupt", cause: `it is larger than ${String(MAX_KEY_FILE_BYTES)} bytes` });
+        case "io":
+            return errAsync({ type: "keypair_corrupt", cause: error.cause });
+        case "absent": {
+            const damaged: DamagedKeyError = { type: "keypair_corrupt", cause: error.cause };
+            // ENOTDIR: a file has the name of the folder.
+            if (errnoCode(error.cause) !== "ENOENT") return errAsync(damaged);
+            // A link that leads nowhere gives ENOENT too, and it is a key file that went away.
+            return isLink(keyPath(), "examine the provenance signing key")
+                .mapErr(({ cause }): DamagedKeyError => ({ type: "keypair_corrupt", cause }))
+                .andThen((link) => (link ? err(damaged) : ok(null)));
+        }
+        default: {
+            const exhaustive: never = error;
+            throw new Error(`unhandled BoundedReadError: ${JSON.stringify(exhaustive)}`);
+        }
+    }
+}
+
 /** The one read of the key file. `null` only when no file exists; a good pair is cached for the process lifetime. */
 function readKeypair(): ResultAsync<ImportedKeypair | null, DamagedKeyError> {
     if (cached) return okAsync(cached);
-    let text: string;
-    try {
-        text = readFileSync(keyPath(), "utf-8");
-    } catch (cause) {
-        return errnoCode(cause) === "ENOENT" ? okAsync(null) : errAsync({ type: "keypair_corrupt", cause });
-    }
-    const stored = JSON.parseWith(text, storedKeypairSchema);
-    if (stored === null) return errAsync({ type: "keypair_corrupt" });
-    return importKeypair(stored).map((keypair) => (cached = keypair));
+    return new ResultAsync(readRegularFileBounded(keyPath(), MAX_KEY_FILE_BYTES)).orElse(absentOrDamaged).andThen((bytes) => {
+        if (bytes === null) return okAsync(null);
+        const text = decodeStrictUtf8(bytes);
+        const stored = text === null ? null : JSON.parseWith(text, storedKeypairSchema);
+        if (stored === null) return errAsync<ImportedKeypair, DamagedKeyError>({ type: "keypair_corrupt" });
+        return importKeypair(stored).map((keypair) => (cached = keypair));
+    });
 }
 
 /** What the person reads about a {@link DamagedKeyError}: the file, the effect, and the remedy. */
 export function damagedKeyMessage(error: DamagedKeyError): string {
     const code = errnoCode(error.cause);
+    const detail = typeof error.cause === "string" ? `: ${error.cause}` : "";
     return (
-        `The provenance signing key ${keyPath()} ${code === undefined ? "is damaged" : `cannot be read (${code})`}. ` +
+        `The provenance signing key ${visibleRow(keyPath())} ${code === undefined ? `is damaged${detail}` : `cannot be read (${code})`}. ` +
         "Your analyses continue, but their provenance is not saved until you repair the key. " +
         "Repair it before inflexa stops, because the unsaved provenance is only in memory. " +
         "Restore the file from a backup, or correct its permissions. " +
@@ -152,9 +192,10 @@ export async function loadOrGenerateKeypair(): Promise<Result<ImportedKeypair, P
 
     try {
         const kp = await generateKeypair();
-        if (writeKeypairFileExclusive(await exportKeypair(kp)) === "created") {
+        const stored = await exportKeypair(kp);
+        if (writeKeypairFileExclusive(stored) === "created") {
             log.info("generated provenance signing keypair");
-            cached = { publicKey: kp.publicKey, privateKey: kp.privateKey };
+            cached = { publicKey: kp.publicKey, privateKey: kp.privateKey, publicJwk: stored.publicKey };
             return ok(cached);
         }
     } catch (cause) {
@@ -170,6 +211,11 @@ export async function loadOrGenerateKeypair(): Promise<Result<ImportedKeypair, P
 /** Load only the public key, for a verification. `null` when no key file exists; it never makes one. */
 export function loadPublicKey(): ResultAsync<CryptoKey | null, DamagedKeyError> {
     return readKeypair().map((keypair) => keypair?.publicKey ?? null);
+}
+
+/** {@link loadPublicKey}, as the public JWK that names the key in the provenance log. */
+export function loadPublicJwk(): ResultAsync<Ed25519PublicJwk | null, DamagedKeyError> {
+    return readKeypair().map((keypair) => keypair?.publicJwk ?? null);
 }
 
 /** Reset the cached keypair and optionally override the key path — test-only. */
