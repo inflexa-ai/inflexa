@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
+import { readToolCallRecord, withToolCallRecord } from "../../define-tool.js";
 import { createRenderTemplateTool, renderTemplateFiles } from "../render-template.js";
 import { EMPTY_PROJECT_VIEW } from "../../../workspace/project-view.js";
 import { diskReads } from "../../../workspace/__fixtures__/read-access.js";
@@ -81,11 +82,11 @@ describe("render_template", () => {
         await writeFile(join(root, "templates", "my-deseq2", "run.R"), RUN_R);
         await writeFile(join(root, "templates", "my-deseq2", "lib", "helpers.R"), "helper <- function() 1\n");
 
-        const out = (
+        const out: unknown = (
             await createRenderTemplateTool(fs).execute({ path: "templates/my-deseq2", slots: { counts_path: "/a/counts.csv" } }, makeToolContext().ctx)
         )._unsafeUnwrap();
 
-        expect(out).toEqual({
+        const shown = {
             status: "rendered",
             language: "R",
             entrypoint: "run.R",
@@ -95,7 +96,8 @@ describe("render_template", () => {
                 { name: "counts_path", value: "/a/counts.csv", source: "caller" },
                 { name: "alpha", value: 0.05, source: "default" },
             ],
-        });
+        };
+        expect(out).toEqual(withToolCallRecord(shown, readToolCallRecord(out)));
     });
 
     it("gives an error for a path that is not a directory of the analysis", async () => {

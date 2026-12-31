@@ -26,20 +26,21 @@ export type CallOfTool = Pick<ToolContext, "invocationId" | "by" | "session" | "
 export function turnCallOf(ctx: CallOfTool): TurnCall {
     const { analysisId, threadId } = analysisScopeOf(ctx.session.scope);
     if (ctx.turn === undefined) throw new Error("a fact of a call needs the turn of its loop");
-    if (threadId === undefined) throw new Error("a fact of a call needs the thread of its session");
+    const runId = ctx.session.runFrame?.runId ?? null;
     const { turnId, atMs } = ctx.turn;
     const { model, askedModel } = ctx.by;
-    return {
+    const common = {
         analysisId,
-        threadId,
         turnId,
-        runId: ctx.session.runFrame?.runId ?? null,
         callId: ctx.invocationId,
         atMs,
         userId: ctx.session.identity.user,
         model,
         askedModel,
     };
+    if (runId !== null) return { ...common, threadId, runId };
+    if (threadId === undefined) throw new Error("a fact of a call needs the thread of its session");
+    return { ...common, threadId, runId };
 }
 
 /** A call of a tool that a step can have too. */

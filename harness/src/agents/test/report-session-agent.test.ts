@@ -18,6 +18,7 @@ import type { ThreadStore } from "../../memory/thread-store.js";
 import type { ReportSessionStateStore } from "../../state/report-session-state.js";
 import type { ReportVersionStore } from "../../state/report-versions.js";
 import type { ReportSessionStateGateway } from "../../tools/report-authoring/authoring-tools.js";
+import { unlistedToolsOf } from "../../tools/__fixtures__/reads.js";
 import { makeFakeWorkspaceFs } from "../sandbox/__fixtures__/deps.js";
 import type { AgentCatalog } from "../../catalog/types.js";
 
@@ -117,6 +118,10 @@ describe("createReportSessionAgent", () => {
         // A full session drives more small tool calls than a conversation turn,
         // thus the cap matches the report runner (REPORT_AGENT_MAX_STEPS).
         expect(agent.maxIterations).toBe(200);
+    });
+
+    test("has no tool that nobody listed as one that gives the content of a file or none", async () => {
+        expect(unlistedToolsOf(await buildAgent({ put: () => okAsync(undefined), get: () => okAsync(null) }))).toEqual([]);
     });
 
     test("asks for one tool call for each reply on each request of the conversation", async () => {

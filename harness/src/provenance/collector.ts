@@ -72,6 +72,8 @@ export type ToolReadAct = {
     /** What the host said when the tool read the file. `null` in a record from before the log. */
     readonly version: string | null;
     readonly size: number | null;
+    /** The SHA-256 of the whole file. `null` when the tool did not have each byte of it. */
+    readonly digest: string | null;
 };
 
 export type StepAct = ToolWriteAct | CommandAct | ToolReadAct;

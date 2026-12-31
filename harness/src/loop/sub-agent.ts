@@ -48,7 +48,10 @@ import type { LoopOptions } from "./run-loop.js";
 import { credentialGuard, currentRootTurn, liveAuth, liveIdentity, turnCredentials, withRootTurn } from "./turn-credentials.js";
 
 /** The options of the loop of a sub-agent that the place where it runs decides. */
-export type SubAgentLoopOptions = Pick<LoopOptions, "signal" | "emit" | "toolWriter" | "invocationId" | "turnUsage" | "modelMiddleware" | "pause">;
+export type SubAgentLoopOptions = Pick<
+    LoopOptions,
+    "signal" | "emit" | "toolWriter" | "invocationId" | "turnUsage" | "modelMiddleware" | "pause" | "turnFiles"
+>;
 
 /** One call of a sub-agent, as its body sees it. */
 export type SubAgentCall<P> = {

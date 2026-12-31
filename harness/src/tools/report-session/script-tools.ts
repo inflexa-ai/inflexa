@@ -12,6 +12,8 @@
  * back, and it emits the derivation again.
  */
 
+import type { Stats } from "node:fs";
+import { lstat } from "node:fs/promises";
 import { join } from "node:path";
 
 import { ok, err, type Result } from "neverthrow";
@@ -20,6 +22,8 @@ import { z } from "zod";
 import { analysisScopeOf, type AgentSession } from "../../auth/types.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { computeSha256 } from "../../lib/fs-helpers.js";
+import { tryFs } from "../../lib/fs-result.js";
+import { unwrapOrThrow } from "../../lib/result.js";
 import type { Logger } from "../../lib/logger.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../../provenance/seam.js";
 import type { WritingTool } from "../../provenance/turn-call.js";
@@ -27,9 +31,27 @@ import { snapshotEntry } from "../../report-model/reference-resolver.js";
 import type { DerivationRecord, DerivationSource, ReportSessionStateStore } from "../../state/report-session-state.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { isSafeId, reportSessionDerivedDir, reportSessionDir, type ResolveWorkspaceRoot } from "../../workspace/paths.js";
-import { defineTool, withToolCallRecord, type Tool, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
+import { Sha256Schema } from "../../provenance/file-name.js";
+import {
+    defineTool,
+    withCallRecordOnFailure,
+    withToolCallRecord,
+    type Tool,
+    type ToolContext,
+    type ToolError,
+    type WithToolCallRecord,
+} from "../define-tool.js";
+import { recordingReads } from "../lib/call-reads.js";
 import { openReportThread, type ReportSessionStateGateway } from "../report-authoring/authoring-tools.js";
-import { ReadTableOutputSchema, readTableRows, rowsText, TABLE_CELL_BUDGET, tableFileName, type ScriptFileEffect } from "../script/file-tools.js";
+import {
+    ReadTableOutputSchema,
+    readTableRows,
+    rowsText,
+    TABLE_CELL_BUDGET,
+    tableFileName,
+    type ScriptFileEffect,
+    type WithReads,
+} from "../script/file-tools.js";
 import { DERIVED_FILE_CAP_BYTES } from "../script/scratch.js";
 import { confinedWrite } from "../workspace/mutator.js";
 import { syncWrittenFile, type SyncSessionFile } from "../../workspace/session-files.js";
@@ -56,18 +78,15 @@ const readTableInput = z.object({
     limit: z.number().int().min(1).optional().describe("The most rows to read. Absent: each row from `offset`."),
 });
 
-type ReadTableOutput = WithToolCallRecord<
-    {
-        readonly path: string;
-        readonly columns: readonly string[];
-        readonly rowCount: number;
-        readonly totalRows: number;
-        readonly rows: readonly Record<string, string | number>[];
-    },
-    ScriptFileEffect
->;
+type ReadTableOutput = {
+    readonly path: string;
+    readonly columns: readonly string[];
+    readonly rowCount: number;
+    readonly totalRows: number;
+    readonly rows: readonly Record<string, string | number>[];
+};
 
-function createReadTableTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeof readTableInput>, ReadTableOutput> {
+function createReadTableTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeof readTableInput>, WithReads<ReadTableOutput>> {
     return defineTool({
         id: "read_table",
         concurrent: true,
@@ -81,26 +100,29 @@ function createReadTableTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeof r
         view: "none",
         describeCall: ({ path }) => path,
         describeResult: (_input, result) => `${String(result.rowCount)} rows`,
-        execute: async ({ path, columns, offset, limit }, ctx): Promise<Result<ReadTableOutput, ToolError>> => {
-            const opened = await openReportThread(deps.gateway, ctx.session);
-            if (opened.isErr()) return refused(opened.error.detail);
-            const entry = snapshotEntry(opened.value.state.snapshot, path);
-            if (entry === undefined) return refused(`the pinned evidence of this session holds no artifact at ${path}; list_pinned_artifacts gives the paths`);
-            const table = await readTableRows({
-                workspaceFs: deps.workspaceFs,
-                session: ctx.session,
-                path,
-                columns,
-                offset,
-                limit,
-                tooLarge: "a larger table does not derive",
-                signal: ctx.signal,
-            });
-            if (table.isErr()) return refused(table.error);
-            const { hash, size, rows, totalRows } = table.value;
-            if (hash !== entry.hash) return refused(`${path} changed after the session pinned it, thus its bytes are not the evidence of this session`);
-            return ok(withToolCallRecord({ path, columns: table.value.columns, rowCount: rows.length, totalRows, rows }, { reads: [{ path, hash, size }] }));
-        },
+        execute: ({ path, columns, offset, limit }, ctx) =>
+            recordingReads(async (onRead): Promise<Result<ReadTableOutput, ToolError>> => {
+                const opened = await openReportThread(deps.gateway, ctx.session);
+                if (opened.isErr()) return refused(opened.error.detail);
+                const entry = snapshotEntry(opened.value.state.snapshot, path);
+                if (entry === undefined)
+                    return refused(`the pinned evidence of this session holds no artifact at ${path}; list_pinned_artifacts gives the paths`);
+                const table = await readTableRows({
+                    workspaceFs: deps.workspaceFs,
+                    session: ctx.session,
+                    path,
+                    columns,
+                    offset,
+                    limit,
+                    tooLarge: "a larger table does not derive",
+                    onRead,
+                    signal: ctx.signal,
+                });
+                if (table.isErr()) return refused(table.error);
+                const { hash, rows, totalRows } = table.value;
+                if (hash !== entry.hash) return refused(`${path} changed after the session pinned it, thus its bytes are not the evidence of this session`);
+                return ok({ path, columns: table.value.columns, rowCount: rows.length, totalRows, rows });
+            }),
     });
 }
 
@@ -121,11 +143,9 @@ const DerivedOutputSchema = z.object({ path: z.string(), hash: z.string(), colum
 
 type DerivedOutput = WithToolCallRecord<{ readonly path: string; readonly hash: string; readonly columns: readonly string[] }, ScriptFileEffect>;
 
-function derivedOutput(record: DerivationRecord, size: number, columns: readonly string[]): DerivedOutput {
-    return withToolCallRecord(
-        { path: record.outputPath, hash: record.outputHash, columns },
-        { writes: [{ path: record.outputPath, hash: record.outputHash, size }] },
-    );
+/** `size` is the size of the recorded file. Absent: the file is not there. */
+function effectOf({ outputPath, outputHash }: DerivationRecord, size: number | undefined): ScriptFileEffect {
+    return { writes: size === undefined ? [] : [{ path: outputPath, hash: Sha256Schema.parse(outputHash), size }] };
 }
 
 function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeof writeDerivedInput>, DerivedOutput> {
@@ -182,8 +202,15 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
             if (recorded !== undefined) {
                 observeDerived(threadId, ctx, recorded);
                 const recordedBytes = Buffer.from(rowsText(name, rows) ?? "", "utf8");
-                if (computeSha256(recordedBytes) === recorded.outputHash) await notifyDerived(ctx.session, threadId, recorded, recordedBytes);
-                return ok(derivedOutput(recorded, recordedBytes.length, columns));
+                const again = { path: recorded.outputPath, hash: recorded.outputHash, columns };
+                if (computeSha256(recordedBytes) === recorded.outputHash) {
+                    await notifyDerived(ctx.session, threadId, recorded, recordedBytes);
+                    return ok(withToolCallRecord(again, effectOf(recorded, recordedBytes.length)));
+                }
+                // The rows of this run differ from the recorded ones, thus the size comes from the recorded file.
+                const file = join(await deps.resolveWorkspaceRoot(analysisId), recorded.outputPath);
+                const stats = unwrapOrThrow(await tryFs<Stats | null>("report.statDerived", () => lstat(file), { path: file, onAbsent: () => null }));
+                return ok(withToolCallRecord(again, effectOf(recorded, stats?.size)));
             }
 
             if (!isSafeId(name)) return refused("the name is one file name, with no directory, no separator, and no traversal");
@@ -227,16 +254,20 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
                 scriptName: ctx.script.description,
                 toolCallId: ctx.invocationId,
             };
+            // The table is on the disk from here, thus a failure names it too.
+            const effect = effectOf(record, landed.bytes.length);
+            const failed = (failure: ToolError): Result<never, ToolError> => err(withCallRecordOnFailure(failure, effect));
             const appended = await deps.derivations.appendDerivation(threadId, record);
             if (appended.isErr()) {
                 logger.error("the derivation record did not land", { threadId, ...logger.errorFields(appended.error.cause) });
-                return err({ error: "the derivation record did not land, thus the table is not evidence of this session", retryable: true });
+                return failed({ error: "the derivation record did not land, thus the table is not evidence of this session", retryable: true });
             }
-            if (appended.value === "duplicate") return refused(`another turn recorded ${outputPath} first, thus this table takes a new name`);
-            if (appended.value === "absent") return refused("no report session state row exists to hold the derivation");
+            if (appended.value === "duplicate")
+                return failed({ error: `another turn recorded ${outputPath} first, thus this table takes a new name`, retryable: false });
+            if (appended.value === "absent") return failed({ error: "no report session state row exists to hold the derivation", retryable: false });
             observeDerived(threadId, ctx, record);
             await notifyDerived(ctx.session, threadId, record, landed.bytes);
-            return ok(derivedOutput(record, landed.bytes.length, columns));
+            return ok(withToolCallRecord({ path: record.outputPath, hash: record.outputHash, columns }, effect));
         },
     });
 }

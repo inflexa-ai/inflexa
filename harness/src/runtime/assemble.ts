@@ -82,6 +82,7 @@ import { configureHostWorkers } from "../lib/host-workers.js";
 import type { ReferenceResolver, ReportResolverScope } from "../report-model/reference-resolver.js";
 import { createReportVersionStore } from "../state/report-versions.js";
 import { createToolOutputStore } from "../state/tool-outputs.js";
+import { createTurnFiles } from "../execution/turn-files.js";
 import type { ProvFactKeeper } from "../provenance/recorder.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
 import { createNameSessionFiles, withSessionItems, type SyncSessionFile } from "../workspace/session-files.js";
@@ -549,7 +550,16 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps, provRecorder?: ProvFa
             run: runSession === undefined ? undefined : { session: runSession, authorizer: conversation.runAuthorizer },
             logger: conversation.logger,
         });
-    const registerPausingSubAgent: SubAgentRegistrar = (name, body, options) => registerSubAgent(name, body, subAgentPauses, options);
+    const turnFiles =
+        provRecorder &&
+        createTurnFiles({
+            provRecorder,
+            readAccess: conversation.workspaceFs.readAccess,
+            pool: conversation.pool,
+            logger: conversation.logger ?? createNoopLogger(),
+        });
+    const registerChild: SubAgentRegistrar = (name, body, options) =>
+        registerSubAgent(name, (call) => body({ ...call, loop: { ...call.loop, turnFiles } }), subAgentPauses, options);
 
     // One sandbox module for each runtime: one budget, one lease object, and one reconciler.
     const leases = createSandboxLeases({
@@ -657,6 +667,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps, provRecorder?: ProvFa
         toolOutputStore,
         scriptRuntime: conversation.scriptRuntime,
         usageRecorder,
+        turnFiles,
         syncSessionFile,
         logger: conversation.logger,
         pauseOf: (run, emit) =>
@@ -718,7 +729,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps, provRecorder?: ProvFa
         provRecorder,
         syncSessionFile,
         nameSessionFiles,
-        registerSubAgent: registerPausingSubAgent,
+        registerSubAgent: registerChild,
         downloads,
         inbox: { kinds: inboxKinds, watches: threadWatches },
         instances,
@@ -766,6 +777,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps, provRecorder?: ProvFa
         makeResolver: makeReportResolver,
         resolveAsset: resolveReportAsset,
         provenance: deps.provenance,
+        provRecorder,
         syncSessionFile,
         nameSessionFiles,
         logger: conversation.logger,
@@ -806,6 +818,7 @@ export function assembleCoreRuntime(deps: CoreRuntimeDeps, provRecorder?: ProvFa
         provider: conversation.provider,
         observer: conversation.observer,
         usageRecorder,
+        turnFiles,
         askGateway,
         credentialFor: deps.credentialFor,
         onTurnStarted: deps.onTurnStarted,

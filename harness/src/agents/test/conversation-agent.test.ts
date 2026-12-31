@@ -7,6 +7,8 @@ import { ok, okAsync } from "neverthrow";
 import { z } from "zod";
 import { Pool } from "pg";
 
+import { UNUSED_INSTANCES } from "../__fixtures__/instances.js";
+import { unlistedToolsOf } from "../../tools/__fixtures__/reads.js";
 import { EMPTY_TOOL_OUTPUT_STORE } from "../../tools/__fixtures__/tool-outputs.js";
 import { resolveReportAssetFromInstallation } from "../../report-render/asset-lookup.js";
 import { createConversationAgent, CONVERSATION_AGENT_ID, type ConversationAgentDeps, type HostToolTurn } from "../conversation-agent.js";
@@ -131,6 +133,18 @@ describe("createConversationAgent", () => {
             "measure_genome",
             "measure_volume",
         ]);
+    });
+
+    test("has no tool that nobody listed as one that gives the content of a file or none", async () => {
+        const watches = { watch: () => Promise.reject(new Error("not used at composition time")) };
+        const deps = {
+            ...makeAgentDeps(),
+            askDataReader: () => okAsync({}),
+            downloads: UNUSED_DOWNLOADS,
+            instances: UNUSED_INSTANCES,
+            inbox: { kinds: defaultKindRegistry(), watches },
+        };
+        expect(unlistedToolsOf(await createConversationAgent(deps).forTurn(testTurnScope()))).toEqual([]);
     });
 
     test("has download only when the host binds a download folder", async () => {

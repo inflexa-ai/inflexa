@@ -19,8 +19,8 @@ import { z } from "zod";
 
 import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { unwrapOrThrow } from "../../lib/result.js";
-import type { WorkspaceRead, WorkspaceReadLineage, WorkspaceReadRecord } from "../../provenance/workspace-reads.js";
-import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import { type WorkspaceRead, type WorkspaceReadLineage, workspaceReadOf, type WorkspaceReadRecord } from "../../provenance/workspace-reads.js";
+import { readPartOf, type WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { FromAnalysis, ReadableFile } from "../../workspace/read-access.js";
 
 const DEFAULT_MAX_MATCHES = 50;
@@ -169,7 +169,7 @@ export function createGrepTool(
                     if (!regex.test(line)) continue;
                     matches.push({ file, line: index + 1, preview: cutText(line, DEFAULT_MAX_MATCH_BYTES) });
                 }
-                if (matches.length > before && lineage !== undefined) reads.push(lineage.readOf({ target, version, size }, whole ? bytes : null));
+                if (matches.length > before) reads.push(workspaceReadOf({ target, version, size, part: readPartOf(bytes, 0, size) }, whole));
             }
 
             /** The next files inside the limits, or the limit that stops the search. */

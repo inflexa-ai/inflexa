@@ -41,6 +41,7 @@ import { createNoopUsageRecorder } from "../billing/noop-usage-recorder.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import type { CompactionPart, ModelRefusal } from "../contracts/chat-parts.js";
 import type { TokenUsageRollup } from "../contracts/usage.js";
+import type { TurnFiles } from "../execution/turn-files.js";
 import { createNoopLogger } from "../lib/console-logger.js";
 import type { LogFields, Logger } from "../lib/logger.js";
 import { toThrowable } from "../lib/result.js";
@@ -240,6 +241,8 @@ export type LoopOptions = {
     readonly usageRecorder?: UsageRecorder;
     /** Keeps the text of each cut tool result. A run with no store cuts, and it keeps nothing. */
     readonly toolOutputStore?: ToolOutputStore;
+    /** Keeps the files that the calls of a turn read, for the provenance log. A step gives none, because its collector has its reads. */
+    readonly turnFiles?: TurnFiles;
     /**
      * The turn's usage accumulator, supplied by whatever ran this loop as part of a larger turn (a
      * sub-agent-running tool passes `ctx.turnUsage`). A run that receives none creates its own and is
@@ -585,7 +588,7 @@ type Conversation = {
  * The agent with the `run_script` tool over its script tools, after its own tools. The tool is a pure function of
  * the script tools, thus each request of a conversation declares the same tool, and the prompt cache holds.
  */
-export function withRunScript(agent: AgentDefinition, logger?: Logger): AgentDefinition {
+export function withRunScript(agent: AgentDefinition, logger?: Logger, turnFiles?: TurnFiles): AgentDefinition {
     const scriptTools = agent.scriptTools ?? [];
     if (scriptTools.length === 0) return agent;
     const asking = scriptTools.find((tool) => tool.approval !== undefined || tool.startsWorkflow === true);
@@ -596,7 +599,10 @@ export function withRunScript(agent: AgentDefinition, logger?: Logger): AgentDef
     if (quiet !== undefined) throw new Error(`the script tool ${quiet.id} of agent ${agent.id} is quiet, but a script shows each of its calls`);
     return {
         ...agent,
-        tools: [...agent.tools, createRunScriptTool(scriptTools, agent.scriptRuntime, { scratch: agent.scriptScratch, logger, isFatal: isFatalToolError })],
+        tools: [
+            ...agent.tools,
+            createRunScriptTool(scriptTools, agent.scriptRuntime, { scratch: agent.scriptScratch, logger, isFatal: isFatalToolError, turnFiles }),
+        ],
     };
 }
 
@@ -611,7 +617,7 @@ function openConversation(
     opts: LoopOptions,
     metricAgentId: string,
 ): Conversation {
-    const agent = withRunScript(declared, opts.logger);
+    const agent = withRunScript(declared, opts.logger, opts.turnFiles);
     const { provider, emit } = opts;
     if (agent.tools.length > 0 && !provider.capabilities.toolCalling) {
         throw new Error(`Provider/model cannot run tool-required agent "${agent.id}"`);
@@ -1142,6 +1148,7 @@ async function runSeries(
         answeredByOf,
         turnId: DBOS.workflowID,
         capabilities: active.capabilities,
+        turnFiles: opts.turnFiles,
         // Only the read tool of the agent can read a kept text, thus an agent without it keeps nothing.
         store: agent.tools.some((tool) => tool.id === READ_TOOL_OUTPUT_TOOL_ID) ? opts.toolOutputStore : undefined,
         invocationId: opts.invocationId,

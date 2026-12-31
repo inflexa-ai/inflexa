@@ -19,7 +19,7 @@ import { createShowTool } from "../display/show.js";
 import { createRecallMemoryTool, createRememberTool } from "../memory/index.js";
 import { createPlannerRole } from "../research/generate-plan.js";
 import { createAgentTools } from "../agents.js";
-import type { AgentInstances } from "../../agents/instances.js";
+import { UNUSED_INSTANCES } from "../../agents/__fixtures__/instances.js";
 import { createCallLock } from "../../loop/call-lock.js";
 import { createInspectDataProfileTool } from "../research/inspect-data-profile.js";
 import { createInspectRunTool } from "../research/inspect-run.js";
@@ -80,25 +80,6 @@ const notDrivenEmbedding: EmbeddingProvider = {
 };
 
 const notDrivenServices: CatalogServices = testCatalogServices(createInMemoryCatalog());
-
-const notDriven = (name: string) => (): never => {
-    throw new Error(`describeCall reached AgentInstances.${name}`);
-};
-
-/** Instances that a describe hook never reaches: each method throws. */
-const notDrivenInstances: AgentInstances = {
-    start: notDriven("start"),
-    resolve: notDriven("resolve"),
-    send: notDriven("send"),
-    instancesOf: notDriven("instancesOf"),
-    beginTurn: notDriven("beginTurn"),
-    historyOf: notDriven("historyOf"),
-    endTurn: notDriven("endTurn"),
-    releaseTurn: notDriven("releaseTurn"),
-    toolsFor: notDriven("toolsFor"),
-    refuseUnknown: notDriven("refuseUnknown"),
-    inboxOf: notDriven("inboxOf"),
-};
 
 const notDrivenLauncher: RunLauncher = {
     launchWith: () => refuse("runLauncher.launchWith"),
@@ -256,7 +237,7 @@ describe("describeCall — conversation roster", () => {
             },
             inProcessSubAgent,
         );
-        const instances = { instances: notDrivenInstances, pool: new Pool() };
+        const instances = { instances: UNUSED_INSTANCES, pool: new Pool() };
         const [start, send] = createAgentTools({ roles: [planner], instances, order: createCallLock() });
         if (start === undefined || send === undefined) throw new Error("the agent tools were not made");
 

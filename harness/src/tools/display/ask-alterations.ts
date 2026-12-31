@@ -17,7 +17,7 @@ import {
     namesText,
     refusal,
     WRONG_ANSWER,
-    type DataReaderToolDeps,
+    type DataReaderCallDeps,
     type DataReaderToolOpts,
     type Failure,
     type RefusedReads,
@@ -73,7 +73,7 @@ export type CountedAlterations = { readonly alterations: Alterations; readonly f
 export type AskAlterations = (view: ChartView) => Promise<Result<CountedAlterations, string>>;
 
 export const askAlterations =
-    (deps: DataReaderToolDeps, ctx: Pick<ToolContext, "session" | "signal">, opts: DataReaderToolOpts = DEFAULT_DATA_READER_TOOL_OPTS): AskAlterations =>
+    (deps: DataReaderCallDeps, ctx: Pick<ToolContext, "session" | "signal">, opts: DataReaderToolOpts = DEFAULT_DATA_READER_TOOL_OPTS): AskAlterations =>
     async (view) => {
         const { chart, filters, sheet } = view;
         if (chart.type !== "oncoprint" || sheet !== null) return err("only an oncoprint of a table with no sheets has its counts from the data reader");

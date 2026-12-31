@@ -12,7 +12,8 @@ import { z } from "zod";
 import { outlineCount } from "../../contracts/file-regions.js";
 import { ImageRegionSchema } from "../../contracts/view.js";
 import type { DataReaderRead, DataReaderShape } from "../../workspace/data-reader.js";
-import { defineTool, type Tool, type WithToolCallRecord } from "../define-tool.js";
+import { defineTool, type Tool } from "../define-tool.js";
+import { recordingReads } from "../lib/call-reads.js";
 import {
     allParts,
     answerAboutFiles,
@@ -30,7 +31,7 @@ import {
     type Failure,
     type RefusedReads,
 } from "./data-reader-tool.js";
-import type { ScriptFileEffect } from "./file-tools.js";
+import type { WithReads } from "./file-tools.js";
 
 const MAX_CHANNELS = 50;
 /** A part takes some seconds, two run at a time, and a script has three minutes. */
@@ -496,7 +497,7 @@ async function answerOf(ask: AskFile, question: Question): Promise<Result<Omit<M
 export function createMeasureImageTool(
     deps: DataReaderToolDeps,
     opts: DataReaderToolOpts = DEFAULT_DATA_READER_TOOL_OPTS,
-): Tool<z.infer<typeof measureImageInput>, WithToolCallRecord<MeasureImageOutput, ScriptFileEffect>> {
+): Tool<z.infer<typeof measureImageInput>, WithReads<MeasureImageOutput>> {
     return defineTool({
         id: "measure_image",
         concurrent: true,
@@ -518,11 +519,13 @@ export function createMeasureImageTool(
             return `${String((pixels?.channels ?? channels).length)} channels`;
         },
         execute: ({ path, ...question }, ctx) =>
-            answerAboutFiles(deps, opts, ctx, {
-                path,
-                refused: REFUSED,
-                findFiles: () => findImage(deps, ctx.session, path),
-                answerOf: (ask) => answerOf(ask, question),
-            }),
+            recordingReads((onRead) =>
+                answerAboutFiles({ ...deps, onRead }, opts, ctx, {
+                    path,
+                    refused: REFUSED,
+                    findFiles: () => findImage(deps, ctx.session, path),
+                    answerOf: (ask) => answerOf(ask, question),
+                }),
+            ),
     });
 }

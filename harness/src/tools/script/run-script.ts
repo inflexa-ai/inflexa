@@ -38,6 +38,7 @@ import {
 import { measureJson } from "../../contracts/json-size.js";
 import { CredentialRefused, HostOutage, hostFailureOf, type HostFailure } from "../../catalog/sign-in.js";
 import { errorMessageOf, errorNameOf } from "../../lib/thrown.js";
+import type { NestedCall, TurnFiles } from "../../execution/turn-files.js";
 import type { Logger } from "../../lib/logger.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
 import { computeDetail, computeResultDetail, normalizeDetail } from "../../loop/tool-detail.js";
@@ -55,12 +56,13 @@ import {
 } from "../define-tool.js";
 import { viewCode, viewFields, viewJson, viewText, type ViewFields } from "../tool-view.js";
 import { catalogInputType, describeField, describeTool, firstSentence, type ScriptSchemas } from "./describe.js";
-import { ScriptFileEffectSchema } from "./file-tools.js";
+import { NestedFilesSchema } from "./file-tools.js";
 import { recordScriptRun, type ScriptFailure } from "./metrics.js";
-import type { ScratchFile, ScriptRead, ScriptRunRecord, ScriptScratch } from "./scratch.js";
+import type { ScratchFile, ScriptRunRecord, ScriptScratch } from "./scratch.js";
 import { analysisScopeOf, type AnalysisScope } from "../../auth/types.js";
 import { cutMiddle, cutText } from "../../lib/text.js";
 import { writesFiles, type WritingTool } from "../../provenance/turn-call.js";
+import type { WorkspaceRead } from "../../provenance/workspace-reads.js";
 
 export const RUN_SCRIPT_TOOL_ID = "run_script" satisfies WritingTool;
 
@@ -122,6 +124,8 @@ export type ScriptRuntime = {
 
 /** What `run_script` needs beside its tools: the scratch directory of the session, and the logger. */
 export type RunScriptOptions = {
+    /** Keeps the entry of each script with a scratch directory, and each nested read of another one. Absent: no provenance log, or a step. */
+    readonly turnFiles?: TurnFiles;
     /**
      * Whether an error ends the run, for example a cancel of the workflow. The loop gives it, because this module is in
      * the bundle of the script worker, which holds no DBOS.
@@ -142,6 +146,9 @@ const CALL_NOTE_CHARS = 300;
 
 /** The call record of one nested call, kept for a tool that folds its records. */
 type NestedRecord = { readonly tool: string; readonly record: unknown };
+
+/** The files of one nested call. `isDelivered`: the script got the result. Only such a call is in the old record of the script. */
+type NestedFiles = Omit<NestedCall, "reads"> & { readonly reads: readonly WorkspaceRead[]; readonly isDelivered: boolean };
 
 /**
  * The call record of a script: the run, for the provenance of the scratch directory, and the record of each nested
@@ -181,7 +188,8 @@ type ScriptState = {
     readonly description: string;
     readonly reserveCall: () => { readonly index: number; readonly invocationId: string };
     readonly recordCall: (index: number, call: ScriptCall) => void;
-    readonly recordEffect: (index: number, reads: readonly ScriptRead[], writes: readonly ScratchFile[]) => void;
+    /** Mark the files of a call whose result the script got. */
+    readonly recordDelivered: (index: number) => void;
     readonly recordNested: (index: number, record: NestedRecord) => void;
     readonly recordHostFailure: (failure: HostFailure) => void;
     readonly isClosing: () => boolean;
@@ -189,12 +197,14 @@ type ScriptState = {
     readonly trackPending: (invocationId: string, finalize: () => Promise<void>) => void;
     readonly untrackPending: (invocationId: string) => void;
     readonly runFinish: (body: () => Promise<void>) => Promise<void>;
-    /** Take a write that started. The script waits for it at its end, because nothing runs a write again after the script has a result. */
-    readonly trackWrite: (write: Promise<unknown>) => void;
+    /**
+     * Take a call that started, and give it back with its files recorded. The script waits for each write at its end, because nothing runs
+     * a write again after the script has a result.
+     */
+    readonly trackCall: (index: number, tool: string, ctx: ToolContext, call: ReturnType<Tool["execute"]>) => ReturnType<Tool["execute"]>;
     readonly finalizePending: () => Promise<void>;
     readonly snapshotCalls: () => readonly ScriptCall[];
-    readonly snapshotReads: () => readonly ScriptRead[];
-    readonly snapshotWrites: () => readonly ScratchFile[];
+    readonly snapshotFiles: () => readonly NestedFiles[];
     readonly snapshotNested: () => readonly NestedRecord[];
     /** The source of the frames of a nested call: one level below the `run_script` call. */
     readonly source: EventSource;
@@ -252,11 +262,10 @@ function createLiveActivity(emit: ToolContext["emit"], log: Logger, intervalMs: 
     };
 }
 
-/** Keep the files of the call record of one nested call. A record of another shape carries no file. */
-function collectEffect(state: ScriptState, index: number, value: unknown): void {
-    const effect = ScriptFileEffectSchema.safeParse(readToolCallRecord(value));
-    if (!effect.success) return;
-    state.recordEffect(index, effect.data.reads ?? [], effect.data.writes ?? []);
+/** The files of the call record of one nested call. A record of another shape carries no file. */
+function effectOf(outcome: unknown): Pick<NestedFiles, "reads" | "writes"> {
+    const { reads = [], writes = [] } = NestedFilesSchema.safeParse(readToolCallRecord(outcome)).data ?? {};
+    return { reads, writes };
 }
 
 type RunWithCallSlot = <T>(signal: AbortSignal, body: () => Promise<T> | T) => Promise<T>;
@@ -371,15 +380,14 @@ async function runNestedCall(
             const runTool = (): ReturnType<Tool["execute"]> => {
                 if (state.isClosing() || isAborted()) return Promise.reject(new Error(`${tool.id}: the script ended before the call started`));
                 started = performance.now();
-                const running = tool.execute(parsed.data, {
+                const nestedCtx: ToolContext = {
                     ...ctx,
                     invocationId,
                     turn: ctx.turn && { ...ctx.turn, atMs: Date.now() },
                     signal: callSignal,
                     script: { code: state.code, description: state.description },
-                });
-                if (writesFiles(tool.id)) state.trackWrite(running);
-                return running;
+                };
+                return state.trackCall(index, tool.id, nestedCtx, tool.execute(parsed.data, nestedCtx));
             };
             let result: Awaited<ReturnType<Tool["execute"]>>;
             try {
@@ -396,7 +404,13 @@ async function runNestedCall(
                 await finish("error", detail);
                 throw new Error(`${tool.id}: the script ended before the call finished`);
             }
+            const keepRecord = (outcome: unknown): void => {
+                const record = tool.foldCallRecord === undefined ? undefined : readToolCallRecord(outcome);
+                if (record !== undefined) state.recordNested(index, { tool: tool.id, record });
+            };
             if (result.isErr()) {
+                // A refusal can name a part of the file that the tool read.
+                keepRecord(result.error);
                 await finish("error", detail);
                 throw new Error(`${tool.id}: ${result.error.error}`);
             }
@@ -404,11 +418,8 @@ async function runNestedCall(
                 await finish("error", detail);
                 throw new Error(`${tool.id}: the result holds pictures, and a script cannot carry pictures. Call ${tool.id} directly, not from a script.`);
             }
-            collectEffect(state, index, result.value);
-            if (tool.foldCallRecord !== undefined) {
-                const record = readToolCallRecord(result.value);
-                if (record !== undefined) state.recordNested(index, { tool: tool.id, record });
-            }
+            state.recordDelivered(index);
+            keepRecord(result.value);
             // The sandbox serializes the result for the VM. The measure bounds that text before it exists, and the value goes
             // as it is: `JSON.stringify` drops the symbol keys of the loop.
             const size = measureJson(result.value, NESTED_RESULT_LIMIT_CHARS);
@@ -728,7 +739,7 @@ function buildRunScriptTool(
             : describeField({ id, description: entry.tool.description, schemas: entry.schemas }, path.join("."));
     };
     const log = (options.logger ?? createNoopLogger()).named("run-script");
-    const { scratch } = options;
+    const { scratch, turnFiles } = options;
     return defineTool({
         id: RUN_SCRIPT_TOOL_ID,
         description: descriptionOf(scriptTools),
@@ -760,6 +771,7 @@ function buildRunScriptTool(
             // A list, a search, and the record of a derivation show the title, thus it has the redaction of the detail of the call.
             const title = normalizeDetail(description) ?? "Script";
             const script = await scratch?.saveScript({ ctx, code });
+            const keepFiles = await turnFiles?.ofScript(ctx);
             const caller = ctx.session.provenance;
             const tracker = createSubAgentActivityTracker();
             // The tracker reads the call of the script first, thus each nested call belongs to it. Only a call of the
@@ -780,19 +792,13 @@ function buildRunScriptTool(
             let settled = false;
             const callsByIndex: Array<ScriptCall | undefined> = [];
             const nestedByIndex: Array<NestedRecord | undefined> = [];
-            const readsByIndex: Array<readonly ScriptRead[] | undefined> = [];
-            const writesByIndex: Array<readonly ScratchFile[] | undefined> = [];
+            const filesByIndex: Array<NestedFiles | undefined> = [];
             const pendingFinishes = new Map<string, () => Promise<void>>();
             const inFlightFinishes = new Set<Promise<void>>();
             const startedWrites = new Set<Promise<unknown>>();
             const compact = <T>(entries: readonly (T | undefined)[]): T[] => {
                 const out: T[] = [];
                 for (const entry of entries) if (entry !== undefined) out.push(entry);
-                return out;
-            };
-            const compactFlat = <T>(entries: readonly (readonly T[] | undefined)[]): T[] => {
-                const out: T[] = [];
-                for (const entry of entries) if (entry !== undefined) out.push(...entry);
                 return out;
             };
             let hostFailure: HostFailure | undefined;
@@ -808,10 +814,9 @@ function buildRunScriptTool(
                     if (settled) return;
                     callsByIndex[index] = call;
                 },
-                recordEffect: (index, reads, writes) => {
-                    if (closing || settled) return;
-                    if (reads.length > 0) readsByIndex[index] = reads;
-                    if (writes.length > 0) writesByIndex[index] = writes;
+                recordDelivered: (index) => {
+                    const files = filesByIndex[index];
+                    if (files !== undefined) filesByIndex[index] = { ...files, isDelivered: true };
                 },
                 recordNested: (index, record) => {
                     if (closing || settled) return;
@@ -837,12 +842,19 @@ function buildRunScriptTool(
                     void promise.then(cleanup, cleanup);
                     return promise;
                 },
-                trackWrite: (write) => {
-                    startedWrites.add(write);
+                trackCall: (index, tool, nestedCtx, call) => {
+                    const ended = call.then((outcome) => {
+                        const { reads, writes } = effectOf(outcome.isOk() ? outcome.value : outcome.error);
+                        // A read that ends after the script gave nothing to it. A write leaves its file in each case.
+                        filesByIndex[index] = { ctx: nestedCtx, tool, reads: closing ? [] : reads, writes, isDelivered: false };
+                        return outcome;
+                    });
+                    if (writesFiles(tool)) startedWrites.add(ended);
                     const cleanup = (): void => {
-                        startedWrites.delete(write);
+                        startedWrites.delete(ended);
                     };
-                    void write.then(cleanup, cleanup);
+                    void ended.then(cleanup, cleanup);
+                    return ended;
                 },
                 finalizePending: async () => {
                     closing = true;
@@ -864,8 +876,7 @@ function buildRunScriptTool(
                     if (failures.length > 0) throw failures[0];
                 },
                 snapshotCalls: () => compact(callsByIndex),
-                snapshotReads: () => compactFlat(readsByIndex),
-                snapshotWrites: () => compactFlat(writesByIndex),
+                snapshotFiles: () => compact(filesByIndex),
                 snapshotNested: () => compact(nestedByIndex),
                 source: { agentId: RUN_SCRIPT_TOOL_ID, callPath: [...caller.callPath, RUN_SCRIPT_TOOL_ID], invocationId: ctx.invocationId },
                 observe: (frame) => {
@@ -941,17 +952,32 @@ function buildRunScriptTool(
             );
             try {
                 let result: Awaited<ReturnType<CodemodeSandboxBase["execute"]>>;
+                let isOk = false;
                 try {
                     result = await sandbox.execute(code, { signal: ctx.signal });
+                    isOk = result.ok;
                 } finally {
                     launchAbort.abort();
-                    await unlessHostFailed("the end of a nested call", state.finalizePending);
+                    try {
+                        await unlessHostFailed("the end of a nested call", state.finalizePending);
+                    } finally {
+                        // Nothing runs a script again after its result, thus its entry comes before a stop, a failure, and the result.
+                        await keepFiles?.({
+                            script,
+                            calls: state.snapshotFiles(),
+                            tools: state.snapshotCalls().map((call) => call.tool),
+                            ok: isOk && hostFailure === undefined && !ctx.signal.aborted,
+                        });
+                    }
                 }
                 // A cancel of the call is no result of the script: the loop must see the abort and end the run.
                 ctx.signal.throwIfAborted();
                 const calls = state.snapshotCalls();
-                const reads = state.snapshotReads();
-                const writes = state.snapshotWrites();
+                const delivered = state.snapshotFiles().filter((files) => files.isDelivered);
+                const reads = delivered.flatMap((files) =>
+                    files.reads.flatMap(({ hash, size, ...read }) => (hash === null || size === undefined ? [] : [{ ...read, hash, size }])),
+                );
+                const writes = delivered.flatMap((files) => files.writes);
                 const nested = state.snapshotNested();
                 const output = cutMiddle(
                     result.output

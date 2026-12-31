@@ -28,6 +28,7 @@ import { agentSnapshotOf, pinnedCatalog, RunSetupSnapshotSchema, type RunSetupSn
 import { ownerOf } from "../catalog/owner.js";
 import type { AgentBuild } from "../catalog/sign-in.js";
 import { buildPausing, viewWhenHostAnswers, type BuildPause } from "../workflows/pause.js";
+import type { TurnFiles } from "../execution/turn-files.js";
 import { computeSha256 } from "../lib/fs-helpers.js";
 import { shortLineOf } from "../execution/short-line.js";
 import { loadStepSummaries, persistSynthesis, formatSynthesisEmbeddingText } from "../execution/run-synthesis.js";
@@ -135,6 +136,8 @@ export type RunAgentDeps = RunAgentToolDeps & {
     readonly toolOutputStore?: ToolOutputStore;
     readonly scriptRuntime?: ScriptRuntime;
     readonly usageRecorder?: UsageRecorder;
+    /** Keeps the files that the calls of the turn read. Absent on a host with no provenance log. */
+    readonly turnFiles?: TurnFiles;
     /** The host copy of the synthesis. */
     readonly syncSessionFile?: SyncSessionFile;
     readonly logger?: Logger;
@@ -421,6 +424,7 @@ export async function runRunAgentTurn(deps: RunAgentDeps, request: TurnRequest):
         logger,
         usageRecorder: deps.usageRecorder,
         toolOutputStore: deps.toolOutputStore,
+        turnFiles: deps.turnFiles,
         stopWhen: (steps) => outcomeOfSteps(steps) !== null,
     };
 

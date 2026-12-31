@@ -119,7 +119,7 @@ describe("measure_image", () => {
                 part: at,
             });
         expect(asked).toHaveLength(3);
-        expect(readToolCallRecord(value)).toEqual({ reads: [{ path: PATH, hash: "version:v1", size: 10 }] });
+        expect(readToolCallRecord(value)).toEqual({ reads: [{ path: PATH, hash: "version:v1", size: 10, read: { version: "v1", size: 10 } }] });
     });
 
     test("says when the pixels come from a smaller copy (scenario: A large region)", async () => {

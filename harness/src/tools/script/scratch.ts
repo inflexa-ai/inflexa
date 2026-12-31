@@ -18,6 +18,8 @@ import { join } from "node:path";
 import { analysisScopeOf, type AgentSession } from "../../auth/types.js";
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { computeSha256, computeSha256File } from "../../lib/fs-helpers.js";
+import type { Sha256 } from "../../provenance/file-name.js";
+import type { WorkspaceRead } from "../../provenance/workspace-reads.js";
 import { tryFs } from "../../lib/fs-result.js";
 import type { Logger } from "../../lib/logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
@@ -37,7 +39,7 @@ export const DERIVED_SESSION_CAP_BYTES = 256 * 1024 * 1024;
 /** One file of the scratch directory: the analysis-relative path, and the hash and the size of its bytes. */
 export type ScratchFile = {
     readonly path: string;
-    readonly hash: string;
+    readonly hash: Sha256;
     readonly size: number;
     /** The session held these bytes under this name before the write, thus the file keeps the words that it has. */
     readonly isRepeat?: boolean;
@@ -48,6 +50,8 @@ export type ScriptRead = {
     readonly path: string;
     readonly hash: string;
     readonly size: number;
+    /** The version of the file at the read, and the part that the tool read. */
+    readonly read?: WorkspaceRead["read"];
 };
 
 export type DerivedWrite = { readonly status: "written"; readonly file: ScratchFile } | { readonly status: "refused"; readonly reason: string };
@@ -114,7 +118,7 @@ function isDerivedName(name: string): boolean {
 }
 
 /** What is at the path of a derived name: nothing, a regular file with its hash, or something else. */
-type Existing = { readonly kind: "absent" } | { readonly kind: "file"; readonly hash: string } | { readonly kind: "other" };
+type Existing = { readonly kind: "absent" } | { readonly kind: "file"; readonly hash: Sha256 } | { readonly kind: "other" };
 
 async function existingAt(absolute: string): Promise<Existing> {
     const stats = unwrapOrThrow(await tryFs<Stats | null>("scratch.lstatDerived", () => lstat(absolute), { path: absolute, onAbsent: () => null }));

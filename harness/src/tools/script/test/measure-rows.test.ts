@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { parseJsonAs } from "../../../lib/parse-json.js";
 import { dataReaderAnswer, dataReaderBody, type AskDataReader, type DataReaderFault } from "../../../workspace/data-reader.js";
+import { readsOf } from "../../__fixtures__/reads.js";
 import { readToolCallRecord } from "../../define-tool.js";
 import { ctx, depsOver, QUICK, reader, type Answer } from "../__fixtures__/data-reader.js";
 import { READS_AT_ONCE } from "../data-reader-tool.js";
@@ -72,7 +73,7 @@ describe("measure_rows", () => {
             { name: "B", count: 1, measures: { GNLY: { count: 1, mean: 3, ...NO_SPREAD, shareAboveZero: 1 } } },
             { name: null, count: 1, measures: { GNLY: { count: 0, mean: null, ...NO_SPREAD, shareAboveZero: null } } },
         ]);
-        expect(readToolCallRecord(value)).toEqual({ reads: [{ path: PATH, hash: "version:v1", size: 10 }] });
+        expect(readToolCallRecord(value)).toEqual({ reads: [{ path: PATH, hash: "version:v1", size: 10, read: { version: "v1", size: 10 } }] });
     });
 
     test("the folder of a 10x matrix is one file of cells (scenario: The matrix folder of 10x)", async () => {
@@ -97,8 +98,11 @@ describe("measure_rows", () => {
     test("another folder gets no answer (scenario: Another folder)", async () => {
         const { ask, asked } = reader(usual);
         const files = { "store.zarr/.zgroup": "1", "half/matrix.mtx.gz": "1", "half/barcodes.tsv.gz": "1" };
-        for (const path of ["store.zarr", "half"])
-            expect((await run(toolOver(ask, files), { path }))._unsafeUnwrapErr().error).toContain(`${path}: this is a folder`);
+        for (const path of ["store.zarr", "half"]) {
+            const answer = await run(toolOver(ask, files), { path });
+            expect(answer._unsafeUnwrapErr().error).toContain(`${path}: this is a folder`);
+            expect(readsOf(answer)).toEqual([]);
+        }
         expect(asked).toEqual([]);
     });
 
@@ -123,8 +127,10 @@ describe("measure_rows", () => {
         expect(asked.at(-1)?.read).toMatchObject({ filters: [gate("n_counts", "GNLY")] });
 
         const absent = reader((question) => (question.read.kind === "aggregate" ? err({ type: "not_found" }) : usual(question)));
-        const refused = (await run(toolOver(absent.ask), { path: PATH, filters: [gate("n_counts", "gnly")] }))._unsafeUnwrapErr();
-        expect(refused.error).toContain('"gnly" (near: "GNLY")');
+        const refused = await run(toolOver(absent.ask), { path: PATH, filters: [gate("n_counts", "gnly")] });
+        expect(refused._unsafeUnwrapErr().error).toContain('"gnly" (near: "GNLY")');
+        // The reason names a part of the file, thus the refusal has its read.
+        expect(readsOf(refused)).toEqual([{ path: PATH, read: { version: "v1", size: 10 } }]);
     });
 
     test.each([false, true])("a shape with many outlines gets no answer, exclude %p (scenario: A shape with many outlines)", async (exclude) => {
@@ -210,8 +216,9 @@ describe("measure_rows", () => {
             versions[PATH] = "v2";
             return read.part === 1 ? err({ type: "changed" }) : err({ type: "too_large" });
         });
-        const value = (await run(toolOver(ask, versions), { path: PATH, by: "cell_type", measures: ["GNLY"] }))._unsafeUnwrap();
-        expect(value).toMatchObject({ version: "v2", matching: 10 });
+        const answer = await run(toolOver(ask, versions), { path: PATH, by: "cell_type", measures: ["GNLY"] });
+        expect(answer._unsafeUnwrap()).toMatchObject({ version: "v2", matching: 10 });
+        expect(readsOf(answer)).toEqual([{ path: PATH, read: { version: "v2", size: 10 } }]);
     });
 
     test("a path with no question gives the columns, the maps, and the count (scenario: Only a path)", async () => {

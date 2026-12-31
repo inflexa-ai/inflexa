@@ -1,7 +1,8 @@
 /** `look` at a file that the data reader opens. The reader is a stand-in that answers with the bytes of its contract. */
 
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -14,6 +15,7 @@ import { createDrawSvg } from "../../../report-render/picture.js";
 import type { Querier } from "../../../state/db.js";
 import type { DataReaderFault, DataReaderQuestion, DataReaderRead } from "../../../workspace/data-reader.js";
 import type { FindOutcome } from "../../../workspace/read-access.js";
+import { readsOf } from "../../__fixtures__/reads.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readToolResultImages } from "../../define-tool.js";
 import { QUICK, reader, type Answer } from "../../script/__fixtures__/data-reader.js";
@@ -89,6 +91,9 @@ const imageFacts = (pixels: object, more: object = {}) => ({
 const pictureOf = (ranges: number[][], given: Uint8Array = png) =>
     bytesOf({ width: 1_024, height: 768, box: { x: [0, 5_000], y: [0, 4_000] }, pixel: 5, ranges }, { png: given });
 
+/** The read of a file that the data reader opened. Its bytes never reach the host, thus the read has no digest. */
+const fileRead = (path: string, size: number) => ({ path, read: { size } });
+
 /** An answer for each kind of a read. */
 const answers =
     (each: Readonly<Partial<Record<DataReaderRead["kind"], (read: DataReaderRead) => unknown>>>): Answer =>
@@ -121,17 +126,24 @@ async function look(
         readerOpts: QUICK,
     });
     const { ctx, emitted } = makeToolContext();
-    const result = (await tool.execute(tool.inputSchema.parse({ view }), { ...ctx, messages }))._unsafeUnwrap();
+    const outcome = await tool.execute(tool.inputSchema.parse({ view }), { ...ctx, messages });
+    const result = outcome._unsafeUnwrap();
     expect(emitted).toEqual([]);
     const [picture] = readToolResultImages(result);
-    return { result, picture: picture && new Uint8Array(Buffer.from(picture.base64, "base64")), asked, reads: asked.map(({ read }) => read) };
+    return {
+        result,
+        picture: picture && new Uint8Array(Buffer.from(picture.base64, "base64")),
+        asked,
+        reads: asked.map(({ read }) => read),
+        files: readsOf(outcome),
+    };
 }
 
 describe("look at an image with channels", () => {
     const three = imageFacts(channels("DAPI", "PanCK", "CD8"));
 
     it("scenario: An image as the app opens it", async () => {
-        const { result, picture, reads } = await look(
+        const { result, picture, reads, files } = await look(
             { kind: "image", path: "stain.ome.tif" },
             answers({
                 facts: () => three,
@@ -145,6 +157,7 @@ describe("look at an image with channels", () => {
         );
 
         expect(picture).toEqual(png);
+        expect(files).toMatchObject([fileRead("stain.ome.tif", 3)]);
         expect(reads[1]).toEqual({
             kind: "picture",
             image: "scan",
@@ -370,10 +383,14 @@ describe("look at a scan", () => {
     const slice = () => bytesOf({ width: 1_024, height: 768, slice: 4, slices: 9, place: [1, 2, 3], window: [-160, 240], unit: "HU" }, { png });
 
     it("scenario: A slice of a scan", async () => {
-        const { result, picture, reads } = await look({ kind: "volume", path: "ct.nii.gz", plane: "coronal", slice: 4, window: [0, 80] }, answers({ slice }));
+        const { result, picture, reads, files } = await look(
+            { kind: "volume", path: "ct.nii.gz", plane: "coronal", slice: 4, window: [0, 80] },
+            answers({ slice }),
+        );
 
         expect(picture).toEqual(png);
         expect(reads).toEqual([{ kind: "slice", plane: "coronal", at: 4, window: [0, 80] }]);
+        expect(files).toMatchObject([fileRead("ct.nii.gz", 2)]);
         expect(result).toMatchObject({
             slice: { plane: "coronal", slice: 4, slices: 9, place: [1, 2, 3], unit: "HU", leftOfPicture: "the right of the patient", topOfPicture: "the head" },
             leftOut: [],
@@ -390,7 +407,11 @@ describe("look at a scan", () => {
                     .findEach(session, paths)
                     .map((found) => found.map((one, at) => (hasRight || paths[at]?.endsWith("IM2.dcm") !== true ? one : { kind: "out_of_scope" as const }))),
         };
-        const { result, picture } = await look(
+        const {
+            result,
+            picture,
+            files: read,
+        } = await look(
             { kind: "volume", path: "ct" },
             answers({
                 slice: () => {
@@ -401,6 +422,7 @@ describe("look at a scan", () => {
             { files: { ...files, readAccess } },
         );
 
+        expect(read).toEqual([]);
         expect(reasonOf(result)).toContain("you cannot read each file of the call any more");
         expect(picture).toBeUndefined();
     });
@@ -434,10 +456,11 @@ describe("look at a scan", () => {
     });
 
     it("scenario: The folder of a series gives each of its slices to the reader", async () => {
-        const { reads, asked } = await look({ kind: "volume", path: "ct", place: [1, 2, 3] }, answers({ slice }));
+        const { reads, asked, files } = await look({ kind: "volume", path: "ct", place: [1, 2, 3] }, answers({ slice }));
 
         expect(reads).toEqual([{ kind: "slice", plane: "axial", at: [1, 2, 3], window: null }]);
         expect(asked[0]?.files.map(({ path }) => path).sort()).toEqual(["ct/IM1.dcm", "ct/IM2.dcm"]);
+        expect([...files].sort((a, b) => a.path.localeCompare(b.path))).toMatchObject([fileRead("ct/IM1.dcm", 4), fileRead("ct/IM2.dcm", 4)]);
     });
 });
 
@@ -495,6 +518,14 @@ describe("look at an oncoprint of a table that is too large for the host", () =>
         ]);
         expect(result).toMatchObject({ outcome: "looked", facts: { rows: { file: ROWS, shown: ROWS } } });
         expect(picture?.length).toBeGreaterThan(1_000);
+    });
+
+    it("the read of the whole table keeps its digest when the data reader reads the same version after it", async () => {
+        const { files } = await look(view, answers({ alterations }));
+
+        const bytes = await readFile(join(root, "own/large.maf"));
+        const digest = `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+        expect(files.map(({ path, read }) => [path, read?.part])).toEqual([["large.maf", { digest }]]);
     });
 
     it("scenario: A cohort of many bytes", async () => {
@@ -613,8 +644,10 @@ describe("look at an oncoprint of a table that is too large for the host", () =>
             askDataReader: ask,
         });
         const { ctx, emitted } = makeToolContext();
-        const result = (await tool.execute(tool.inputSchema.parse({ views: [{ view }] }), { ...ctx, messages: messageWith() }))._unsafeUnwrap();
+        const outcome = await tool.execute(tool.inputSchema.parse({ views: [{ view }] }), { ...ctx, messages: messageWith() });
+        const result = outcome._unsafeUnwrap();
 
+        expect(readsOf(outcome)).toMatchObject([fileRead("large.maf", (await stat(join(root, "own/large.maf"))).size)]);
         expect(result).toMatchObject({ shown: true, views: [{ path: "large.maf", facts: { rows: { file: ROWS, shown: ROWS } } }] });
         expect(emitted).toMatchObject([{ type: "data-presentation" }]);
         expect(readToolResultImages(result)).toHaveLength(1);
@@ -929,9 +962,10 @@ describe("look at a map of cells", () => {
         });
 
     it("scenario: A map as the app opens it", async () => {
-        const { result, picture, reads } = await look({ kind: "cells", path: "study.h5ad" }, cells());
+        const { result, picture, reads, files } = await look({ kind: "cells", path: "study.h5ad" }, cells());
 
         expect(picture?.length).toBeGreaterThan(1_000);
+        expect(files).toMatchObject([fileRead("study.h5ad", 3)]);
         expect(reads.slice(1)).toEqual([
             { kind: "map", map: "X_umap", limit: 50_000 },
             { kind: "column", column: "cell_type", limit: 50_000 },

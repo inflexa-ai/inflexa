@@ -15,7 +15,7 @@ import {
     quoted,
     WRONG_ANSWER,
     type AskFile,
-    type DataReaderToolDeps,
+    type DataReaderCallDeps,
     type DataReaderToolOpts,
     type Failure,
     type RefusedReads,
@@ -53,7 +53,7 @@ export function isScientificTable(path: string): boolean {
 }
 
 export const askTable =
-    (deps: DataReaderToolDeps, ctx: Pick<ToolContext, "session" | "signal">, opts: DataReaderToolOpts = DEFAULT_DATA_READER_TOOL_OPTS): AskTable =>
+    (deps: DataReaderCallDeps, ctx: Pick<ToolContext, "session" | "signal">, opts: DataReaderToolOpts = DEFAULT_DATA_READER_TOOL_OPTS): AskTable =>
     async (view) => {
         const found = await answerAboutFiles(deps, opts, ctx, {
             path: view.source.path,

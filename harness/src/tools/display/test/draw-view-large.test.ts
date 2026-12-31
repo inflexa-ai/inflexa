@@ -7,6 +7,7 @@ import { resolveReportAssetFromInstallation } from "../../../report-render/asset
 import { GUIDE_CARRIER_ID } from "../../../report-render/chart.js";
 import { POINT_NAMES } from "../../../report-render/figures/dense.js";
 import { createDrawView } from "../../../report-render/picture.js";
+import { readToolCallRecord, withToolCallRecord } from "../../define-tool.js";
 import { drawView } from "../draw-view.js";
 import { optionArray, seriesOf } from "../../../report-render/test/options.js";
 import { contrastRows } from "../__fixtures__/figures.js";
@@ -34,6 +35,7 @@ describe("a view has a bounded draw", () => {
             ...tools().files,
             draw: createDrawView(resolveReportAssetFromInstallation),
             signal: undefined,
+            onRead: () => undefined,
         });
         expect(result._unsafeUnwrapErr()).toEqual({
             kind: "no_picture",
@@ -129,7 +131,8 @@ describe("a view has a bounded draw", () => {
 
         try {
             const result = await draw(viewOf("many.csv", { type: "forest", y: "term", x: "ratio", low: "low", high: "high" }));
-            expect(result).toEqual({ shown: false, reason: `the forest plot has 12,000 terms, and a picture shows at most 3,000; ${LESS}` });
+            const refusal = { shown: false, reason: `the forest plot has 12,000 terms, and a picture shows at most 3,000; ${LESS}` };
+            expect(result).toEqual(withToolCallRecord(refusal, readToolCallRecord(result)));
         } finally {
             clearInterval(beat);
         }
@@ -175,6 +178,7 @@ describe("a view has a bounded draw", () => {
             ...tools().files,
             draw: (view, readFiles, signal) => draw({ ...view, limits: { ...view.limits, markupBytes: 1_000 } }, readFiles, signal),
             signal: undefined,
+            onRead: () => undefined,
         });
 
         expect(drawn._unsafeUnwrapErr()).toEqual({ kind: "no_picture", reason: `the picture of the chart is too large for the chat; ${LESS}` });

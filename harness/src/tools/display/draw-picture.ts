@@ -6,8 +6,10 @@ import type { AgentSession } from "../../auth/types.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { figureMediaType, imageBox, imageDataUrl } from "../../report-render/figure-image.js";
 import type { DrawForModel, SvgForModel } from "../../report-render/picture.js";
+import { workspaceReadOf } from "../../provenance/workspace-reads.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { MODEL_IMAGE_BYTE_LIMIT } from "../define-tool.js";
+import type { OnRead } from "../lib/call-reads.js";
 
 const MAX_BYTES = 16 * 1024 * 1024;
 const SVG_WIDTH_PX = 1_200;
@@ -28,7 +30,14 @@ export async function drawPicture(
         session,
         draw,
         signal,
-    }: { readonly workspaceFs: WorkspaceFilesystem; readonly session: AgentSession; readonly draw: DrawForModel; readonly signal: AbortSignal | undefined },
+        onRead,
+    }: {
+        readonly workspaceFs: WorkspaceFilesystem;
+        readonly session: AgentSession;
+        readonly draw: DrawForModel;
+        readonly signal: AbortSignal | undefined;
+        readonly onRead: OnRead;
+    },
 ): Promise<Result<DrawnPicture, string>> {
     const mediaType = figureMediaType(path);
     if (mediaType === undefined || mediaType === "image/webp")
@@ -38,6 +47,7 @@ export async function drawPicture(
         const file = unwrapOrThrow(await workspaceFs.readFile({ session, path, maxBytes: MAX_BYTES }));
         if (file.kind === "truncated") return err(`the picture holds ${String(file.size)} bytes, over the limit of ${String(MAX_BYTES)}`);
         if (file.kind !== "ok") return err("the picture is not there, or it changes now; try again");
+        onRead(workspaceReadOf(file, true));
         if (mediaType === "image/svg+xml") return ok({ svg: file.content, widthPx: SVG_WIDTH_PX });
         const box = imageBox({ mediaType, bytes: file.content });
         if (box === undefined) return err("the picture did not parse, thus the file is damaged");

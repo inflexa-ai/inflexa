@@ -200,7 +200,7 @@ describe("the draws of large cohorts at the same time", () => {
             return Promise.resolve(ok({ alterations, files: [] }));
         };
         const stop = new AbortController();
-        const start = (signal: AbortSignal) => drawView(view, undefined, { ...files, draw, signal, ask });
+        const start = (signal: AbortSignal) => drawView(view, undefined, { ...files, draw, signal, ask, onRead: () => undefined });
         const settled = () => Bun.sleep(20);
 
         const draws = [start(stop.signal), start(stop.signal)];

@@ -9,16 +9,17 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import { unwrapOrThrow } from "../../lib/result.js";
+import { readPathOf } from "../../provenance/workspace-reads.js";
 import type { ReadableFile } from "../../workspace/read-access.js";
 import type { AgentSession } from "../../auth/types.js";
-import { defineTool, type Tool, type WithToolCallRecord } from "../define-tool.js";
+import { defineTool, type Tool } from "../define-tool.js";
+import { recordingReads } from "../lib/call-reads.js";
 import {
     answerAboutFiles,
     answerList,
     DEFAULT_DATA_READER_TOOL_OPTS,
     findOneFile,
     namesText,
-    pathOf,
     refusal,
     WRONG_ANSWER,
     type AskedFiles,
@@ -28,7 +29,7 @@ import {
     type Failure,
     type RefusedReads,
 } from "./data-reader-tool.js";
-import type { ScriptFileEffect } from "./file-tools.js";
+import type { WithReads } from "./file-tools.js";
 import { assemblyOf, locusSchema, locusText, placesOf } from "./genome-places.js";
 
 const MAX_PLACES = 100;
@@ -221,7 +222,7 @@ async function answerOf(ask: AskFile, files: AskedFiles, question: Question): Pr
     const assembly = assemblyOf(facts.sequences);
     const about = {
         exact: true as const,
-        index: index === undefined ? null : pathOf(index),
+        index: index === undefined ? null : readPathOf(index.target),
         assembly,
         sequences: facts.sequences.slice(0, SHOWN_NAMES),
         sequenceCount: facts.sequences.length,
@@ -295,7 +296,7 @@ const REFUSED: RefusedReads = {
 export function createMeasureGenomeTool(
     deps: DataReaderToolDeps,
     opts: DataReaderToolOpts = DEFAULT_DATA_READER_TOOL_OPTS,
-): Tool<z.input<typeof measureGenomeInput>, WithToolCallRecord<MeasureGenomeOutput, ScriptFileEffect>> {
+): Tool<z.input<typeof measureGenomeInput>, WithReads<MeasureGenomeOutput>> {
     return defineTool({
         id: "measure_genome",
         concurrent: true,
@@ -318,11 +319,13 @@ export function createMeasureGenomeTool(
             return `${count.toLocaleString("en-US")} ${count === 1 ? "variant" : "variants"}`;
         },
         execute: ({ path, ...question }, ctx) =>
-            answerAboutFiles(deps, opts, ctx, {
-                path,
-                refused: REFUSED,
-                findFiles: () => withIndex(deps, ctx.session, path),
-                answerOf: (ask, files) => answerOf(ask, files, question),
-            }),
+            recordingReads((onRead) =>
+                answerAboutFiles({ ...deps, onRead }, opts, ctx, {
+                    path,
+                    refused: REFUSED,
+                    findFiles: () => withIndex(deps, ctx.session, path),
+                    answerOf: (ask, files) => answerOf(ask, files, question),
+                }),
+            ),
     });
 }

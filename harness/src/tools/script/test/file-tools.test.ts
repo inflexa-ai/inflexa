@@ -11,7 +11,9 @@ import { zipSync } from "fflate";
 import { ok, okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
+import { silentLogger } from "../../../__tests__/setup/logger.js";
 import { computeSha256 } from "../../../lib/fs-helpers.js";
+import { foldCallRecords } from "../../../loop/tool-adapter.js";
 import type { ActSession, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { diskVersionOf } from "../../../workspace/confined-open.js";
@@ -21,7 +23,7 @@ import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { defineTool, readToolCallRecord, type Tool, type ToolContext } from "../../define-tool.js";
 import { ProvenanceCollector } from "../../../provenance/collector.js";
 import { createWorkspaceReadLineage } from "../../../provenance/workspace-reads.js";
-import { createReadPdfTool, createScriptFileTools, ReadTableOutputSchema } from "../file-tools.js";
+import { createReadPdfTool, createReadScriptTools, createScriptFileTools, ReadTableOutputSchema } from "../file-tools.js";
 import { createRunScriptTool } from "../run-script.js";
 import { createScriptScratch, type ScriptScratch } from "../scratch.js";
 import type { SessionFileWrite } from "../../../workspace/session-files.js";
@@ -104,7 +106,7 @@ describe("read_pdf", () => {
                     path: "data/inputs/f1/paper.pdf",
                     hash: computeSha256(bytes),
                     size: bytes.length,
-                    read: { version: versionOf("data/inputs/f1/paper.pdf"), size: bytes.length },
+                    read: { version: versionOf("data/inputs/f1/paper.pdf"), size: bytes.length, part: { ranges: { unit: "pages", spans: [[2, 3]] } } },
                 },
             ],
         });
@@ -123,6 +125,15 @@ describe("read_pdf", () => {
         );
         expect(next._unsafeUnwrap()).toMatchObject({ totalPages: 1 });
     }, 60_000);
+
+    test("records a read of no page for a page after the end of the file", async () => {
+        writeFileSync(join(root, "runs/r1/s1/output/paper.pdf"), buildPdf(1));
+
+        const result = (await tool("read_pdf").execute({ path: "runs/r1/s1/output/paper.pdf", firstPage: 9 }, ctx()))._unsafeUnwrap();
+
+        expect(result).toMatchObject({ totalPages: 1, pages: [] });
+        expect(readToolCallRecord(result)).toMatchObject({ reads: [{ read: { part: { ranges: { unit: "pages", spans: [] } } } }] });
+    });
 
     test("refuses a file that is not a PDF, and a file that does not open as one", async () => {
         writeFileSync(join(root, "runs/r1/s1/output/fake.pdf"), "not a pdf");
@@ -157,6 +168,23 @@ describe("read_pdf", () => {
             { path: `/${ANALYSIS}/data/inputs/f1/paper.pdf`, hash: computeSha256(bytes), size: bytes.length, source: "input" },
         ]);
     });
+
+    test("in a script of a step, records a read that ends in a refusal, because the reason names the columns of the file (scenario: A wrong column in a script of a step)", async () => {
+        const collector = new ProvenanceCollector({ stepId: "now", runId: "r2" });
+        const lineage = createWorkspaceReadLineage({ collector, analysisId: ANALYSIS });
+        const script = createRunScriptTool(createReadScriptTools({ workspaceFs, lineage }));
+        const path = "runs/r1/s1/output/de.csv";
+
+        const code = `try { await tools.read_table({ path: "${path}", columns: ["lfc"] }); } catch (error) { return error.message; }`;
+        const result = (await script.execute({ description: "A script.", code }, ctx()))._unsafeUnwrap();
+        const call = { toolName: script.id, toolCallId: "test-tool-call", by: { model: "test-model" }, record: readToolCallRecord(result) };
+        foldCallRecords([script], [call], ctx().session, silentLogger);
+
+        expect(JSON.stringify(result)).toContain("padj");
+        expect(collector.getActs()).toEqual([
+            { kind: "tool_read", path, version: versionOf(path), size: statSync(join(root, path)).size, digest: computeSha256(readFileSync(join(root, path))) },
+        ]);
+    });
 });
 
 describe("read_table", () => {
@@ -179,7 +207,7 @@ describe("read_table", () => {
                     path: "runs/r1/s1/output/de.csv",
                     hash: computeSha256(bytes),
                     size: bytes.length,
-                    read: { version: versionOf("runs/r1/s1/output/de.csv"), size: bytes.length },
+                    read: { version: versionOf("runs/r1/s1/output/de.csv"), size: bytes.length, part: { digest: computeSha256(bytes) } },
                 },
             ],
         });
@@ -203,7 +231,14 @@ describe("read_table", () => {
         const result = (await readTable?.execute({ path: "/project/s1/raw/counts.csv" }, ctx()))?._unsafeUnwrap();
 
         expect(readToolCallRecord(result)).toEqual({
-            reads: [{ path: "/project/s1/raw/counts.csv", hash: "version:v7", size: table.length, read: { version: "v7", size: table.length } }],
+            reads: [
+                {
+                    path: "/project/s1/raw/counts.csv",
+                    hash: "version:v7",
+                    size: table.length,
+                    read: { version: "v7", size: table.length, part: { digest: computeSha256(Buffer.from(table)) } },
+                },
+            ],
         });
     });
 
@@ -359,7 +394,7 @@ describe("a compressed file", () => {
                     path: "runs/r1/s1/output/GSE1.zip",
                     hash: computeSha256(zip),
                     size: zip.length,
-                    read: { version: versionOf("runs/r1/s1/output/GSE1.zip"), size: zip.length },
+                    read: { version: versionOf("runs/r1/s1/output/GSE1.zip"), size: zip.length, part: { digest: computeSha256(zip) } },
                 },
             ],
         });
@@ -368,6 +403,8 @@ describe("a compressed file", () => {
     test("read_pdf reads a PDF inside it", async () => {
         const pdf = (await tool("read_pdf").execute({ path: "runs/r1/s1/output/GSE1.zip", entry: "GSE1/paper.pdf" }, ctx()))._unsafeUnwrap();
         expect(pdf).toMatchObject({ totalPages: 2 });
+        const digest = computeSha256(readFileSync(join(root, "runs/r1/s1/output/GSE1.zip")));
+        expect(readToolCallRecord(pdf)).toMatchObject({ reads: [{ path: "runs/r1/s1/output/GSE1.zip", hash: digest, read: { part: { digest } } }] });
     });
 
     test("a gzip-compressed table reads with no entry", async () => {

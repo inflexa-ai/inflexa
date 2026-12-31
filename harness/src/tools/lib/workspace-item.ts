@@ -3,8 +3,10 @@ import { err, ok, type Result } from "neverthrow";
 import type { AgentSession } from "../../auth/types.js";
 import type { ImportFiles, ImportItemKind } from "../../contracts/customization-import.js";
 import { presentAt } from "../../lib/present.js";
-import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
+import { workspaceReadOf } from "../../provenance/workspace-reads.js";
+import { readPartOf, type WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { ToolError } from "../define-tool.js";
+import type { OnRead } from "./call-reads.js";
 
 /** The most files that a read takes, one more than the limit of an item, thus the import pipeline refuses the item. */
 const ITEM_FILE_CAP = 65;
@@ -21,7 +23,12 @@ function trimSlashes(path: string): string {
     return path.slice(0, end);
 }
 
-async function readDirectory(fs: WorkspaceFilesystem, session: AgentSession, root: string): Promise<Result<ImportFiles, ToolError>> {
+async function readDirectory(
+    fs: WorkspaceFilesystem,
+    session: AgentSession,
+    root: string,
+    onRead: OnRead | undefined,
+): Promise<Result<ImportFiles, ToolError>> {
     const entries = [];
     let cursor: string | null = null;
     let pages = 0;
@@ -42,7 +49,10 @@ async function readDirectory(fs: WorkspaceFilesystem, session: AgentSession, roo
         session,
         entries.map(({ file }) => file),
         ITEM_BYTE_CAP,
-        (bytes) => bytes,
+        (bytes, { target, version, size }) => {
+            onRead?.(workspaceReadOf({ target, version, size, part: readPartOf(bytes, 0, size) }, bytes.length === size));
+            return bytes;
+        },
     );
     const files: [string, Uint8Array][] = [];
     for (const [index, { name }] of entries.entries()) {
@@ -56,19 +66,21 @@ async function readDirectory(fs: WorkspaceFilesystem, session: AgentSession, roo
 /**
  * The files of a customization item in the analysis of the session, read with the confinement of the workspace. A skill
  * or a template is a directory. An agent is one `.md` file, or a directory. The reads stop past the limits of an item,
- * thus the import pipeline refuses an item that is too large.
+ * thus the import pipeline refuses an item that is too large. `onRead` takes each file that it read.
  */
 export async function readWorkspaceItem(
     fs: WorkspaceFilesystem,
     session: AgentSession,
     kind: ImportItemKind,
     path: string,
+    onRead?: OnRead,
 ): Promise<Result<ImportFiles, ToolError>> {
     const root = trimSlashes(path);
-    if (kind !== "agent" || !root.endsWith(".md")) return readDirectory(fs, session, root);
+    if (kind !== "agent" || !root.endsWith(".md")) return readDirectory(fs, session, root, onRead);
     const read = await fs.readFile({ session, path: root, maxBytes: ITEM_BYTE_CAP });
     if (read.isErr() || read.value.kind === "changed") return err({ error: `The workspace did not read ${root}.`, retryable: true });
     if (read.value.kind === "not_found" || read.value.kind === "out_of_scope")
         return err({ error: `The path ${root} is not a file of this analysis.`, retryable: false });
+    onRead?.(workspaceReadOf(read.value, read.value.kind === "ok"));
     return ok({ [root.slice(root.lastIndexOf("/") + 1)]: read.value.content });
 }

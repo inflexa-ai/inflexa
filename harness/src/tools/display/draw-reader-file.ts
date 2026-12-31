@@ -30,7 +30,7 @@ import {
     refusal,
     WRONG_ANSWER,
     type AskFile,
-    type DataReaderToolDeps,
+    type DataReaderCallDeps,
     type DataReaderToolOpts,
     type Failure,
     type RefusedReads,
@@ -89,7 +89,7 @@ export type DrawnReaderFile = {
 
 export type ReaderView = ViewOf<"image"> | ViewOf<"volume"> | ViewOf<"cells">;
 
-export type DrawReaderFileDeps = DataReaderToolDeps & { readonly draw: DrawView; readonly opts?: DataReaderToolOpts };
+export type DrawReaderFileDeps = DataReaderCallDeps & { readonly draw: DrawView; readonly opts?: DataReaderToolOpts };
 
 const ToldFactsSchema = z.looseObject({ viewer: z.string() });
 

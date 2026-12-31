@@ -11,7 +11,8 @@ import { z } from "zod";
 
 import type { RegionPair } from "../../contracts/file-regions.js";
 import type { GenomePlace } from "../../workspace/data-reader.js";
-import { defineTool, type Tool, type WithToolCallRecord } from "../define-tool.js";
+import { defineTool, type Tool } from "../define-tool.js";
+import { recordingReads } from "../lib/call-reads.js";
 import {
     answerAboutFiles,
     answerList,
@@ -24,7 +25,7 @@ import {
     type Failure,
     type RefusedReads,
 } from "./data-reader-tool.js";
-import type { ScriptFileEffect } from "./file-tools.js";
+import type { WithReads } from "./file-tools.js";
 import { assemblyOf, locusSchema, locusText, placesOf, type Sequence } from "./genome-places.js";
 
 const MAX_PEAKS = 50;
@@ -351,7 +352,7 @@ const REFUSED: RefusedReads = {
 export function createMeasureSignalTool(
     deps: DataReaderToolDeps,
     opts: DataReaderToolOpts = DEFAULT_DATA_READER_TOOL_OPTS,
-): Tool<z.input<typeof measureSignalInput>, WithToolCallRecord<MeasureSignalOutput, ScriptFileEffect>> {
+): Tool<z.input<typeof measureSignalInput>, WithReads<MeasureSignalOutput>> {
     return defineTool({
         id: "measure_signal",
         concurrent: true,
@@ -372,6 +373,9 @@ export function createMeasureSignalTool(
             if (pairs.length === 0) return `${map?.sequenceCount ?? 0} sequences`;
             return `${pairs.length} ${pairs.length === 1 ? "pair" : "pairs"} of places`;
         },
-        execute: ({ path, ...question }, ctx) => answerAboutFiles(deps, opts, ctx, { path, refused: REFUSED, answerOf: (ask) => answerOf(ask, question) }),
+        execute: ({ path, ...question }, ctx) =>
+            recordingReads((onRead) =>
+                answerAboutFiles({ ...deps, onRead }, opts, ctx, { path, refused: REFUSED, answerOf: (ask) => answerOf(ask, question) }),
+            ),
     });
 }

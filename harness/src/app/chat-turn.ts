@@ -12,6 +12,7 @@ import { analysisScopeOf, type RequestSession, type Scope } from "../auth/types.
 import type { TurnReference } from "../contracts/turn-references.js";
 import type { UsageRecorder } from "../billing/usage-recorder.js";
 import type { TokenUsageRollup } from "../contracts/usage.js";
+import type { TurnFiles } from "../execution/turn-files.js";
 import { type Connectable, type DbError, type TransactionQuerier } from "../lib/db-result.js";
 import { okAsync, type ResultAsync } from "neverthrow";
 import { presentFirst } from "../lib/present.js";
@@ -263,6 +264,8 @@ export type RunChatTurnDeps = PrepareChatTurnDeps & {
     readonly observer: ObserverModel;
     /** Decides whether the person of the turn can read what a view or a list of pins shows, before each request that holds it. */
     readonly readAccess: Pick<ReadAccess, "allows">;
+    /** Keeps the files that the calls of the turn read. Absent on a host with no provenance log. */
+    readonly turnFiles?: TurnFiles;
 };
 
 /**
@@ -527,6 +530,7 @@ export async function runOpenTurn(
                 modelMiddleware: [...(transport.modelMiddleware ?? []), recordGuard],
                 usageRecorder: deps.usageRecorder,
                 toolOutputStore: createToolOutputStore(deps.pool),
+                turnFiles: deps.turnFiles,
                 promptCache: params.promptCache ?? CONVERSATION_PROMPT_CACHE,
                 turnInput,
                 compaction,

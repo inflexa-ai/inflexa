@@ -27,6 +27,7 @@ import { z } from "zod";
 import type { ToolCallValue } from "../contracts/chat-events.js";
 import { analysisScopeOf, type AgentSession } from "../auth/types.js";
 import { stripNulCharacters } from "../input-sanitization.js";
+import type { TurnFiles } from "../execution/turn-files.js";
 import type { Logger } from "../lib/logger.js";
 import { ResultError, toThrowable } from "../lib/result.js";
 import { errorMessageOf, errorNameOf, errorOf } from "../lib/thrown.js";
@@ -145,6 +146,7 @@ export type ToolRunContext = {
     /** The workflow of the loop. The body gives it, because a call that can move to the background runs outside the context of DBOS. */
     readonly turnId?: string;
     readonly capabilities: ProviderCapabilities;
+    readonly turnFiles?: TurnFiles;
     /** Keeps the text of each cut result. Absent: the run cuts, and it keeps nothing. */
     readonly store?: ToolOutputStore;
     readonly invocationId?: string;
@@ -570,7 +572,9 @@ async function settleCall(
     }
 
     try {
-        const result = await tool.execute(data, ctx);
+        const execute = (): ReturnType<Tool["execute"]> => tool.execute(data, ctx);
+        // A tool that starts a workflow runs in the body, where the order of the calls must stay, and it reads no file.
+        const result = await (run.turnFiles === undefined || tool.startsWorkflow === true ? execute() : run.turnFiles.ofCall(ctx, tool.id, execute));
         if (result.isErr()) {
             logToolFailure(tool, ctx.invocationId, result.error, run.log);
             return { output: errorOutput(toolErrorContent(result.error), result.error) };

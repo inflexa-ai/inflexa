@@ -95,7 +95,13 @@ const command = (paths: readonly string[], files?: CommandAct["files"]): Command
     exitCode: 0,
     files: files ?? { reads: paths.map((path) => ({ path, layers: ["preload"] })), writes: [] },
 });
-const tool = (path: string, version: string | null = "v1", size: number | null = 128): ToolReadAct => ({ kind: "tool_read", path, version, size });
+const tool = (path: string, version: string | null = "v1", size: number | null = 128, digest: string | null = null): ToolReadAct => ({
+    kind: "tool_read",
+    path,
+    version,
+    size,
+    digest,
+});
 const received = (path: string, rest: Partial<ReceivedFile> = {}): ReceivedFile => ({ indexRootId: "s1", path, version: "v1", size: 1, ...rest });
 const version: VersionRead = { kind: "version", version: "v1", size: 128 };
 
@@ -196,6 +202,45 @@ describe("the name of a read", () => {
         await startStep(RUN, "now");
 
         expect((await namesOf([STEP_FILE])).files).toEqual(["A:runs/OLD/s/de.csv@output version:v1"]);
+    });
+
+    test("a file of a chat has the name of its row before the host stored it, when a tool read each byte of the row", async () => {
+        await startStep(RUN, "now");
+        for (const path of ["data/x.csv", "data/y.csv"]) await seedSessionItem(pool, A, path, "t1", HASH);
+
+        const acts = [tool("data/x.csv", "v1", 1, HASH), tool("data/y.csv", "v1", 1, `sha256:${"b".repeat(64)}`)];
+        expect((await namesOf([], { acts })).files).toEqual([`A:data/x.csv@${HASH} version:v1`, "A:data/y.csv@version:v1 version:v1"]);
+    });
+
+    test("one version of a file of a chat has one name, by each reader of the step, when a tool read each byte of the row (scenario: A file of a chat that a tool and a command read)", async () => {
+        await startStep(RUN, "now");
+        const [x, y] = ["conversation-sessions/t1/derived/x.csv", "data/y.csv"];
+        for (const path of [x, y]) await seedSessionItem(pool, A, path, "t1", HASH);
+        const other = `/project/s1/out/a/${x}`;
+        const v1: VersionRead = { ...version, size: 1 };
+
+        const { files, inputs } = await namesOf([x, other, y], {
+            acts: [tool(x, "v1", 1, HASH), tool(y, "v1", 1, HASH)],
+            versions: { [`/${A}/${x}`]: v1, [other]: v1, [`/${A}/${y}`]: { ...v1, version: "v2" } },
+        });
+
+        const name = `A:${x}@${HASH} version:v1`;
+        expect(files).toEqual([name, `A:${y}@${HASH} version:v1`, `A:${y}@version:v2 version:v2`]);
+        expect(inputs).toEqual({ [x]: name, [short(other)]: name, [y]: `A:${y}@version:v2 version:v2` });
+    });
+
+    test("the record of the host names a version as the tool of the step that read it whole", async () => {
+        await startStep(RUN, "now");
+        const file = "conversation-sessions/t1/derived/x.csv";
+        await seedSessionItem(pool, A, file, "t1", HASH);
+        const path = `/project/s1/out/a/${file}`;
+        const ranges = { unit: "bytes", spans: [[0, 0]] } as const;
+        const record: ReadsRecord = { kind: "known", files: [received(`out/a/${file}`, { ranges })], isEndMissing: false };
+
+        const { files, inputs, facts } = await namesOf([path], { acts: [tool(file, "v1", 1, HASH)], record });
+
+        const name = `A:${file}@${HASH} version:v1`;
+        expect({ files, inputs, facts }).toEqual({ files: [name], inputs: { [short(path)]: name }, facts: [{ ranges, digest: undefined }] });
     });
 
     test("a file of a chat has the name of its row only at the version of the row", async () => {

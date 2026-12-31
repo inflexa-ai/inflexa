@@ -22,9 +22,11 @@ import type { ResolveReportAsset } from "../../report-render/assets.js";
 import { createDrawView } from "../../report-render/picture.js";
 import type { ViewFacts } from "../../report-render/view-facts.js";
 import type { PlanRowQuerier } from "../../state/plans.js";
+import type { WorkspaceRead } from "../../provenance/workspace-reads.js";
 import type { AskDataReader } from "../../workspace/data-reader.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { defineTool, withToolResultImages, type Tool, type ToolError, type ToolResultImage } from "../define-tool.js";
+import { type OnRead, recordingReads } from "../lib/call-reads.js";
 import { askAlterations } from "./ask-alterations.js";
 import { askTable } from "./ask-table.js";
 import { calledView, KINDS, lostRight, readCalledView, type CalledView, type ViewDeps } from "./called-view.js";
@@ -102,11 +104,12 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
     const draw = createDrawView(resolveAsset);
     const refused = (reason: string): Result<ShowOutput, ToolError> => ok({ shown: false, reason });
 
-    /** The view of the call with its picture. The error is a sentence for the agent. `read` takes each view whose files the draw reads. */
+    /** The view of the call with its picture. The error is a sentence for the agent. `read` takes each view whose files the draw reads, and `onRead` each file that it opened. */
     async function readyView(
         { view: named, title }: Asked,
         deps: ViewDeps,
         read: FileView[],
+        onRead: OnRead,
         signal: AbortSignal,
         heldChars: number,
     ): Promise<Result<Ready, string>> {
@@ -124,9 +127,9 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
         if (besideChars > TOOL_OUTPUT_KEEP_MAX) return err(TOO_LARGE_FOR_A_CARD);
         if (view.kind !== "table" || view.chart === null || view.form === "table") return ok({ kind: "file", path, title, called: called.value });
         const { session } = deps;
-        const ask = askDataReader && askAlterations({ readAccess: workspaceFs.readAccess, askDataReader }, { session, signal });
-        const table = askDataReader && askTable({ readAccess: workspaceFs.readAccess, askDataReader }, { session, signal });
-        const drawn = await drawView(view, title, { workspaceFs, session, draw, signal, ask, askTable: table }, besideChars);
+        const ask = askDataReader && askAlterations({ readAccess: workspaceFs.readAccess, askDataReader, onRead }, { session, signal });
+        const table = askDataReader && askTable({ readAccess: workspaceFs.readAccess, askDataReader, onRead }, { session, signal });
+        const drawn = await drawView(view, title, { workspaceFs, session, draw, signal, ask, askTable: table, onRead }, besideChars);
         if (drawn.isOk()) return ok({ kind: "chart", path, title, called: called.value, drawn: drawn.value });
         // The app draws the open file itself, also one that is too large for this picture.
         if (isOpen && drawn.error.kind !== "wrong_view") return ok({ kind: "file", path, title, called: called.value, noPicture: drawn.error.reason });
@@ -145,84 +148,97 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
         inputSchema: ShowInputSchema,
         view: "none",
         describeCall: ({ views = [], plan }) => plan ?? (views.length === 1 ? (views[0]?.view.path ?? "") : `${String(views.length)} files`),
-        execute: async ({ views = [], beside, plan }, ctx): Promise<Result<ShowOutput, ToolError>> => {
-            const { session, signal, invocationId } = ctx;
-            const source = session.provenance;
-            if (beside !== undefined && (views.length !== 2 || views.some(({ view }) => view.kind === "structure" && parseStructureUrl(view.path) !== null)))
-                return refused("`beside` takes exactly two views of files, and no plan and no structure of AlphaFold DB; nothing was shown");
-            if (plan !== undefined) {
-                const scope = { analysisId: analysisScopeOf(session.scope).analysisId, viewer: { userId: session.identity.user } };
-                const card = unwrapOrThrow(await buildPlanCardData(pool, plan, scope));
-                if (card === null) return refused("no plan has this id any more; make a new one, because the same id fails again");
-                await ctx.emit({ type: "data-plan", source, data: card });
-                return ok({ shown: true });
-            }
-
-            const open = await readOpenViews(workspaceFs.readAccess, ctx);
-            const pair = pairOf(beside, open);
-            const deps: ViewDeps = { readAccess: workspaceFs.readAccess, session, open };
-            const ready: Ready[] = [];
-            const read: FileView[] = [];
-            let failure: string | undefined;
-            const inOrder = [...views.entries()];
-            // The card of the first view holds the second one too, thus the second one tells its size first.
-            for (const [index, asked] of beside === undefined ? inOrder : inOrder.reverse()) {
-                const [other] = beside === undefined ? [] : ready;
-                const heldChars = other === undefined || other.kind === "structure" ? 0 : liveChars(other.called);
-                const one = await readyView(asked, { ...deps, isBeside: pair !== undefined && index === 1 }, read, signal, heldChars);
-                if (one.isErr()) {
-                    failure = one.error;
-                    break;
+        execute: ({ views = [], beside, plan }, ctx) =>
+            recordingReads(async (onRead): Promise<Result<ShowOutput, ToolError>> => {
+                const { session, signal, invocationId } = ctx;
+                const source = session.provenance;
+                if (
+                    beside !== undefined &&
+                    (views.length !== 2 || views.some(({ view }) => view.kind === "structure" && parseStructureUrl(view.path) !== null))
+                )
+                    return refused("`beside` takes exactly two views of files, and no plan and no structure of AlphaFold DB; nothing was shown");
+                if (plan !== undefined) {
+                    const scope = { analysisId: analysisScopeOf(session.scope).analysisId, viewer: { userId: session.identity.user } };
+                    const card = unwrapOrThrow(await buildPlanCardData(pool, plan, scope));
+                    if (card === null) return refused("no plan has this id any more; make a new one, because the same id fails again");
+                    await ctx.emit({ type: "data-plan", source, data: card });
+                    return ok({ shown: true });
                 }
-                ready.push(one.value);
-            }
-            if (beside !== undefined) ready.reverse();
-            // A refusal of a draw can hold a text of the file too, for example the names of its columns.
-            const counted = ready.flatMap((one) => (one.kind === "chart" ? (one.drawn.counted ?? []) : []));
-            const lost = await lostRight(read, deps, counted);
-            if (lost !== undefined) return refused(lost);
-            // A part of the answer can mislead, thus one view that fails shows none.
-            if (failure !== undefined) return refused(views.length === 1 ? failure : `${failure}; nothing was shown`);
 
-            const files = ready.flatMap((one) => (one.kind === "file" && one.called.isPlain ? [one] : []));
-            if (beside === undefined && files.length > 1 && files.length === ready.length) {
-                const data = fileReferenceCard(
-                    undefined,
-                    files.map(({ title, called }) => ({ ...called.entry, caption: title })),
-                );
-                await ctx.emit({ type: "data-file-reference", source, data });
-                return ok({ shown: true, views: files.map(({ path }) => ({ path, personGot: A_CARD })) });
-            }
+                const open = await readOpenViews(workspaceFs.readAccess, ctx);
+                const pair = pairOf(beside, open);
+                const deps: ViewDeps = { readAccess: workspaceFs.readAccess, session, open };
+                const ready: Ready[] = [];
+                const read: FileView[] = [];
+                const opened: WorkspaceRead[] = [];
+                let failure: string | undefined;
+                const inOrder = [...views.entries()];
+                // The card of the first view holds the second one too, thus the second one tells its size first.
+                for (const [index, asked] of beside === undefined ? inOrder : inOrder.reverse()) {
+                    const [other] = beside === undefined ? [] : ready;
+                    const heldChars = other === undefined || other.kind === "structure" ? 0 : liveChars(other.called);
+                    const one = await readyView(
+                        asked,
+                        { ...deps, isBeside: pair !== undefined && index === 1 },
+                        read,
+                        (one) => opened.push(one),
+                        signal,
+                        heldChars,
+                    );
+                    if (one.isErr()) {
+                        failure = one.error;
+                        break;
+                    }
+                    ready.push(one.value);
+                }
+                if (beside !== undefined) ready.reverse();
+                // A refusal of a draw can hold a text of the file too, for example the names of its columns.
+                const counted = ready.flatMap((one) => (one.kind === "chart" ? (one.drawn.counted ?? []) : []));
+                const lost = await lostRight(read, deps, counted);
+                if (lost !== undefined) return refused(lost);
+                for (const one of opened) onRead(one);
+                // A part of the answer can mislead, thus one view that fails shows none.
+                if (failure !== undefined) return refused(views.length === 1 ? failure : `${failure}; nothing was shown`);
 
-            const second = pair === undefined ? undefined : ready.flatMap((one) => (one.kind === "structure" ? [] : [one.called]))[1];
-            const besideLive = second && { ...second, isLinked: pair === "linked" };
-            const ownRoot = `/${analysisScopeOf(session.scope).analysisId}`;
-            const canonicalOf = (path: string): string => posix.resolve(ownRoot, path);
-            const places = placeViews(ready.map(placeOf), { open, beside, messages: ctx.messages ?? [], canonicalOf });
-            const shown: ShownView[] = [];
-            const pictures: ToolResultImage[] = [];
-            for (const [index, one] of ready.entries()) {
-                if (one.kind === "structure") {
-                    await ctx.emit({ type: "data-presentation", source, data: structureCard(one.source, one.title) });
-                    shown.push({ path: one.path, personGot: A_CARD });
-                    continue;
+                const files = ready.flatMap((one) => (one.kind === "file" && one.called.isPlain ? [one] : []));
+                if (beside === undefined && files.length > 1 && files.length === ready.length) {
+                    const data = fileReferenceCard(
+                        undefined,
+                        files.map(({ title, called }) => ({ ...called.entry, caption: title })),
+                    );
+                    await ctx.emit({ type: "data-file-reference", source, data });
+                    return ok({ shown: true, views: files.map(({ path }) => ({ path, personGot: A_CARD })) });
                 }
-                const { view, update, entry } = one.called;
-                const { opens = false, ownTab = false, personGot = A_CARD } = places[index] ?? {};
-                const liveView = liveViewOf(view, opens ? update : undefined, index === 0 ? besideLive : undefined);
-                const live = { liveView: ownTab ? { ...liveView, ownTab } : liveView, callId: `${invocationId}:${String(index)}` };
-                const { path } = one;
-                if (one.kind === "chart") {
-                    await ctx.emit({ type: "data-presentation", source, data: figureCard(one.drawn.card, live) });
-                    pictures.push({ base64: Buffer.from(one.drawn.png).toString("base64"), mediaType: "image/png", label: path });
-                    shown.push({ path, personGot, facts: one.drawn.facts });
-                } else {
-                    await ctx.emit({ type: "data-file-reference", source, data: fileReferenceCard(one.title, [entry], live) });
-                    shown.push({ path, personGot, noPicture: one.noPicture });
+
+                const second = pair === undefined ? undefined : ready.flatMap((one) => (one.kind === "structure" ? [] : [one.called]))[1];
+                const besideLive = second && { ...second, isLinked: pair === "linked" };
+                const ownRoot = `/${analysisScopeOf(session.scope).analysisId}`;
+                const canonicalOf = (path: string): string => posix.resolve(ownRoot, path);
+                const places = placeViews(ready.map(placeOf), { open, beside, messages: ctx.messages ?? [], canonicalOf });
+                const shown: ShownView[] = [];
+                const pictures: ToolResultImage[] = [];
+                for (const [index, one] of ready.entries()) {
+                    if (one.kind === "structure") {
+                        await ctx.emit({ type: "data-presentation", source, data: structureCard(one.source, one.title) });
+                        shown.push({ path: one.path, personGot: A_CARD });
+                        continue;
+                    }
+                    const { view, update, entry } = one.called;
+                    const { opens = false, ownTab = false, personGot = A_CARD } = places[index] ?? {};
+                    const liveView = liveViewOf(view, opens ? update : undefined, index === 0 ? besideLive : undefined);
+                    const live = { liveView: ownTab ? { ...liveView, ownTab } : liveView, callId: `${invocationId}:${String(index)}` };
+                    const { path } = one;
+                    if (one.kind === "chart") {
+                        await ctx.emit({ type: "data-presentation", source, data: figureCard(one.drawn.card, live) });
+                        pictures.push({ base64: Buffer.from(one.drawn.png).toString("base64"), mediaType: "image/png", label: path });
+                        shown.push({ path, personGot, facts: one.drawn.facts });
+                    } else {
+                        await ctx.emit({ type: "data-file-reference", source, data: fileReferenceCard(one.title, [entry], live) });
+                        shown.push({ path, personGot, noPicture: one.noPicture });
+                    }
                 }
-            }
-            const output: ShowOutput = { shown: true, views: shown };
-            return ok(pictures.length === 0 ? output : withToolResultImages(output, pictures));
-        },
+                const output: ShowOutput = { shown: true, views: shown };
+                return ok(pictures.length === 0 ? output : withToolResultImages(output, pictures));
+            }),
     });
 }

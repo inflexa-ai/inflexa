@@ -25,6 +25,7 @@ import type { ReadableFile } from "../../workspace/read-access.js";
 import { archiveKindOf, gzipEntryName } from "../script/archive.js";
 import { READS_AT_ONCE } from "../script/data-reader-tool.js";
 import { readTableFile, scriptTableFormat, TABLE_CELL_BUDGET, TABLE_READ_CAP_BYTES, tableRefusal } from "../script/file-tools.js";
+import type { OnRead } from "../lib/call-reads.js";
 import type { AskAlterations } from "./ask-alterations.js";
 import { isScientificTable, type AskTable } from "./ask-table.js";
 
@@ -137,6 +138,8 @@ export async function drawView(
         /** Absent: the host has no data reader. */
         readonly ask?: AskAlterations;
         readonly askTable?: AskTable;
+        /** Takes each file that the host opened. `ask` and `askTable` have the files of the data reader. */
+        readonly onRead: OnRead;
     },
     besideChars = 0,
 ): Promise<Result<DrawnView, DrawRefusal>> {
@@ -145,7 +148,7 @@ export async function drawView(
     const view = { ...rest, chart };
     const { trees, tests, track } = chartParts(chart);
     const read = (path: string, maxBytes: number, tooLarge: string): Promise<Result<ViewFile, string>> =>
-        readTableFile({ workspaceFs: deps.workspaceFs, session: deps.session, path, maxBytes, tooLarge });
+        readTableFile({ workspaceFs: deps.workspaceFs, session: deps.session, path, maxBytes, tooLarge, onRead: deps.onRead });
 
     const readFiles = async (rows?: ViewTableRows): Promise<Result<ViewCardTask["files"], string>> => {
         const table = rows === undefined ? await read(view.source.path, TABLE_READ_CAP_BYTES, TOO_LARGE) : ok(rows);

@@ -16,7 +16,7 @@ import type { GateFailure } from "../../lib/hooks.js";
 import { textOf } from "../../lib/unknown-text.js";
 import { ProvenanceCollector } from "../../provenance/collector.js";
 import { feedExecFrame } from "../../provenance/exec-frame.js";
-import { createWorkspaceReadLineage, type WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
+import { createWorkspaceReadLineage, type WorkspaceReadLineage, workspaceReadOf } from "../../provenance/workspace-reads.js";
 import { writeDownloads } from "../../state/downloads.js";
 import type { Querier } from "../../state/db.js";
 import { recordStoredFiles, replaceStepOutputs } from "../../state/outputs.js";
@@ -156,7 +156,7 @@ describe("a read of a file of the project", () => {
             const path = "/project/s1/a.csv";
             const target = { kind: "ok", root: { kind: "index_root", indexRootId: "s1" }, relative: "a.csv", canonical: path } as const;
 
-            const track = (lineage: WorkspaceReadLineage): void => lineage.track([lineage.readOf({ target, version: "v2", size: 9 }, null)]);
+            const track = (lineage: WorkspaceReadLineage): void => lineage.track([workspaceReadOf({ target, version: "v2", size: 9, part: {} }, false)]);
 
             const before = await attest({ answers: { [path]: answer }, tools: track });
             const after = await attest({ answers: { [path]: answer }, laterTools: track });
@@ -279,7 +279,7 @@ describe("a read of an output of an analysis that the disk of the step does not 
     it("keeps its path when a tool read a part of it and the registry does not have it", async () => {
         const target = { kind: "ok", root: { kind: "sibling", analysisId: "B" }, relative: "imports/a.csv", canonical: "/B/imports/a.csv" } as const;
 
-        const { inputs } = await attest({ tools: (lineage) => lineage.track([lineage.readOf({ target, version: "1", size: 9 }, null)]) });
+        const { inputs } = await attest({ tools: (lineage) => lineage.track([workspaceReadOf({ target, version: "1", size: 9, part: {} }, false)]) });
 
         expect(inputs).toEqual([{ path: "/B/imports/a.csv", hash: UNKNOWN_HASH, size: undefined, download: undefined }]);
     });

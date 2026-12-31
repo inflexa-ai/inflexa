@@ -6,6 +6,7 @@ import { withSchema } from "../../../__tests__/setup/postgres.js";
 import type { RegionPlace, TableRegionPlace } from "../../../contracts/file-regions.js";
 import type { AgentSession } from "../../../auth/types.js";
 import { ChatPartSchema } from "../../../contracts/schemas/chat-parts.js";
+import { computeSha256 } from "../../../lib/fs-helpers.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { ProvenanceCollector } from "../../../provenance/collector.js";
 import { projectFileHash } from "../../../provenance/types.js";
@@ -17,6 +18,7 @@ import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import type { AskDataReader } from "../../../workspace/data-reader.js";
 import type { HostFiles } from "../../../workspace/host-files.js";
 import { EMPTY_PROJECT_VIEW, type ProjectView } from "../../../workspace/project-view.js";
+import { readsOf } from "../../__fixtures__/reads.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readToolCallRecord } from "../../define-tool.js";
 import { createDrawFileRegionTool, createReadFileRegionsTool, type CanMakeRegion } from "../file-regions.js";
@@ -241,7 +243,7 @@ describe("read_file_regions on a table", () => {
         const { version } = (await workspaceFs.readFile({ session: contextOf("p-lineage").ctx.session, path: table }))
             .map((file) => (file.kind === "ok" ? file : undefined))
             ._unsafeUnwrap() ?? { version: "no file" };
-        expect(collector.getActs()).toEqual([{ kind: "tool_read", path: table, version, size: DE.length }]);
+        expect(collector.getActs()).toEqual([{ kind: "tool_read", path: table, version, size: DE.length, digest: computeSha256(Buffer.from(DE)) }]);
         expect(collector.getTrackedInputs()).toMatchObject([{ path: table, hash: projectFileHash(version) }]);
     });
 
@@ -317,6 +319,16 @@ describe("draw_file_region", () => {
         expect(ChatPartSchema.safeParse({ type: "data-file-region", path, region }).success).toBe(true);
     });
 
+    it("says the table whose rows it counted, and no picture", async () => {
+        const table = "/project/src1/de.csv";
+        const place = genes("G3");
+        const { ctx } = contextOf("p-reads");
+        const readsOfDraw = async (file: string, region: RegionPlace) => readsOf(await drawWith(yes).execute({ path: file, name: "Mine", place: region }, ctx));
+
+        expect(await readsOfDraw(table, place)).toMatchObject([{ path: table, read: { size: DE.length } }]);
+        expect(await readsOfDraw(path, image)).toEqual([]);
+    });
+
     it("scenario: Many outlines from one request", async () => {
         const { ctx, emitted } = contextOf("p-nuclei");
         const place: RegionPlace = { ...image, moreOutlines: triangles(49) };
@@ -357,6 +369,7 @@ describe("draw_file_region", () => {
             const place = groupsOf("cell_type", "B cells", "NK cells");
             const { result } = await drawOn("p-two-groups", blood, place, reader);
             expect(result).toMatchObject({ status: "ok", today: undefined });
+            expect(readToolCallRecord(result)).toMatchObject({ reads: [{ path: blood, read: { size: 1 } }] });
             expect(await placesOf(onDrive("p-two-groups", "blood.h5ad"))).toEqual([place]);
         });
 

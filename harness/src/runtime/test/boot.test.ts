@@ -30,7 +30,7 @@ import { recordThreadProject } from "../../state/active-turns.js";
 import { initCortexState } from "../../state/init.js";
 import { upsertAnalysis, upsertPlan } from "../../state/index.js";
 import { insertProvEvents } from "../../state/prov-events.js";
-import { conversationSessionDir } from "../../workspace/paths.js";
+import { conversationSessionDir, reportSessionDir } from "../../workspace/paths.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { QUIET_LOOK } from "../../tasks/__fixtures__/look-ports.js";
 
@@ -295,12 +295,23 @@ describe("bootHarness", () => {
             const ofChat = async () =>
                 (await keptFacts(db.pool, analysisId)).filter(({ eventId }) => eventId.startsWith("session:") || eventId.startsWith("call:"));
 
+            const callIn = (threadId: string, turnId: string, callId: string) =>
+                ({ analysisId, threadId, turnId, runId: null, callId, atMs: 0, userId: "u-42", model: "scripted-model" }) as const;
             function written(threadId: string, turnId: string, callId: string, path: string, content: string): ProvFact {
                 const hash = computeSha256(Buffer.from(content));
                 const file = fileOf({ analysisId, path }, { kind: "written", hash, size: content.length, isLast: true });
-                const call = { analysisId, threadId, turnId, runId: null, callId, atMs: 0, userId: "u-42", model: "scripted-model" };
-                return { type: "turn_file_written", ...call, tool: "write_file", file };
+                return { type: "turn_file_written", ...callIn(threadId, turnId, callId), tool: "write_file", file };
             }
+            /** The entry of a script that derived no file. */
+            const ranScript = (threadId: string, turnId: string): ProvFact => ({
+                type: "script_run",
+                ...callIn(threadId, turnId, "c1"),
+                reads: [],
+                writes: [],
+                tools: [],
+                ok: true,
+            });
+            const idsOf = (facts: Awaited<ReturnType<typeof ofChat>>) => facts.map(({ eventId, gap }) => ({ eventId, gap }));
 
             it(
                 "has the start of a conversation of the host one time, each file of its turns, and its report session (scenario: A conversation of the host)",
@@ -344,15 +355,19 @@ describe("bootHarness", () => {
                     const kept = await ofChat();
                     expect(kept.filter(({ eventId }) => eventId.startsWith("session:"))).toEqual(asKept(sessions));
                     const files = kept.filter(({ eventId }) => eventId.startsWith("call:"));
-                    const expected = [written(threadId, first, "c1", "a.md", "one"), written(threadId, second, "c1:1", "b.md", "two")];
-                    expect(files.map(({ eventId, gap }) => ({ eventId, gap }))).toEqual(asKept(expected).map(({ eventId, gap }) => ({ eventId, gap })));
+                    const expected = [
+                        written(threadId, first, "c1", "a.md", "one"),
+                        written(threadId, second, "c1:1", "b.md", "two"),
+                        ranScript(threadId, second),
+                    ];
+                    expect(idsOf(files)).toEqual(idsOf(asKept(expected)));
                     for (const { delta } of files) for (const id of ["agent-user-u-42", "scripted-model"]) expect(JSON.stringify(delta)).toContain(id);
                 },
                 TIMEOUT_MS,
             );
 
             it(
-                "has the entry of a write in the background, with the turn of the chat (scenario: A write in each place of a chat)",
+                "has the entry of a script in the background and of its write, with the turn of the chat (scenario: A write in each place of a chat)",
                 async () => {
                     const { threadId } = (await store.resolveConversationThread(analysisId, "u-42"))._unsafeUnwrap().thread;
                     host = start([{ threadId, call: script('await tools.write_file({ path: "b.md", content: "two" }); return 1;', true) }], {
@@ -361,25 +376,66 @@ describe("bootHarness", () => {
                     await host.said("booted");
 
                     const files = async () => (await ofChat()).filter(({ eventId }) => eventId.startsWith("call:"));
-                    await until("the entry of the write", async () => (await files()).length > 0);
-                    const [expected] = asKept([written(threadId, turnsOf(host)[0] ?? "", "c1:1", "b.md", "two")]);
-                    expect((await files()).map(({ eventId, gap }) => ({ eventId, gap }))).toEqual([{ eventId: expected?.eventId ?? "", gap: null }]);
+                    await until("the entry of the script", async () => (await files()).length > 1);
+                    const [turnId = ""] = turnsOf(host);
+                    expect(idsOf(await files())).toEqual(idsOf(asKept([written(threadId, turnId, "c1:1", "b.md", "two"), ranScript(threadId, turnId)])));
                 },
                 TIMEOUT_MS,
             );
 
-            it(
-                "has a gap for a script that finds its own file from an earlier run (scenario: A script that runs again)",
-                async () => {
-                    const { threadId } = (await store.resolveConversationThread(analysisId, "u-42"))._unsafeUnwrap().thread;
-                    await Bun.write(join(workspace, conversationSessionDir(threadId), "scripts/c1.js"), "return 1;");
+            it.each([
+                ["conversation", conversationSessionDir],
+                ["report", reportSessionDir],
+            ] as const)(
+                "has a gap for a script of a %s that finds its own file from an earlier run (scenario: A script that runs again)",
+                async (type, sessionDir) => {
+                    const threadId = "thread-1";
+                    (await store.createThread({ threadId, analysisId, type, userId: "u-42" }))._unsafeUnwrap();
+                    await Bun.write(join(workspace, sessionDir(threadId), "scripts/c1.js"), "return 1;");
 
                     host = start([{ threadId, call: script("return 1;", false) }], { PROV_LOG: "away" });
                     await host.said("booted");
 
                     const calls = (await ofChat()).filter(({ eventId }) => eventId.startsWith("call:"));
-                    const eventId = `call:${callKeyOf({ turnId: turnsOf(host)[0] ?? "", callId: "c1" })}/interrupted`;
-                    expect(calls).toEqual([{ eventId, gap: "interrupted", delta: null }]);
+                    const [turnId = ""] = turnsOf(host);
+                    const gap = { eventId: `call:${callKeyOf({ turnId, callId: "c1" })}/interrupted`, gap: "interrupted" };
+                    expect(idsOf(calls)).toEqual([gap, ...idsOf(asKept([ranScript(threadId, turnId)]))]);
+                },
+                TIMEOUT_MS,
+            );
+
+            it(
+                "has the read of a chat, a report session, a planner, and a run agent (scenario: Each agent outside a step)",
+                async () => {
+                    await keepPlan();
+                    await mkdir(join(workspace, "runs", runId, "qc"), { recursive: true });
+                    await Bun.write(join(workspace, "data/x.csv"), "gene\nTP53\n");
+                    const { threadId } = (await store.resolveConversationThread(analysisId, "u-42"))._unsafeUnwrap().thread;
+                    (await store.createThread({ threadId: "report-1", analysisId, type: "report", userId: "u-42" }))._unsafeUnwrap();
+                    const plan = { tool: "start_agent", input: { role: "planner", brief: "Plan it.", request: "Plan it." } };
+
+                    host = start([{ threadId }, { threadId: "report-1" }, { threadId, call: plan }], {
+                        PROV_LOG: "away",
+                        PROV_READ: "data/x.csv",
+                        PROV_PLAN_ID: planId,
+                        PROV_RUN_ID: runId,
+                    });
+                    await host.said("booted");
+                    const readRows = async () => {
+                        const { rows } = await db.pool.query<{ scope: string; event_id: string; delta: string }>(
+                            "SELECT scope, event_id, delta FROM cortex_prov_events WHERE event_id LIKE 'call:%/read:%'",
+                        );
+                        return rows.sort((one, other) => (one.scope < other.scope ? -1 : 1));
+                    };
+                    await until("the read of each agent", async () => (await readRows()).length >= 4);
+
+                    const rows = await readRows();
+                    expect(rows.map(({ scope }) => scope)).toEqual(["chat:report-1", `chat:${threadId}`, `chat:${threadId}`, `run:${runId}`].sort());
+                    expect(new Set(rows.map(({ event_id }) => event_id)).size).toBe(4);
+                    const [ofChatTurn = ""] = turnsOf(host);
+                    expect(rows.map(({ event_id }) => event_id.split("/")[0])).toContain(`call:${callKeyOf({ turnId: ofChatTurn, callId: "read" })}`);
+                    const digest = computeSha256(Buffer.from("gene\nTP53\n"));
+                    for (const { delta } of rows) for (const part of ["data/x.csv", digest]) expect(delta).toContain(part);
                 },
                 TIMEOUT_MS,
             );
@@ -430,7 +486,17 @@ describe("bootHarness", () => {
                 "keeps nothing on a host with no log",
                 async () => {
                     const { threadId } = (await store.resolveConversationThread(analysisId, "u-42"))._unsafeUnwrap().thread;
-                    host = start([{ threadId, call: writeFile("a.md", "one") }], { PROV_LOG: "none" });
+                    const read = { tool: "read_file", input: { path: "a.md" } };
+                    host = start(
+                        [
+                            { threadId, call: writeFile("a.md", "one") },
+                            { threadId, call: read },
+                            { threadId, call: script("return 1;", false) },
+                        ],
+                        {
+                            PROV_LOG: "none",
+                        },
+                    );
                     await host.said("booted");
 
                     expect(await readFile(join(workspace, "a.md"), "utf8")).toBe("one");
