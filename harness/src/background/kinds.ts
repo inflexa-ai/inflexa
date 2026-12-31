@@ -32,6 +32,8 @@ function callEntry(kind: CallEndKind, entry: Pick<KindEntry, "wakes" | "render" 
     return { audience: "notification", idOf: (payload) => callItemId(kind, textOf(payload.callId)), priority: CALL_ITEM_PRIORITY, ...entry };
 }
 
+const NO_RESULT = "It has no result, and it can have made a part of its changes. Look at what it did before you call it again.";
+
 export const CALL_KINDS: Readonly<Record<CallEndKind, KindEntry>> = {
     "call.done": callEntry("call.done", {
         wakes: () => true,
@@ -48,14 +50,13 @@ export const CALL_KINDS: Readonly<Record<CallEndKind, KindEntry>> = {
         wakes: (payload) => payload.reason === "deadline",
         render: (item) =>
             item.payload.reason === "deadline"
-                ? `[call ${textOf(item.payload.shortId)} canceled] ${textOf(item.payload.tool)} passed its time limit and was stopped. It has no result.`
-                : `[call ${textOf(item.payload.shortId)} canceled] The user stopped ${textOf(item.payload.tool)}. It has no result.`,
+                ? `[call ${textOf(item.payload.shortId)} canceled] ${textOf(item.payload.tool)} passed its time limit and was stopped. ${NO_RESULT}`
+                : `[call ${textOf(item.payload.shortId)} canceled] The user stopped ${textOf(item.payload.tool)}. ${NO_RESULT}`,
         display: (item) => ({ title: `${textOf(item.payload.tool)} stopped` }),
     }),
     "call.interrupted": callEntry("call.interrupted", {
         wakes: () => false,
-        render: (item) =>
-            `[call ${textOf(item.payload.shortId)} interrupted] ${textOf(item.payload.tool)} stopped because the server restarted. It has no result. Call it again if you still need it.`,
+        render: (item) => `[call ${textOf(item.payload.shortId)} interrupted] ${textOf(item.payload.tool)} stopped because the server restarted. ${NO_RESULT}`,
         display: (item) => ({ title: `${textOf(item.payload.tool)} interrupted` }),
     }),
 };
