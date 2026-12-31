@@ -52,7 +52,7 @@ The view of a table MUST hold the form, the chart, the limits of the axes, the f
 
 ### Requirement: A filter and a selection are rules
 
-A filter MUST be a test of a number, a range, a test of a text, a blank, a set of values, a list of rows, or a region of two columns. A selection MUST be a rule: a box, a lasso of at most 64 corners, a range of one column, a row, a list of 1 to 100 rows, a cell, a column, or values of a column. Both ends of a range MUST be in it. A range and a set of values can also name one group of the chart: its column, and its value, or null for the rows with no group. Then only the rows of this group match. A rule or a filter that names no group MUST have no such member after the parse. A filter of a range MUST accept each member of the rule of a range, and each filter with `exclude` MUST remove exactly the rows that match. A selection MUST hold at most 50 names, and a count that is null until the app counted the rows.
+A filter MUST be a test of a number, a range, a test of a text, a blank, a set of values, a list of rows, a region of two columns, or the elements of some sets. A selection MUST be a rule: a box, a lasso of at most 64 corners, a range of one column, a row, a list of 1 to 100 rows, a cell, a column, values of a column, or the elements of some sets. Both ends of a range MUST be in it. A range and a set of values can also name one group of the chart: its column, and its value, or null for the rows with no group. Then only the rows of this group match. A rule or a filter that names no group MUST have no such member after the parse. A filter of a range MUST accept each member of the rule of a range, and each filter with `exclude` MUST remove exactly the rows that match. A selection MUST hold at most 50 names, and a count that is null until the app counted the rows.
 
 #### Scenario: A lasso around many points
 
@@ -86,6 +86,21 @@ A filter MUST be a test of a number, a range, a test of a text, a blank, a set o
 - **GIVEN** a table with two arms on each day
 - **WHEN** a person leaves out the arm `treated` of the range of days 3 to 5
 - **THEN** one filter removes these rows, and it keeps the other arm of these days and the other days of this arm
+
+### Requirement: A rule names the elements of an UpSet chart by their sets
+
+A selection and a filter of a table MUST take the kind `sets`: the column of the elements, the column of the sets, and 1 to 12 different names of sets. The rule MUST pick each row of an element that is in all of the named sets. With `exact`, the element MUST be in no other set. A name MUST compare without the spaces around it. The sets of an element MUST come from the rows that pass each filter of another kind, as in the chart, whatever the order of the filters is. An element with no set matches no rule. Thus an intersection of any size has one length, and the count and the first names go beside it as for each other rule.
+
+#### Scenario: A selected intersection of an UpSet chart
+
+- **WHEN** a person selects the intersection of `TREATED_UP` and `SMALL` with 412 elements
+- **THEN** the agent gets the two names, `exact`, the count 412, and at most 50 names of elements
+
+#### Scenario: The elements of some sets
+
+- **GIVEN** an element in the sets A and B, and another one in A, B, and C
+- **WHEN** a filter names A and B
+- **THEN** it keeps the rows of both elements, and with `exact` only the rows of the first one
 
 ### Requirement: A message carries the view of the app
 

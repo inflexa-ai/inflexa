@@ -80,7 +80,7 @@ export const askAlterations =
         const conditions: RowCondition[] = [];
         for (const filter of filters) {
             const condition = RowConditionSchema.safeParse(filter);
-            if (!condition.success) return err("the data reader takes no filter of single rows");
+            if (!condition.success) return err("the data reader takes no filter of single rows, and none of sets");
             conditions.push(condition.data);
         }
         const { tracks = [], genes: named } = chart;

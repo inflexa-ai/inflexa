@@ -225,6 +225,15 @@ For a network and for a chord diagram, the derived chart and the live chart MUST
 - **WHEN** the app reads the rows of the edge
 - **THEN** it gets both rows, and each of the two nodes gives them too
 
+### Requirement: An app finds the parts of an UpSet chart by their names
+
+The option of an UpSet chart MUST have the series `intersections`, `sets`, `absent`, `joins`, and `members`. The data of `intersections` and of `sets` MUST be the sizes in the order of the bars. The data of `members` MUST be one pair for each dark dot: the place of its intersection, and the place of its set. The second y axis MUST hold the names of the sets in the order of their rows. Thus an app can light up and select an intersection with no second calculation of the figure.
+
+#### Scenario: The names that an app reads from the option
+
+- **WHEN** an app draws an UpSet chart of four sets
+- **THEN** it finds each series by its id, and each dark dot names its intersection and its set
+
 ### Requirement: The colors of nodes and of sectors
 
 The live chart MUST give the color of each category of a network by its name in the legend, and the color of each sector of a chord diagram by the name of the sector.

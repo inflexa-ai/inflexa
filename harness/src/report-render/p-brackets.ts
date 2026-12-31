@@ -43,7 +43,8 @@ export function groupTests(view: ChartView, table: ViewTable | undefined): Resul
     }
 
     const canPick = view.filters.every(
-        (filter) => filter.kind !== "rows" && filter.kind !== "region" && filterColumns(filter).every((column) => table.columns.has(column)),
+        (filter) =>
+            filter.kind !== "rows" && filter.kind !== "region" && filter.kind !== "sets" && filterColumns(filter).every((column) => table.columns.has(column)),
     );
     const picked = canPick ? shownRows(view, table).unwrapOr([]) : [];
     const bound = smallestPositiveValue(values);

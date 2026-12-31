@@ -6,6 +6,7 @@
 import { z } from "zod";
 
 import { ReadSampleSchema } from "../contracts/read-sample.js";
+import { UPSET_SET_LIMIT } from "../contracts/row-rules.js";
 import { pairSafeIndex } from "../lib/text.js";
 
 /** The members of a view that the picture does not show yet. */
@@ -15,6 +16,9 @@ export const MAX_FACT_GROUPS = 50;
 
 /** A figure writes at most some tens of names beside its points. */
 export const MAX_FACT_NAMES = 100;
+
+/** The intersections of two sets or more that the facts of an UpSet chart name. */
+export const MAX_FACT_INTERSECTIONS = 10;
 
 /** A cell of a file can hold some MiB, and a name in the facts is for one line of a text. */
 const MAX_NAME_CHARS = 200;
@@ -28,7 +32,7 @@ export const count = z.int().min(0);
 const name = z.string().max(MAX_NAME_CHARS);
 const statisticsRows = { used: count, leftOut: count };
 
-/** What the agent reads beside the picture. `leftOut` names what the view sets and the picture does not show, `cut` says what of the table is past the limit of the picture, `offLogAxis` counts the points at 0 or less, which have no place on a log axis of the view, and `estimate` gives the Kaplan-Meier method and row counts. `statistics` gives the row counts of a raw ROC, QQ, or line of means, and the positive class and AUC for ROC. */
+/** What the agent reads beside the picture. `leftOut` names what the view sets and the picture does not show, `cut` says what of the table is past the limit of the picture, `offLogAxis` counts the points at 0 or less, which have no place on a log axis of the view, and `estimate` gives the Kaplan-Meier method and row counts. `statistics` gives the row counts of a raw ROC, QQ, or line of means, and the positive class and AUC for ROC. `overlap` counts the elements of an UpSet chart: `shared` are in more than one set, and `largestShared` names the exact sets of the largest intersections of two sets or more. */
 export const ViewFactsSchema = z.object({
     rows: z.object({ file: count, shown: count }),
     readSample: ReadSampleSchema.optional(),
@@ -44,6 +48,14 @@ export const ViewFactsSchema = z.object({
             leftOut: count,
             unit: z.enum(["subjects", "rows"]),
             censored: z.array(name).max(MAX_FACT_GROUPS),
+        })
+        .optional(),
+    overlap: z
+        .object({
+            elements: count,
+            shared: count,
+            intersections: count,
+            largestShared: z.array(z.object({ sets: z.array(name).max(UPSET_SET_LIMIT), elements: count })).max(MAX_FACT_INTERSECTIONS),
         })
         .optional(),
     leftOut: z
