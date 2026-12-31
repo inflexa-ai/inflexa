@@ -76,7 +76,7 @@
         "zod": "^4.4.3",
       },
       "peerDependencies": {
-        "@inflexa-ai/prov-kernel": "^0.15.0",
+        "@inflexa-ai/prov-kernel": "^0.16.0",
         "zod": "^4.4.3",
       },
     },
@@ -135,7 +135,7 @@
 
     "@inflexa-ai/oxlint-plugin": ["@inflexa-ai/oxlint-plugin@0.8.0", "", { "dependencies": { "@oxlint/plugins": "^1.85.0", "oxlint-plugin-eslint": "^1.85.0" }, "peerDependencies": { "oxlint": "^1.85.0", "oxlint-tsgolint": ">=7.0.2003" }, "bin": { "directive-guard": "dist/directives/cli.js" } }, "sha512-HrJpaQj5wR4tEylY1gZAxYnlbXB8R1jurRpbc+dFWzATDO0z0wpscDq5f3dJg7JJ8/pcUl3oLS8H+RXOFbw/aA=="],
 
-    "@inflexa-ai/prov-kernel": ["@inflexa-ai/prov-kernel@0.15.0", "", { "dependencies": { "@inflexa-ai/tlog": "0.1.0", "@noble/curves": "2.5.0", "@noble/hashes": "^2.3.0", "neverthrow": "^8.2.0", "zod": "^4.4.3" }, "peerDependencies": { "@inflexa-ai/tsprov": "^0.7.0" } }, "sha512-kNEOJGZlM/KmrzIymkzJA4LGUSoHJJo6/SFismWh7l2WD60eNaoLGo9Mp0vNLS3Mu9EkVxcJoEBkBE1xGDbHzg=="],
+    "@inflexa-ai/prov-kernel": ["@inflexa-ai/prov-kernel@0.16.0", "", { "dependencies": { "@inflexa-ai/tlog": "0.1.0", "@noble/curves": "2.5.0", "@noble/hashes": "^2.3.0", "neverthrow": "^8.2.0", "zod": "^4.4.3" }, "peerDependencies": { "@inflexa-ai/tsprov": "^0.7.0" } }, "sha512-+nwLGXWFj9MfgFx4Ki8VknImTpwcG8ahgi5CVk72YLO+H7bQcXN0tD40qDp913w8JrnoPV63nswLEMAzIq+fDQ=="],
 
     "@inflexa-ai/tlog": ["@inflexa-ai/tlog@0.1.0", "", { "dependencies": { "@noble/curves": "2.5.0", "@noble/hashes": "2.5.0" } }, "sha512-AV+zZvwjxDit9donEk0XhfH+N1hpV127dcRQWdT5GRmGugbKHWcExDPmyyZl31G+kg33XTf5ADsmaFIhZuiEKw=="],
 

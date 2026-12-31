@@ -20,7 +20,7 @@ import { holdsStatement, parseEnvelope } from "@inflexa-ai/prov-kernel/dsse";
 import { err, ok, type Result } from "neverthrow";
 
 /** The version of the PROV dialect in a snapshot: the lower end of the range of the kernel in `package.json`, thus each host gives one value. */
-export const PROV_DIALECT = "0.15.0";
+export const PROV_DIALECT = "0.16.0";
 
 /** The document has two bytes at most for each byte that the fold counts, and the format takes a document of 256 MiB. */
 const MAX_FOLD_BYTES = 128 * 1024 * 1024;
