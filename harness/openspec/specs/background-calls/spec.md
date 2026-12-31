@@ -87,11 +87,18 @@ Before the placeholder returns, the harness MUST write a row for the call. The r
 
 At its start, a process MUST mark each `running` in-memory call of its executor with an earlier incarnation as `interrupted`. Any process MUST mark a `running` call whose lease expired as `interrupted`. Each mark MUST write one `call.interrupted` item without the wake flag. The sweep MUST find its rows through an index of the live calls, and its work MUST NOT grow with the calls that ended. A late end of a dead call MUST write nothing.
 
+A call that ended with no result can have made a part of its changes, and a new call of the tool does not find them. Thus the text of each `call.interrupted` and `call.canceled` item MUST say this, and MUST tell the agent to look at what the call did before it calls the tool again.
+
 #### Scenario: A restart interrupts the calls of the process
 
 - **GIVEN** a promoted call of incarnation 1, and a process that starts again as incarnation 2
 - **WHEN** the sweep runs
 - **THEN** the call is `interrupted`, one item exists, and no turn starts for it
+
+#### Scenario: The agent reads that a lost call can have made changes
+
+- **WHEN** the agent reads the item of a call that a restart, a time limit, or a person ended
+- **THEN** the item says that the call can have made a part of its changes, and that the agent must look at them before it calls the tool again
 
 #### Scenario: A dead promise writes nothing
 

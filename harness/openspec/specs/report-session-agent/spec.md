@@ -395,7 +395,7 @@ The "Do NOT" list MUST name the zero-p transcription, the raw-token prose, and t
 - **WHEN** a reviewer reads the prompt module
 - **THEN** the sliced look reads as one page in document order, and a truncated coverage names the unseen tail as absent from the look and not from the page
 
-### Requirement: A derivation of a small table runs in a script
+### Requirement: A script derives a small table
 
 The report agent MUST have `read_table` and `write_derived` as script tools, thus a derivation of a table of up to 16 MiB starts no container. `read_table` MUST read only a member whose bytes match its pinned hash. `write_derived` MUST write a new name under the derived directory of the session, and its record MUST hold each input that the script read, the code of the script, and the output hash. A larger table does not derive. A name with no extension MUST land as a CSV file with the extension `.csv`.
 
@@ -405,11 +405,11 @@ The report agent MUST have `read_table` and `write_derived` as script tools, thu
 - **THEN** the session state holds one derivation record with the source hash, the script text, and the output hash
 - **AND** no sandbox starts
 
-#### Scenario: A rerun of the call gives its record back
+#### Scenario: A script with a landed record does not run again
 
-- **GIVEN** a script whose derivation record landed
-- **WHEN** the step of the call runs again
-- **THEN** the call gives the record back, and no second record lands
+- **GIVEN** a script whose derivation record landed, and then the host stopped
+- **WHEN** the step of the script runs again
+- **THEN** the script does not run, the agent reads the path of the table, and no second record lands
 
 #### Scenario: A pinned table whose bytes changed
 
