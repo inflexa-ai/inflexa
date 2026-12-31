@@ -1527,6 +1527,7 @@ function copyBeforeMigration(db: Database, opts: MigrateOpts): Result<void, DbEr
             }
             renameSync(partial, copyPath);
             // Without this sync, a power loss after the commit of migration 14 can leave no `.pre-14` copy.
+            // A file system that has no flush of a folder gives no error and keeps that risk, else no start on it could migrate.
             const synced = syncFolderResult(dir, "sync the folder of the database copy");
             if (synced.isErr()) {
                 const { cause } = synced.error;

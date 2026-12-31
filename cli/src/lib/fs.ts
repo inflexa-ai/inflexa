@@ -252,6 +252,10 @@ export function syncFolderResult(dir: string, op: string): Result<void, FsError>
             }
             fsyncSync(fd);
             return ok(undefined);
+        } catch (cause) {
+            // Linux gives EINVAL for a file system that has no flush of a folder, for example a shared folder of a virtual machine.
+            if (errnoCode(cause) === "EINVAL") return ok(undefined);
+            throw cause;
         } finally {
             closeSync(fd);
         }

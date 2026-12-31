@@ -205,8 +205,8 @@ describe("syncFileResult and syncFolderResult", () => {
             process.stdout.write(syncFolderResult(".", "sync").match(() => "done", ({ cause }) => cause.message));
         `;
 
-        /** A library that writes the name of each flush of a folder, and that gives `answer` to a full flush. */
-        const spy = (answer: string): string => `#include <errno.h>
+        /** A library that writes the name of each flush of a folder, and that gives `answer` to a full flush and `plain` to an `fsync`. */
+        const spy = (answer: string, plain = "return fsync(fd);"): string => `#include <errno.h>
             #include <fcntl.h>
             #include <stdarg.h>
             #include <sys/stat.h>
@@ -226,7 +226,7 @@ describe("syncFileResult and syncFolderResult", () => {
                 va_end(rest);
                 return fcntl(fd, command, argument);
             }
-            static int spyFsync(int fd) { if (isFolder(fd)) write(1, "fsync ", 6); return fsync(fd); }
+            static int spyFsync(int fd) { if (!isFolder(fd)) return fsync(fd); write(1, "fsync ", 6); ${plain} }
             __attribute__((used, section("__DATA,__interpose"))) static const struct { const void *to, *from; } hooks[] = {
                 { spyFcntl, fcntl }, { spyFsync, fsync } };
         `;
@@ -239,6 +239,12 @@ describe("syncFileResult and syncFolderResult", () => {
         test.each(["ENOTSUP", "ENOTTY", "EINVAL"])("a volume with no full flush gets an fsync (%s)", (code) => {
             const hook = library("spy.dylib", spy(`errno = ${code}; return -1;`));
             expect(said(sync, { DYLD_INSERT_LIBRARIES: hook })).toEqual({ stdout: "F_FULLFSYNC fsync done", stderr: "" });
+        });
+
+        test("a file system with no flush of a folder is no error, and each other failure of its fsync is one", () => {
+            const refused = (code: string): string => library("spy.dylib", spy("errno = ENOTSUP; return -1;", `errno = ${code}; return -1;`));
+            expect(said(sync, { DYLD_INSERT_LIBRARIES: refused("EINVAL") })).toEqual({ stdout: "F_FULLFSYNC fsync done", stderr: "" });
+            expect(said(sync, { DYLD_INSERT_LIBRARIES: refused("EIO") }).stdout).toStartWith("F_FULLFSYNC fsync EIO");
         });
 
         test.each(["EIO", "ETIMEDOUT"] as const)("a flush that fails is an error, and no fsync hides it (%s)", (code) => {
