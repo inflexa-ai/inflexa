@@ -1580,6 +1580,7 @@ describe("POST {A}/run/:runId/cancel", () => {
             runningProfiles: () => Promise.resolve([]),
             purgeFor: failing("purgeFor"),
             provLog: { checkErase: failing("checkErase"), deleteAnalysis: failing("deleteAnalysis") },
+            keepHistory: failing("keepHistory"),
             planTextCleanup: failing("planTextCleanup"),
             lockProjects,
             lookAt: failing("lookAt"),

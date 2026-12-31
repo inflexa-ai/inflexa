@@ -11,9 +11,11 @@ import {
     nextLeafRecord,
     openStatement,
     readStatement,
+    signHeadClaim,
     signStatement,
     trustedKey,
     type EnvelopeError,
+    type ProvPublicKeyJwk,
     type ProvSigner,
     type ProvSigningError,
     type ReadStatement,
@@ -26,8 +28,11 @@ import { parseEnvelope } from "@inflexa-ai/prov-kernel/dsse";
 import {
     ed25519Signer,
     formatCheckpoint,
+    formatTlogProof,
+    formatVkey,
     leafHash,
     openCheckpoint,
+    proveInclusion,
     signNote,
     storedHashes,
     storedHashIndex,
@@ -44,13 +49,14 @@ import { err, ok, okAsync, Result, ResultAsync } from "neverthrow";
 import PQueue from "p-queue";
 
 import type { DbError } from "../../db/errors.ts";
-import { appendProvLog, deleteAnalysis, openProvLog, writeProvLogDocument, type NewProvLogLeaf } from "../../db/primary_mutation.ts";
+import { appendProvLog, deleteAnalysis, openProvLog, writeProvLogDocument, type ExpectedProvenance, type NewProvLogLeaf } from "../../db/primary_mutation.ts";
 import {
     getAnalysis,
     getOpenProvLog,
     getProvLogCheckpoint,
     getProvLogCheckpointAt,
     getProvLogSubject,
+    getProvenanceVersion,
     listProvLogHashes,
     listProvLogLeaves,
     listProvLogParts,
@@ -66,6 +72,7 @@ import { isAbsence, mkdirResult, readFileResult, renameResult, rmResult, statRes
 import { sha256Of } from "../../lib/hash.ts";
 import { getLogger } from "../../lib/log.ts";
 import { present } from "../../lib/present.ts";
+import { isProvenanceStored } from "./prov.ts";
 import { damagedKeyMessage, loadOrGenerateKeypair, type ImportedKeypair } from "./signing.ts";
 
 /**
@@ -117,9 +124,15 @@ type Identity = {
 type Sealed = { readonly envelope: string; readonly nonce: Uint8Array<ArrayBuffer>; readonly commitment: string };
 type Entry = Identity & Sealed;
 /** The record of an erase. It has no event, thus no other entry can be the same one. */
-type Redact = Sealed & { readonly kind: "redact"; readonly event: null };
+type Redact = Sealed & { readonly kind: "redact"; readonly event: null; readonly expected: ExpectedProvenance };
 
-type Keys = { readonly author: TrustedKey; readonly entrySigner: ProvSigner; readonly signer: NoteSigner; readonly verifier: Vkey };
+type Keys = {
+    readonly author: TrustedKey;
+    readonly publicKey: ProvPublicKeyJwk;
+    readonly entrySigner: ProvSigner;
+    readonly signer: NoteSigner;
+    readonly verifier: Vkey;
+};
 
 /** What the anchor says about the log, in the words of a verdict of the kernel. */
 export type ProvAnchorVerdict =
@@ -168,6 +181,17 @@ type KnownEvent = { readonly parts: number; readonly contents: Map<number, strin
  */
 export type AnalysisDelete = "deleted" | "absent" | { readonly unflushed: string };
 
+/** What an export of the history of an analysis has. The delete refuses when the database has something newer. */
+export type ExportedHistory = {
+    /** The leaf hash of the newest entry, or `null` when the log had no entry of the analysis. */
+    readonly exportedHead: string | null;
+    /** The chain hash of the document from before the log, or `null` when no signed one was there. */
+    readonly chainHash: string | null;
+};
+
+/** What a caller did with the history of an analysis before its delete. `given-up`: the person deletes the history too. */
+export type HistoryExport = ExportedHistory | "given-up";
+
 /** The delete of an analysis, which is an append of the log when the log has its entries. */
 export type AnalysisEraser = {
     /**
@@ -178,15 +202,46 @@ export type AnalysisEraser = {
     readonly checkErase: (analysisId: string) => ResultAsync<void, ProvLogError>;
     /**
      * Deletes the analysis and each row that hangs on it. The entries of an analysis with a history in the log go away with a signed
-     * `redact`, in the same transaction.
+     * `redact`, in the same transaction. An entry, a document, or a record in memory that is newer than the export refuses the delete.
      */
-    readonly deleteAnalysis: (analysisId: string) => ResultAsync<AnalysisDelete, ProvLogError>;
+    readonly deleteAnalysis: (analysisId: string, history: HistoryExport) => ResultAsync<AnalysisDelete, ProvLogError>;
 };
 
-/** The text of an error of the {@link AnalysisEraser} for the person. */
-export const eraseReason = (error: ProvLogError): string => (error.type === "retry" ? messageOf(error.cause) : error.reason);
+/** The proof of the newest leaf of an analysis: the small files of its bundle, all for one tree. */
+export type HistoryProof = {
+    /** The key that signed the checkpoint and the head claim. */
+    readonly publicKey: ProvPublicKeyJwk;
+    /** The text of the key for other tools. */
+    readonly verifierKey: string;
+    readonly checkpoint: string;
+    readonly inclusion: string;
+    readonly headClaim: string;
+    readonly subject: { readonly salt: string; readonly subjectId: string };
+    readonly head: { readonly subjectSeq: number; readonly leafHash: string };
+};
 
-export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKeypair, ProvSigningError>>): ProvLogStore & AnalysisEraser {
+/** What the writer of a bundle takes from the log. */
+export type HistoryProver = {
+    /** The proof of the newest leaf, or `null` for an analysis with no entry, which needs no key. It changes neither the log nor the anchor. */
+    readonly proveHistory: (analysisId: string) => ResultAsync<HistoryProof | null, ProvLogError>;
+};
+
+/** The text of an error of the {@link AnalysisEraser} for the person, with its period. */
+export function eraseReason(error: ProvLogError): string {
+    const text = error.type === "retry" ? messageOf(error.cause) : error.reason;
+    return text.endsWith(".") ? text : `${text}.`;
+}
+
+const NEWER_THAN_EXPORT = new Error("a record of the analysis came after its export, thus the export does not have it.");
+const newerThanExport = (): ProvLogRetry => ({ type: "retry", cause: NEWER_THAN_EXPORT });
+
+/**
+ * Whether a delete stopped because the export is not the newest history. This is proof that the delete wrote nothing. Another error is no
+ * proof: a commit that failed can still be on the disk after a loss of power.
+ */
+export const isNewerThanExport = (error: ProvLogError): boolean => error.type === "retry" && error.cause === NEWER_THAN_EXPORT;
+
+export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKeypair, ProvSigningError>>): ProvLogStore & AnalysisEraser & HistoryProver {
     // The size keeps the log correct without this queue, but then each append signs again for each one that commits first.
     const appends = new PQueue({ concurrency: 1 });
     let failureReported = false;
@@ -281,10 +336,13 @@ export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKey
                 ),
             );
         const entrySigner = createKeypairSigner(pair.value);
-        const author = await entrySigner.exportPublicKeyJwk().andThen((jwk) => trustedKey(jwk ?? {}));
+        const publicKey = await entrySigner.exportPublicKeyJwk();
+        if (publicKey.isErr()) return err(retry(`the key of the provenance log failed: ${publicKey.error.type}`, publicKey.error));
+        const author = await trustedKey(publicKey.value ?? {});
         if (author.isErr()) return err(retry(`the key of the provenance log failed: ${author.error.type}`, author.error));
         return ok({
             author: author.value,
+            publicKey: present(publicKey.value, "the public key that `trustedKey` accepted"),
             entrySigner,
             signer: await ed25519Signer(origin, pair.value),
             verifier: await verifierOf(origin, pair.value.publicKey),
@@ -370,6 +428,8 @@ export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKey
             const size = checkpoint?.treeSize ?? 0;
             const treeSize = size + rows.leaves.length;
             const note = await signNote(checkpointText(log.origin, treeSize, root), [signer]);
+            const redact = rows.leaves.find((leaf) => leaf.kind === "redact");
+            if (redact !== undefined && isNewerInMemory(analysisId, redact.expected)) return err(newerThanExport());
             const written = appendProvLog({ ...rows, size, logId: log.id, subject: subjectOf(analysisId), note }, { isTrial });
             if (written.isErr()) return err(writeFailed(written.error));
             switch (written.value) {
@@ -377,6 +437,8 @@ export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKey
                     return err(noAnalysis());
                 case "moved":
                     return ok("moved");
+                case "changed":
+                    return err(newerThanExport());
                 case "appended":
                     newest = { treeSize, note };
                     break;
@@ -392,16 +454,76 @@ export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKey
         return ok(settled.isErr() ? { unflushed: settled.error } : "settled");
     }
 
+    /** The proof of the newest leaf of an analysis. It makes the checks of an append before it signs, because its notes are evidence too. */
+    function prove(analysisId: string): Promise<Result<HistoryProof | null, ProvLogError>> {
+        return untilSettled(async (): Promise<Result<HistoryProof | null | "moved", ProvLogError>> => {
+            const found = historyOf(analysisId);
+            if (found.isErr()) return err(found.error);
+            const log = found.value;
+            if (log === null) return ok(null);
+            const keys = await keysOf(log.origin);
+            if (keys.isErr()) return err(keys.error);
+            const { publicKey, entrySigner, signer, verifier } = keys.value;
+            const verdict = await anchorBefore(log, verifier);
+            if (verdict.isErr()) return err(verdict.error);
+            const read = readTree(log, analysisId);
+            if (read.isErr()) return err(databaseFailed(read.error));
+            const { checkpoint, subject } = read.value;
+            if (checkpoint === null || subject === null || isPastTheTree(read.value)) return ok("moved");
+            // The proof leaves the database. When a loss of power takes the tree back, another tree of the same size gets a signature.
+            const flushed = flush();
+            if (flushed.isErr()) return err(flushed.error);
+            const { treeSize } = checkpoint;
+            return chainOf(analysisId, subject)
+                .andThen((chain) => leavesOf(log, [], { ...chain, checkpoint, known: new Map() }).map(({ root }) => ({ ...chain, root })))
+                .andThen((made) => withTree(log, new Map(), (hashes) => ok({ ...made, path: proveInclusion(treeSize, made.head.leafIndex, hashes) })))
+                .asyncAndThen(({ subjectKey, head, root, path }) => {
+                    const { subjectSeq, leafIndex, leafHash: lastHash } = head;
+                    const claim = {
+                        origin: log.origin,
+                        treeSize,
+                        rootHash: Buffer.from(root).toString("hex"),
+                        subjectKey,
+                        subjectSeq,
+                        leafIndex,
+                        leafHash: lastHash,
+                    };
+                    // The stored note has the signature of the key that made it. A person has only the key of today.
+                    return ResultAsync.fromSafePromise(signNote(checkpointText(log.origin, treeSize, root), [signer])).andThen((note) =>
+                        signHeadClaim(entrySigner, claim)
+                            .mapErr(({ type }) => retry(`the head claim has no signature: ${type}`))
+                            .map((headClaim): HistoryProof => ({
+                                publicKey,
+                                verifierKey: formatVkey(verifier),
+                                checkpoint: note,
+                                inclusion: formatTlogProof({ index: leafIndex, proof: path, checkpoint: note }),
+                                headClaim,
+                                subject: { salt: Buffer.from(subject.salt).toString("hex"), subjectId: subjectOf(analysisId) },
+                                head: { subjectSeq, leafHash: lastHash },
+                            })),
+                    );
+                });
+        });
+    }
+
     /** The delete of an analysis, or its trial. */
-    function erase(analysisId: string, opts: { isTrial: boolean }): Promise<Result<AnalysisDelete, ProvLogError>> {
+    function erase(analysisId: string, history: HistoryExport, opts: { isTrial: boolean }): Promise<Result<AnalysisDelete, ProvLogError>> {
         return untilSettled(async (): Promise<Result<AnalysisDelete | "moved", ProvLogError>> => {
             const found = historyOf(analysisId);
             if (found.isErr()) return err(found.error);
             if (found.value === null) {
                 // The log has no part in this delete.
                 if (opts.isTrial) return ok("deleted");
-                const deleted = deleteAnalysis(analysisId);
-                if (deleted.isOk()) return ok(deleted.value > 0 ? "deleted" : "absent");
+                if (history !== "given-up" && history.exportedHead !== null)
+                    return getProvenanceVersion(analysisId)
+                        .mapErr(databaseFailed)
+                        .andThen((row) =>
+                            row === null ? ok("absent" as const) : err(retry("the provenance log does not have the exported entry of the analysis now")),
+                        );
+                const expected = expectedOf(history);
+                if (isNewerInMemory(analysisId, expected)) return err(newerThanExport());
+                const deleted = deleteAnalysis(analysisId, expected);
+                if (deleted.isOk()) return deleted.value === "changed" ? err(newerThanExport()) : ok(deleted.value);
                 // The first entry of the analysis came after the look.
                 if (deleted.error.type === "constraint_violation" && deleted.error.constraint === "foreign_key") return ok("moved");
                 return err(databaseFailed(deleted.error));
@@ -409,7 +531,7 @@ export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKey
             const log = found.value;
             const keys = await keysOf(log.origin);
             if (keys.isErr()) return err(keys.error);
-            const attempt = await tryAppend(log, keys.value, analysisId, () => planErase(log, analysisId, keys.value.entrySigner), opts);
+            const attempt = await tryAppend(log, keys.value, analysisId, () => planErase(log, analysisId, history, keys.value.entrySigner), opts);
             return attempt.map((end) => {
                 if (end === "moved") return end;
                 return end === "settled" ? "deleted" : { unflushed: eraseReason(end.unflushed) };
@@ -430,8 +552,9 @@ export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKey
                 .map(({ origin }) => origin)
                 .asyncAndThen((origin) => okAsync(origin)),
         append: (analysisId, envelopes) => inTurn(() => append(analysisId, envelopes)),
-        checkErase: (analysisId) => inTurn(() => erase(analysisId, { isTrial: true })).map(() => undefined),
-        deleteAnalysis: (analysisId) => inTurn(() => erase(analysisId, { isTrial: false })),
+        checkErase: (analysisId) => inTurn(() => erase(analysisId, "given-up", { isTrial: true })).map(() => undefined),
+        deleteAnalysis: (analysisId, history) => inTurn(() => erase(analysisId, history, { isTrial: false })),
+        proveHistory: (analysisId) => inTurn(() => prove(analysisId)),
         read: (analysisId, afterSeq) =>
             getOpenProvLog()
                 .andThen((log) => (log === null ? ok({ leaves: [], headSeq: -1 }) : listProvLogLeaves(log.id, subjectOf(analysisId), afterSeq, PAGE_BYTES)))
@@ -664,13 +787,22 @@ function planAppend(log: ProvLog, analysisId: string, entries: readonly Entry[])
         });
 }
 
+const expectedOf = (history: HistoryExport): ExpectedProvenance => (history === "given-up" ? "any" : history);
+
+/**
+ * Whether the recorder holds a record of the analysis that is in no table. No comparison of the database finds it, and with the row gone
+ * nothing takes it. A record can come during each `await`, thus a caller asks in the same step as its commit.
+ */
+const isNewerInMemory = (analysisId: string, expected: ExpectedProvenance): boolean => expected !== "any" && !isProvenanceStored(analysisId);
+
 /** The `redact` that ends the chain of the analysis, on the tree of this moment. It writes nothing. `null`: another process changed the log. */
-async function planErase(log: ProvLog, analysisId: string, signer: ProvSigner): Promise<Result<Plan | null, ProvLogError>> {
+async function planErase(log: ProvLog, analysisId: string, history: HistoryExport, signer: ProvSigner): Promise<Result<Plan | null, ProvLogError>> {
     const read = readTree(log, analysisId);
     if (read.isErr()) return err(databaseFailed(read.error));
     const { checkpoint, subject } = read.value;
     if (subject === null || isPastTheTree(read.value)) return ok(null);
     return chainOf(analysisId, subject)
+        .andThen((chain) => (history === "given-up" || history.exportedHead === chain.head.leafHash ? ok(chain) : err(newerThanExport())))
         .asyncAndThen(({ subjectKey, head }) =>
             signStatement(signer, {
                 kind: "redact",
@@ -678,7 +810,14 @@ async function planErase(log: ProvLog, analysisId: string, signer: ProvSigner): 
             })
                 .mapErr(({ type }): ProvLogError => retry(`the record of the erase has no signature: ${type}`))
                 .andThen((envelope) => seal(envelope))
-                .andThen((sealed) => leavesOf(log, [{ ...sealed, kind: "redact", event: null }], { checkpoint, subjectKey, head, known: new Map() })),
+                .andThen((sealed) =>
+                    leavesOf(log, [{ ...sealed, kind: "redact", event: null, expected: expectedOf(history) }], {
+                        checkpoint,
+                        subjectKey,
+                        head,
+                        known: new Map(),
+                    }),
+                ),
         )
         .map((made) => ({ ...made, checkpoint, salt: subject.salt }));
 }
@@ -744,7 +883,8 @@ function leavesOf(
             if (made.isErr()) return err(retry(`no leaf can come after the last leaf of the analysis: ${made.error.type}`));
             const { text, next } = made.value;
             head = next;
-            leaves.push({ ...record, leafIndex, ...columns, envelope, nonce });
+            const row = { ...record, leafIndex, ...columns, envelope, nonce };
+            leaves.push(entry.kind === "redact" ? { ...row, kind: entry.kind, expected: entry.expected } : { ...row, kind: entry.kind });
             const first = storedHashIndex(0, leafIndex);
             for (const [i, hash] of storedHashes(leafIndex, leafHash(utf8.encode(text)), read).entries()) hashes.set(first + i, hash);
         }

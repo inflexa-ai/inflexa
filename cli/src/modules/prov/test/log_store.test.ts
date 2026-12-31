@@ -26,7 +26,7 @@ import { ed25519Signer, signNote } from "@inflexa-ai/tlog";
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
-import { deleteAnalysis, insertAnchor } from "../../../db/primary_mutation.ts";
+import { deleteAnalysis, insertAnchor, updateAnalysisProvenance } from "../../../db/primary_mutation.ts";
 import { db } from "../../../db/primary.ts";
 import { getAnalysis, listProvLogLeaves } from "../../../db/primary_query.ts";
 import * as queries from "../../../db/primary_query.ts";
@@ -42,7 +42,8 @@ import { objectContaining, stringContaining } from "../../../test_support/matche
 import { signedEntry, signedRecord, verifiedLog } from "../../../test_support/prov_log.ts";
 import { awaitOk } from "../../../test_support/result.ts";
 import { assertTestSandbox } from "../../../test_support/sandbox.ts";
-import { checkProvAnchor, createProvLogStore, type AnalysisEraser } from "../log_store.ts";
+import { checkProvAnchor, createProvLogStore, isNewerThanExport, type AnalysisEraser, type ExportedHistory, type HistoryProver } from "../log_store.ts";
+import * as prov from "../prov.ts";
 import { damagedKeyMessage, loadOrGenerateKeypair, loadPublicKey, resetSigningForTests, type ImportedKeypair } from "../signing.ts";
 
 const CHILD = join(import.meta.dir, "../../../test_support/log_child.ts");
@@ -54,7 +55,7 @@ const newPair = (): Promise<CryptoKeyPair> => crypto.subtle.generateKey("Ed25519
 
 let dir: string;
 let conn: Database;
-let store: ProvLogStore & AnalysisEraser;
+let store: ProvLogStore & AnalysisEraser & HistoryProver;
 let keypair: ImportedKeypair;
 let origin: string;
 
@@ -593,10 +594,10 @@ describe("the analysis and the log", () => {
         await awaitOk(store.writeDocument(A, sha256Of("one"), "one"));
         const before = [await eventsOf(A), await eventsOf(B)];
 
-        expect(deleteAnalysis(A)._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "foreign_key" });
+        expect(deleteAnalysis(A, "any")._unsafeUnwrapErr()).toMatchObject({ type: "constraint_violation", constraint: "foreign_key" });
         expect([await eventsOf(A), await eventsOf(B)]).toEqual(before);
 
-        expect(await awaitOk(store.deleteAnalysis(A))).toBe("deleted");
+        expect(await awaitOk(store.deleteAnalysis(A, "given-up"))).toBe("deleted");
         expect(getAnalysis(A)._unsafeUnwrap()).toBeNull();
         expect(document()).toEqual([]);
 
@@ -615,7 +616,7 @@ describe("the analysis and the log", () => {
 
     test("scenario: A late entry", async () => {
         await awaitOk(store.append(A, [await entry({ eventId: "a0" })]));
-        expect(await awaitOk(store.deleteAnalysis(A))).toBe("deleted");
+        expect(await awaitOk(store.deleteAnalysis(A, "given-up"))).toBe("deleted");
         const late = [await entry({ eventId: "a1", order: 1 })];
         const log = captureLog();
 
@@ -647,7 +648,7 @@ describe("the analysis and the log", () => {
         expect(size()).toBe(1);
         expect(document()).toEqual([{ analysis_id: A, sha256: sha256Of("one"), document: "one" }]);
 
-        expect(await awaitOk(store.deleteAnalysis(A))).toBe("deleted");
+        expect(await awaitOk(store.deleteAnalysis(A, "given-up"))).toBe("deleted");
         expect(document()).toEqual([]);
         expect(await verifiedLog(conn, keypair)).toEqual({ leaves: 2, sizes: [1, 2] });
     });
@@ -695,7 +696,7 @@ describe("the analysis and the log", () => {
 
     test("scenario: A deleted analysis", async () => {
         await awaitOk(store.writeDocument(A, sha256Of("one"), "one"));
-        deleteAnalysis(A)._unsafeUnwrap();
+        deleteAnalysis(A, "any")._unsafeUnwrap();
         expect(document()).toEqual([]);
 
         expect((await store.writeDocument(A, sha256Of("one"), "one"))._unsafeUnwrapErr()).toMatchObject(noAnalysis);
@@ -739,7 +740,7 @@ describe("the delete of an analysis", () => {
         await awaitOk(store.checkErase(A));
         expect([rows(), await eventsOf(A), getAnalysis(A)._unsafeUnwrap()]).toEqual(before);
         expect(await awaitOk(checkProvAnchor(keypair.publicKey))).toEqual({ state: "pass", anchorSize: 2, logSize: 2 });
-        expect(await awaitOk(store.deleteAnalysis(A))).toBe("deleted");
+        expect(await awaitOk(store.deleteAnalysis(A, "given-up"))).toBe("deleted");
 
         const stored = conn.query<{ envelope: string }, []>("SELECT envelope FROM prov_log_payloads").all();
         const payloadOf = (envelope: string): string => Buffer.from(parseEnvelope(Buffer.from(envelope))._unsafeUnwrap().payload).toString();
@@ -748,7 +749,7 @@ describe("the delete of an analysis", () => {
         ]);
         expect(await verifiedLog(conn, keypair)).toEqual({ leaves: 3, sizes: [2, 3] });
         expect(await awaitOk(checkProvAnchor(keypair.publicKey))).toMatchObject({ state: "pass", logSize: 3 });
-        expect(await awaitOk(store.deleteAnalysis(A))).toBe("absent");
+        expect(await awaitOk(store.deleteAnalysis(A, "given-up"))).toBe("absent");
     });
 
     test("scenario: The delete of an analysis with no entry", async () => {
@@ -756,7 +757,7 @@ describe("the delete of an analysis", () => {
         const locked = createProvLogStore(damagedKey);
 
         await awaitOk(locked.checkErase(A));
-        expect(await awaitOk(locked.deleteAnalysis(A))).toBe("deleted");
+        expect(await awaitOk(locked.deleteAnalysis(A, "given-up"))).toBe("deleted");
 
         expect([size(), getAnalysis(A)._unsafeUnwrap()]).toEqual([1, null]);
     });
@@ -765,7 +766,7 @@ describe("the delete of an analysis", () => {
         await awaitOk(store.append(A, [await entry({ eventId: "a0" })]));
         const locked = createProvLogStore(damagedKey);
 
-        for (const refused of [(await locked.checkErase(A))._unsafeUnwrapErr(), (await locked.deleteAnalysis(A))._unsafeUnwrapErr()])
+        for (const refused of [(await locked.checkErase(A))._unsafeUnwrapErr(), (await locked.deleteAnalysis(A, "given-up"))._unsafeUnwrapErr()])
             expect(refused).toMatchObject({ type: "retry", cause: { message: damagedKeyMessage(DAMAGED) } });
 
         expect([size(), getAnalysis(A)._unsafeUnwrap()?.id]).toEqual([1, A]);
@@ -804,7 +805,7 @@ describe("the delete of an analysis", () => {
             // The anchor also finds some of these. This is the rule for a log that has none.
             removeAnchors();
 
-            for (const erase of [store.checkErase, store.deleteAnalysis])
+            for (const erase of [store.checkErase, (id: string) => store.deleteAnalysis(id, "given-up")])
                 expect({ name, refused: (await erase(A))._unsafeUnwrapErr() }).toMatchObject({
                     name,
                     refused: { type: "retry", cause: { message: stringContaining(message) } },
@@ -818,7 +819,7 @@ describe("the delete of an analysis", () => {
         const newer = await signNote(`${origin}\n9\n${Buffer.alloc(32, 1).toString("base64")}\n`, [await ed25519Signer(origin, keypair)]);
         writeFileSync(join(env.provAnchorDir, `${sha256Of(origin)}.txt`), newer);
 
-        for (const refused of [(await store.checkErase(A))._unsafeUnwrapErr(), (await store.deleteAnalysis(A))._unsafeUnwrapErr()])
+        for (const refused of [(await store.checkErase(A))._unsafeUnwrapErr(), (await store.deleteAnalysis(A, "given-up"))._unsafeUnwrapErr()])
             expect(refused).toMatchObject({ type: "retry", cause: { message: stringContaining("does not contain its own checkpoint of 9 entries") } });
 
         expect([size(), getAnalysis(A)._unsafeUnwrap()?.id]).toEqual([1, A]);
@@ -828,7 +829,7 @@ describe("the delete of an analysis", () => {
         await awaitOk(store.append(A, [await entry({ eventId: "a0" })]));
         conn.run("PRAGMA journal_mode = DELETE");
 
-        for (const refused of [(await store.checkErase(A))._unsafeUnwrapErr(), (await store.deleteAnalysis(A))._unsafeUnwrapErr()])
+        for (const refused of [(await store.checkErase(A))._unsafeUnwrapErr(), (await store.deleteAnalysis(A, "given-up"))._unsafeUnwrapErr()])
             expect(refused).toMatchObject({ type: "retry", cause: { message: stringContaining("no WAL") } });
 
         expect([size(), getAnalysis(A)._unsafeUnwrap()?.id]).toEqual([1, A]);
@@ -839,7 +840,7 @@ describe("the delete of an analysis", () => {
         const sync = spyOn(fs, "syncFileResult").mockImplementation((_path, op) => err({ type: "io_failed", op, cause: new Error("no flush") }));
 
         expect((await store.checkErase(A))._unsafeUnwrapErr()).toMatchObject({ type: "retry", cause: { message: stringContaining("no flush") } });
-        const outcome = await awaitOk(store.deleteAnalysis(A));
+        const outcome = await awaitOk(store.deleteAnalysis(A, "given-up"));
         sync.mockRestore();
 
         expect(outcome).toMatchObject({ unflushed: stringContaining("no flush") });
@@ -858,18 +859,88 @@ describe("the delete of an analysis", () => {
             await awaitOk(other.append(B, [ofB]));
             await awaitOk(other.append(A, [late]));
         });
-        expect(await awaitOk(store.deleteAnalysis(A))).toBe("deleted");
+        expect(await awaitOk(store.deleteAnalysis(A, "given-up"))).toBe("deleted");
 
         expect((await verifiedLog(conn, keypair)).leaves).toBe(4);
         expect(await eventsOf(B)).toMatchObject([{ subjectSeq: 0 }]);
         expect(conn.query("SELECT count(*) AS n FROM prov_log_payloads").get()).toEqual({ n: 2 });
     });
 
+    test("scenario: An entry after the export", async () => {
+        const a0 = await entry({ eventId: "a0" });
+        const a1 = await entry({ eventId: "a1", order: 1 });
+        const exported = async (): Promise<ExportedHistory> => ({
+            exportedHead: (await awaitOk(store.proveHistory(A)))?.head.leafHash ?? null,
+            chainHash: null,
+        });
+
+        const none = await exported();
+        expect(none).toEqual({ exportedHead: null, chainHash: null });
+        await awaitOk(store.append(A, [a0]));
+        expect(isNewerThanExport((await store.deleteAnalysis(A, none))._unsafeUnwrapErr())).toBe(true);
+
+        const first = await exported();
+        await awaitOk(store.append(A, [a1]));
+        expect(isNewerThanExport((await store.deleteAnalysis(A, first))._unsafeUnwrapErr())).toBe(true);
+
+        const second = await exported();
+        beforeSignature(() => {
+            expect(Bun.spawnSync([process.execPath, CHILD, join(dir, "prov_key.json"), A, "late", "1"], { env: Bun.env }).exitCode).toBe(0);
+            return Promise.resolve();
+        });
+        expect(isNewerThanExport((await store.deleteAnalysis(A, second))._unsafeUnwrapErr())).toBe(true);
+
+        expect([(await eventsOf(A)).length, getAnalysis(A)._unsafeUnwrap()?.id, (await verifiedLog(conn, keypair)).leaves]).toEqual([3, A, 3]);
+        expect(await awaitOk(store.deleteAnalysis(A, await exported()))).toBe("deleted");
+    });
+
+    test.each([0, 1])("scenario: A document after the export (with %d entries in the log)", async (entries) => {
+        for (let order = 0; order < entries; order++) await awaitOk(store.append(A, [await entry({ eventId: `a${String(order)}`, order })]));
+        const exportedHead = (await awaitOk(store.proveHistory(A)))?.head.leafHash ?? null;
+        updateAnalysisProvenance(A, "{}", "first", "signature")._unsafeUnwrap();
+        updateAnalysisProvenance(A, '{"prefix":{}}', "second", "signature")._unsafeUnwrap();
+
+        expect(isNewerThanExport((await store.deleteAnalysis(A, { exportedHead, chainHash: "first" }))._unsafeUnwrapErr())).toBe(true);
+        expect([getAnalysis(A)._unsafeUnwrap()?.id, (await eventsOf(A)).length]).toEqual([A, entries]);
+
+        const inMemory = spyOn(prov, "isProvenanceStored").mockReturnValue(false);
+        expect(isNewerThanExport((await store.deleteAnalysis(A, { exportedHead, chainHash: "second" }))._unsafeUnwrapErr())).toBe(true);
+        inMemory.mockRestore();
+        expect(await awaitOk(store.deleteAnalysis(A, { exportedHead, chainHash: "second" }))).toBe("deleted");
+    });
+
+    test.each([1, 2])("a record that the recorder takes during the signature %d of the erase stops it", async (at) => {
+        await awaitOk(store.append(A, [await entry({ eventId: "a0" })]));
+        const exported = { exportedHead: present(await awaitOk(store.proveHistory(A))).head.leafHash, chainHash: null };
+        let isStored = true;
+        const memory = spyOn(prov, "isProvenanceStored").mockImplementation(() => isStored);
+        const sign = crypto.subtle.sign.bind(crypto.subtle);
+        let signatures = 0;
+        const signature = spyOn(crypto.subtle, "sign").mockImplementation((...given: Parameters<typeof sign>) => {
+            if (++signatures === at) isStored = false;
+            return sign(...given);
+        });
+        const stopped = await store.deleteAnalysis(A, exported);
+        signature.mockRestore();
+        memory.mockRestore();
+        expect([signatures, isNewerThanExport(stopped._unsafeUnwrapErr())]).toEqual([2, true]);
+        expect([getAnalysis(A)._unsafeUnwrap()?.id, (await eventsOf(A)).length]).toEqual([A, 1]);
+        expect(await awaitOk(store.deleteAnalysis(A, exported))).toBe("deleted");
+    });
+
+    test("an exported entry that the log does not have now refuses the delete", async () => {
+        const gone = { exportedHead: "ab".repeat(32), chainHash: null };
+        expect((await store.deleteAnalysis(A, gone))._unsafeUnwrapErr()).toMatchObject({
+            cause: { message: stringContaining("does not have the exported entry") },
+        });
+        expect(getAnalysis(A)._unsafeUnwrap()?.id).toBe(A);
+    });
+
     test("a first entry between the look and the delete makes the delete an erase", async () => {
         await awaitOk(store.append(A, [await entry({ eventId: "a0" })]));
         const look = spyOn(queries, "getProvLogSubject").mockImplementationOnce(() => ok(null));
 
-        expect(await awaitOk(store.deleteAnalysis(A))).toBe("deleted");
+        expect(await awaitOk(store.deleteAnalysis(A, "given-up"))).toBe("deleted");
         look.mockRestore();
 
         expect(await verifiedLog(conn, keypair)).toMatchObject({ leaves: 2 });
@@ -878,14 +949,14 @@ describe("the delete of an analysis", () => {
 
     test("scenario: A read after the delete", async () => {
         await awaitOk(store.append(A, [await entry({ eventId: "a0" })]));
-        expect(await awaitOk(store.deleteAnalysis(A))).toBe("deleted");
+        expect(await awaitOk(store.deleteAnalysis(A, "given-up"))).toBe("deleted");
 
         expect((await store.read(A, -1))._unsafeUnwrapErr()).toMatchObject({ type: "retry", cause: { message: stringContaining("no such analysis") } });
     });
 
     test("a delete between the page and the look at the row gives no empty history (scenario: A read after the delete)", async () => {
         const page = spyOn(queries, "listProvLogLeaves").mockImplementationOnce(() => {
-            deleteAnalysis(A)._unsafeUnwrap();
+            deleteAnalysis(A, "any")._unsafeUnwrap();
             return ok({ leaves: [], headSeq: -1 });
         });
 
@@ -893,6 +964,55 @@ describe("the delete of an analysis", () => {
         page.mockRestore();
 
         expect(read._unsafeUnwrapErr()).toMatchObject({ type: "retry", cause: { message: stringContaining("no such analysis") } });
+    });
+});
+
+describe("the proof of the newest leaf", () => {
+    test("scenario: Another process appends during the reads", async () => {
+        await awaitOk(store.append(A, [await entry({ eventId: "a0" })]));
+        const real = queries.getProvLogSubject;
+        let looks = 0;
+        const look = spyOn(queries, "getProvLogSubject").mockImplementation((...given) => {
+            // The second look comes after the read of the checkpoint.
+            if (++looks === 2) expect(Bun.spawnSync([process.execPath, CHILD, join(dir, "prov_key.json"), A, "late", "1"], { env: Bun.env }).exitCode).toBe(0);
+            return real(...given);
+        });
+        const proof = present(await awaitOk(store.proveHistory(A)));
+        look.mockRestore();
+        expect(proof.head.subjectSeq).toBe(1);
+        expect(proof.checkpoint.split("\n")[1]).toBe("2");
+        expect(proof.inclusion).toContain(proof.checkpoint);
+    });
+
+    test("scenario: A disk that refuses the flush of the log", async () => {
+        await awaitOk(store.append(A, [await entry({ eventId: "a0" })]));
+        const sync = spyOn(fs, "syncFileResult").mockImplementation((_path, op) => err({ type: "io_failed", op, cause: new Error("no flush") }));
+        const refused = await store.proveHistory(A);
+        sync.mockRestore();
+        expect(refused._unsafeUnwrapErr()).toMatchObject({ type: "retry", cause: { message: stringContaining("no flush") } });
+    });
+
+    test("scenario: A log that the store does not sign, and one with no anchor", async () => {
+        await awaitOk(store.append(A, await entries({ eventId: "a0" }, { eventId: "a1", order: 1 })));
+        const anchor = join(env.provAnchorDir, present(readdirSync(env.provAnchorDir)[0]));
+        const newest = readFileSync(anchor, "utf8");
+        removeAnchors();
+        expect(present(await awaitOk(store.proveHistory(A))).checkpoint).toBe(newest);
+        expect([existsSync(anchor), size()]).toEqual([false, 2]);
+
+        const foreign = await signNote(newest.split("\n\n")[0]?.replace("\n2\n", "\n9\n").concat("\n") ?? "", [await ed25519Signer(origin, keypair)]);
+        mkdirSync(env.provAnchorDir, { recursive: true });
+        writeFileSync(anchor, foreign);
+        expect((await store.proveHistory(A))._unsafeUnwrapErr()).toMatchObject({
+            cause: { message: stringContaining("does not contain its own checkpoint of 9 entries") },
+        });
+        removeAnchors();
+
+        unlock("prov_log_hashes");
+        conn.run("UPDATE prov_log_hashes SET hash = zeroblob(32)");
+        expect((await store.proveHistory(A))._unsafeUnwrapErr()).toMatchObject({
+            cause: { message: stringContaining("the tree of the provenance log is damaged") },
+        });
     });
 });
 

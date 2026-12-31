@@ -252,6 +252,10 @@ export function syncFolderResult(dir: string, op: string): Result<void, FsError>
             }
             fsyncSync(fd);
             return ok(undefined);
+        } catch (cause) {
+            // Linux gives EINVAL for a file system that has no flush of a folder, for example a shared folder of a virtual machine.
+            if (errnoCode(cause) === "EINVAL") return ok(undefined);
+            throw cause;
         } finally {
             closeSync(fd);
         }
@@ -283,6 +287,26 @@ export function mkdirNewAsync(path: string, op: string): ResultAsync<boolean, Fs
     return ResultAsync.fromPromise(mkdir(path), (cause) => cause)
         .map(() => true)
         .orElse((cause) => (errnoCode(cause) === "EEXIST" ? ok(false) : err<never, FsError>({ type: "io_failed", op, cause })));
+}
+
+/** `path`, or the first one of `<path>-2`, `<path>-3`, and so on, where nothing is, also no link. */
+export function freePathAsync(path: string, op: string): ResultAsync<string, FsError> {
+    return ResultAsync.fromPromise(
+        (async () => {
+            for (let count = 1; ; count++) {
+                const candidate = count === 1 ? path : `${path}-${String(count)}`;
+                const isTaken = await lstat(candidate).then(
+                    () => true,
+                    (cause: unknown) => {
+                        if (isAbsence(cause)) return false;
+                        throw cause;
+                    },
+                );
+                if (!isTaken) return candidate;
+            }
+        })(),
+        (cause): FsError => ({ type: "io_failed", op, cause }),
+    );
 }
 
 /** Remove the folder `path` only when it is empty. An absent folder, and one that holds something, is a success. */

@@ -1,7 +1,10 @@
+import { dirname } from "node:path";
+
 import type { DeadAnchorView, KeptAnchorView, UnclearPlace } from "../../api/anchors.ts";
 import { confirm, fail, stdinIsTTY, stdoutIsTTY } from "../../lib/cli.ts";
 import { visibleText } from "../../lib/env.ts";
 import { expandAndResolve } from "../../lib/paths.ts";
+import { withinDeadline } from "../../lib/timer.ts";
 import { DEFAULT_CLIENT_OPTS, describeClientError, type ClientError, type ClientOpts } from "../api.ts";
 import { pruneAnchors, relocateAnchor, repairAnchor } from "../anchors.ts";
 
@@ -127,9 +130,11 @@ export type PruneTerminal = {
     /** Whether a person sees the list before the answer. */
     readonly interactive: () => boolean;
     readonly confirm: (question: string) => Promise<boolean>;
+    /** How long the prune is silent before one line says that it still works. */
+    readonly slowAfterMs: number;
 };
 
-const DEFAULT_PRUNE_TERMINAL: PruneTerminal = { interactive: () => stdinIsTTY() && stdoutIsTTY(), confirm };
+const DEFAULT_PRUNE_TERMINAL: PruneTerminal = { interactive: () => stdinIsTTY() && stdoutIsTTY(), confirm, slowAfterMs: 3_000 };
 
 /**
  * `inflexa prune` — drop the anchors whose folders are gone, and purge their analyses. The confirmation covers the
@@ -162,9 +167,15 @@ export async function anchorPrune(opts: ClientOpts = DEFAULT_CLIENT_OPTS, termin
         return;
     }
     const accepted = terminal.interactive() ? warnings : [];
-    const outcome = (await pruneAnchors({ anchorIds: preview.dead.map((a) => a.anchorId), accepted, cwd }, opts)).match((v) => v, failClient);
+    const pruning = pruneAnchors({ anchorIds: preview.dead.map((a) => a.anchorId), accepted, cwd }, opts).match((v) => v, failClient);
+    if ((await withinDeadline(pruning, terminal.slowAfterMs)).kind === "timeout") print("Still working.");
+    const outcome = await pruning;
     print(`Pruned ${outcome.pruned.length} anchor(s).`);
     if (outcome.purged > 0) print(`  Reclaimed ${outcome.purged} analysis(es) from Postgres.`);
+    const histories = outcome.histories ?? [];
+    for (const folder of new Set(histories.map(({ path }) => dirname(path)))) print(`  Their signed provenance stays in ${folder}.`);
+    for (const { analysisId, path } of histories.filter(({ hasGaps }) => hasGaps))
+        print(`  The provenance of analysis ${analysisId} is possibly not complete. The file gaps.txt has the reason: ${path}`);
     for (const s of outcome.skipped)
         print(`  Kept anchor ${s.anchorId}: work holds analysis ${s.analysisId} (${s.reasons.join(", ")}). Run \`inflexa prune\` again later.`);
     printKept(outcome.kept);

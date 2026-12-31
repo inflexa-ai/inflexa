@@ -50,10 +50,10 @@ afterEach(() => {
 });
 
 test("one cleanup takes the deletes that come one after the other, 2 s after the last answer (scenario: Deletes one after the other) (scenario: The cleanup comes after the answer)", async () => {
-    deleteAnalysis("a1")._unsafeUnwrap();
+    deleteAnalysis("a1", "any")._unsafeUnwrap();
     planTextCleanup(noRuntime);
     await pass(1_500);
-    deleteAnalysis("a2")._unsafeUnwrap();
+    deleteAnalysis("a2", "any")._unsafeUnwrap();
     planTextCleanup(noRuntime);
 
     await pass(1_500);
@@ -102,7 +102,7 @@ const WORK: [name: string, start: () => { boot: TextCleanupBoot; end: () => void
 
 test.each(WORK)("the cleanup waits for the end of %s (scenario: A delete while work runs)", async (_name, start) => {
     const { boot, end } = start();
-    deleteAnalysis("a1")._unsafeUnwrap();
+    deleteAnalysis("a1", "any")._unsafeUnwrap();
     const log = captureLog();
     planTextCleanup(boot);
 
@@ -121,10 +121,10 @@ test("a delete during the look at the work takes the place of that look, and it 
     let answer = (): void => undefined;
     const reads = fakePool(() => new Promise((resolve) => (answer = () => resolve([{ runs: "1", turns: "0" }]))));
     const slow: TextCleanupBoot = { state: () => ({ phase: "ready" }), runtime: () => ({ pool: reads, reads }) };
-    deleteAnalysis("a2")._unsafeUnwrap();
+    deleteAnalysis("a2", "any")._unsafeUnwrap();
     planTextCleanup(slow);
     await pass(2_000);
-    deleteAnalysis("a1")._unsafeUnwrap();
+    deleteAnalysis("a1", "any")._unsafeUnwrap();
     planTextCleanup(noRuntime);
     answer();
 
@@ -136,7 +136,7 @@ test("a delete during the look at the work takes the place of that look, and it 
 
 test("a run that does not end holds the cleanup for one hour after the delete, also over a restart (scenario: A run that does not end)", async () => {
     const boot = withLiveRun();
-    deleteAnalysis("a1")._unsafeUnwrap();
+    deleteAnalysis("a1", "any")._unsafeUnwrap();
     planTextCleanup(boot);
 
     await pass(2_000);
@@ -145,7 +145,7 @@ test("a run that does not end holds the cleanup for one hour after the delete, a
     await passMinutes(1);
     expect(dueCount()).toBe(0);
 
-    deleteAnalysis("a2")._unsafeUnwrap();
+    deleteAnalysis("a2", "any")._unsafeUnwrap();
     stopTextCleanup();
     await passMinutes(60);
     planTextCleanup(boot);
@@ -154,7 +154,7 @@ test("a run that does not end holds the cleanup for one hour after the delete, a
 });
 
 test("a delete with a time in the future is late, because the clock went back", async () => {
-    deleteAnalysis("a1")._unsafeUnwrap();
+    deleteAnalysis("a1", "any")._unsafeUnwrap();
     conn.query("UPDATE deleted_analyses SET created_at = ?").run(Date.now() + 10_000);
     planTextCleanup(withLiveRun());
 
@@ -164,7 +164,7 @@ test("a delete with a time in the future is late, because the clock went back", 
 
 test("a late cleanup waits for the start of the server", async () => {
     let phase: "starting" | "failed" = "starting";
-    deleteAnalysis("a1")._unsafeUnwrap();
+    deleteAnalysis("a1", "any")._unsafeUnwrap();
     await passMinutes(60);
     planTextCleanup({ state: () => ({ phase }), runtime: () => null });
 
@@ -176,7 +176,7 @@ test("a late cleanup waits for the start of the server", async () => {
 });
 
 test("a cleanup that fails runs again after one hour (scenario: The cleanup fails)", async () => {
-    deleteAnalysis("a1")._unsafeUnwrap();
+    deleteAnalysis("a1", "any")._unsafeUnwrap();
     conn.run("PRAGMA busy_timeout = 0");
     const reader = new Database(env.dbPath);
     reader.run("BEGIN");
@@ -193,7 +193,7 @@ test("a cleanup that fails runs again after one hour (scenario: The cleanup fail
 });
 
 test("the stop of the server stops the planned cleanup, and it stays due", async () => {
-    deleteAnalysis("a1")._unsafeUnwrap();
+    deleteAnalysis("a1", "any")._unsafeUnwrap();
     planTextCleanup(noRuntime);
     stopTextCleanup();
 

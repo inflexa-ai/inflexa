@@ -157,7 +157,10 @@ export type UpdateAnalysisResponse = AnalysisDetail;
 /** What `DELETE {A}` does with the workspace folder: `keep` moves it to `.inflexa/analyses_archived/`, `delete` removes it. */
 export type WorkspaceDisposalMode = "keep" | "delete";
 
-/** The provenance export that `DELETE {A}` writes into a kept workspace folder before it moves the folder. */
+/**
+ * The provenance export that `DELETE {A}` writes into a kept workspace folder before it moves the folder. An analysis with entries in the
+ * provenance log gets its bundle for each value.
+ */
 export type DeleteExportFormat = "none" | "prov-json" | "prov-n";
 
 /**
@@ -173,21 +176,20 @@ export type WorkspaceDisposalView = { kind: "archived"; path: string } | { kind:
 export type DeleteConflict = { reason: "folder_unreachable" };
 
 /**
- * The provenance export of a delete:
+ * The provenance export of a delete. With the files kept, a failed export refuses the delete with 409 `conflict`.
  *
- * - `none` — no export was asked for, or no workspace folder existed to hold one.
- * - `written` — the document and its attestation are in the kept folder.
- * - `written_unflushed` — written, but the recorder flush before it failed, thus the last activity can be missing. Only for a lost folder whose files go too.
- * - `failed` — no complete export is on the disk. The delete continued. Only for a lost folder whose files go too: with the files kept, the delete refuses with 409 `conflict`.
+ * - `none` — no export was asked for, the analysis has no provenance, or the files were deleted.
+ * - `written` — the export is in the kept folder, or at `exportPath`.
+ * - `written_with_gaps` — the same, and the history is possibly not complete. A text file in the export has the reason.
  */
-export type DeleteExportOutcome = "none" | "written" | "written_unflushed" | "failed";
+export type DeleteExportOutcome = "none" | "written" | "written_with_gaps";
 
 /** The body of a `DELETE {A}` response. */
 export type DeleteAnalysisResponse = {
     deleted: true;
     workspace: WorkspaceDisposalView;
     export: DeleteExportOutcome;
-    /** The export of a delete with `folder=lost`, which has no workspace folder to hold it. */
+    /** The export of a delete with the files kept and with no workspace folder to hold it. */
     exportPath?: string;
 };
 

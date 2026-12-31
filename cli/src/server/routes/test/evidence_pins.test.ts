@@ -80,7 +80,7 @@ describe("GET /projects/:projectId/evidence-pins", () => {
         const kept = await pinned(p1, "a1", "mem-42");
         updateAnalysisProject("a1", p2)._unsafeUnwrap();
         expect([await pinsOf(p1), await pinsOf(p2)]).toEqual([[], [kept]]);
-        deleteAnalysis("a1")._unsafeUnwrap();
+        deleteAnalysis("a1", "any")._unsafeUnwrap();
         expect(await pinsOf(p2)).toEqual([]);
     });
 });

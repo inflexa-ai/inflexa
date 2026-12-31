@@ -10,6 +10,7 @@ import {
     type FolderBusyReason,
     type NewIdentityResponse,
     type PruneAnchorsResponse,
+    type PrunedHistoryView,
     type RelocateAnchorResponse,
     type RepairAnchorResponse,
     type SkippedAnchorView,
@@ -28,6 +29,7 @@ import {
     ROOT_PREFIX_MESSAGE,
     repairAnchorAt,
     stillDeadAnchors,
+    type KeepHistoryFn,
     type PurgeAnalysisFn,
     type RelocateError,
     type RelocateOutcome,
@@ -41,6 +43,7 @@ import { workspaceBusyReasons } from "../busy_gate.ts";
 import { absolutePath, apiError, internalError, readBody, unavailableDetails, type ServerEnv } from "../http.ts";
 import { planTextCleanup } from "../text_cleanup.ts";
 import { lockProjects } from "../../modules/project/project.ts";
+import { deletedAnalysesDir, keepHistory } from "../../modules/prov/bundle.ts";
 import { eraseReason, provLog, type AnalysisEraser } from "../../modules/prov/log_store.ts";
 
 /**
@@ -55,6 +58,8 @@ export type AnchorRouteOpts<R = HarnessRuntime> = {
     /** The purge of the Postgres footprint of an analysis, over the pool of the booted runtime. */
     readonly purgeFor: (runtime: R) => PurgeAnalysisFn;
     readonly provLog: AnalysisEraser;
+    /** Put the history of an analysis on the disk before a prune takes it. */
+    readonly keepHistory: KeepHistoryFn;
     /** Plan the removal of the old text of the deleted analyses from the database files. */
     readonly planTextCleanup: (boot: ServerBoot<R>) => void;
     /** The locks that a prune holds. */
@@ -81,6 +86,7 @@ export const DEFAULT_ANCHOR_ROUTE_OPTS: AnchorRouteOpts = {
     // leave handlers on it that nothing takes back off (see `analysisPurgeFor`).
     purgeFor: (runtime) => (analysisId) => analysisPurgeFor(runtime.pool).purgeAnalysis(analysisId),
     provLog,
+    keepHistory: (analysis) => keepHistory(analysis, null),
     planTextCleanup,
     lockProjects,
     lookAt: (path) => lookAtPath(path),
@@ -94,6 +100,14 @@ const relocateBody = z.union([
     z.object({ fromPath: absolutePath, toPath: absolutePath, dryRun: z.boolean().optional() }),
     z.object({ from: absolutePath, to: absolutePath, dryRun: z.boolean().optional() }),
 ]);
+
+/** Where the histories are, for the message of a prune that stopped. One of them can be of an analysis whose delete failed. */
+function placesOf(histories: readonly PrunedHistoryView[]): string {
+    if (histories.length === 0) return "";
+    const withGaps = histories.filter(({ hasGaps }) => hasGaps).map(({ analysisId }) => analysisId);
+    const gaps = withGaps.length === 0 ? "" : ` The provenance of these analyses is possibly not complete: ${withGaps.join(", ")}.`;
+    return ` The signed provenance that this prune wrote is in ${deletedAnalysesDir()}.${gaps}`;
+}
 
 const pruneBody = z.object({
     dryRun: z.boolean().optional(),
@@ -334,19 +348,38 @@ export function anchorRoutes<R>(boot: ServerBoot<R>, opts: AnchorRouteOpts<R>): 
                 runtime === null
                     ? () => errAsync({ type: "connection_failed", op: "prune:no_runtime", cause: "the harness runtime is not ready" })
                     : opts.purgeFor(runtime);
-            const reclaimed = await reclaimDeadAnchors(prunable, purge, (analysisId) => opts.busyReasons([analysisId], runtime), opts.provLog);
+            const reclaimed = await reclaimDeadAnchors(
+                prunable,
+                purge,
+                (analysisId) => opts.busyReasons([analysisId], runtime),
+                opts.provLog,
+                opts.keepHistory,
+            );
             if (needsPurge) opts.planTextCleanup(boot);
             return reclaimed.match(
-                ({ pruned, purged }) => c.json({ dryRun: false, dead, pruned, skipped, purged, kept: unclear } satisfies PruneAnchorsResponse),
+                ({ pruned, purged, histories }) =>
+                    c.json({ dryRun: false, dead, pruned, skipped, purged, histories, kept: unclear } satisfies PruneAnchorsResponse),
                 (e) => {
                     switch (e.type) {
                         case "sqlite_failed":
-                            return internalError(c, e.cause, "delete the rows of the dead anchors");
+                            if (e.histories.length === 0) return internalError(c, e.cause, "delete the rows of the dead anchors");
+                            getLogger("server").error({ err: e.cause.cause }, "a prune deleted the analyses and not their anchors");
+                            return apiError(
+                                c,
+                                "internal_error",
+                                `The analyses are deleted, but their anchors stay.${placesOf(e.histories)} Run \`inflexa prune\` again once the cause is fixed.`,
+                            );
                         case "erase_refused":
                             return apiError(
                                 c,
                                 "conflict",
                                 `Nothing was pruned, because the provenance log cannot erase the entries of analysis ${e.analysisId} now. ${eraseReason(e.cause)}`,
+                            );
+                        case "history_refused":
+                            return apiError(
+                                c,
+                                "conflict",
+                                `Nothing was pruned, because the provenance of analysis ${e.analysisId} could not be exported. ${e.reason} If you cannot repair the cause, delete this analysis with its files. Then run \`inflexa prune\` again.`,
                             );
                         case "delete_failed":
                             getLogger("server").error(
@@ -356,7 +389,7 @@ export function anchorRoutes<R>(boot: ServerBoot<R>, opts: AnchorRouteOpts<R>): 
                             return apiError(
                                 c,
                                 "internal_error",
-                                `The prune stopped at analysis ${e.analysisId}: ${e.reason}. Deleted analyses: ${e.deleted}. Each anchor and each other analysis stays. Run \`inflexa prune\` again once the cause is fixed.`,
+                                `The prune stopped at analysis ${e.analysisId}: ${e.reason} Deleted analyses: ${e.deleted}. Each anchor and each other analysis stays.${placesOf(e.histories)} Run \`inflexa prune\` again once the cause is fixed.`,
                             );
                         case "busy":
                             return apiError(

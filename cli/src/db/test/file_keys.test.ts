@@ -412,7 +412,7 @@ describe("a delete of the owner", () => {
         const run = analysisOf("a1");
         write(run, fact("k", "a"));
 
-        deleteAnalysis(run.id)._unsafeUnwrap();
+        deleteAnalysis(run.id, "any")._unsafeUnwrap();
 
         expect(conn.query("SELECT COUNT(*) AS n FROM file_keys").get()).toEqual({ n: 0 });
     });

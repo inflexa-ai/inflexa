@@ -4,7 +4,7 @@ import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, st
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { randomUUIDv7 } from "bun";
-import { err } from "neverthrow";
+import { err, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { computeChainHash, signHexDigest, verifyHexDigest } from "@inflexa-ai/prov-kernel";
@@ -390,6 +390,32 @@ describe("keypair lifecycle", () => {
             expect((await first)._unsafeUnwrapErr()).toEqual({ type: "keypair_generation_failed", cause });
         } finally {
             generate.mockRestore();
+            sync.mockRestore();
+        }
+    });
+
+    test("scenario: Another load makes the key (a load that finds the key of another process while the first one still looks for a link)", async () => {
+        const body = readFileSync(await storedKeyFile(), "utf8");
+        const file = join(useTempKeyDir(), "prov_key.json");
+        const looks = Promise.withResolvers<undefined>();
+        const answer = Promise.withResolvers<boolean>();
+        const link = spyOn(fs, "isLink").mockImplementationOnce(() => {
+            looks.resolve(undefined);
+            return ResultAsync.fromSafePromise(answer.promise);
+        });
+        const sync = spyOn(fs, "syncFolderResult");
+        try {
+            const first = loadOrGenerateKeypair();
+            await looks.promise;
+            writeFileSync(file, body);
+
+            const { publicKey } = (await loadOrGenerateKeypair())._unsafeUnwrap();
+            expect(sync.mock.calls.map(([dir]) => dir)).toEqual([dirname(file)]);
+
+            answer.resolve(false);
+            for (const key of [publicKey, (await first)._unsafeUnwrap().publicKey]) expect(await publicX(key)).toBe(parsedJson(body, storedPair).publicKey.x);
+        } finally {
+            link.mockRestore();
             sync.mockRestore();
         }
     });

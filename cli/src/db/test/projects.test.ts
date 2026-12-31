@@ -27,11 +27,13 @@ import {
     recordRunSeen,
     subscribeStoreFlight,
     updateAnalysisProject,
+    updateAnalysisProvenance,
     updateProject,
 } from "../primary_mutation.ts";
 import {
     getAnalysisPlace,
     getProjectOfAnchor,
+    getProvenanceVersion,
     listAnchorHomes,
     listAnchorPathsOfProject,
     listAskedSiblings,
@@ -68,6 +70,14 @@ function analysis(id: string, anchorId: string, createdAt = 1_000): Omit<Analysi
 function seed(id: string, anchorId: string, projectId: string, createdAt = 1_000): void {
     const outcome = insertAnalysis(analysis(id, anchorId, createdAt), { type: "named", projectId, becomesHome: false })._unsafeUnwrap();
     expect(outcome?.type).toBe("inserted");
+}
+
+/** Each row of each table. */
+function rowsOfAll(): unknown[] {
+    return conn
+        .query<{ name: string }, []>("SELECT name FROM sqlite_schema WHERE type = 'table'")
+        .all()
+        .map(({ name }) => [name, conn.query(`SELECT * FROM ${name}`).all()]);
 }
 
 function count(sql: string): number {
@@ -566,7 +576,7 @@ describe("the deleted analyses", () => {
         seedTwo();
         const before = Date.now();
 
-        expect(deleteAnalysis("a1")._unsafeUnwrap()).toBe(1);
+        expect(deleteAnalysis("a1", "any")._unsafeUnwrap()).toBe("deleted");
 
         const [earlier, row, ...others] = deletedRows();
         expect([earlier, row?.id, others]).toEqual([EARLIER, "a1", []]);
@@ -577,8 +587,51 @@ describe("the deleted analyses", () => {
     test("an analysis that does not exist leaves no row", () => {
         seedTwo();
 
-        expect(deleteAnalysis("nope")._unsafeUnwrap()).toBe(0);
+        for (const expected of ["any", { chainHash: null }, { chainHash: "chain-1" }] as const)
+            expect(deleteAnalysis("nope", expected)._unsafeUnwrap()).toBe("absent");
         expect(deletedRows()).toEqual([EARLIER]);
+    });
+
+    test.each([
+        ["no document", null],
+        ["a document", "chain-1"],
+    ])("a delete that knows %s writes nothing after a newer document", (_name, chainHash) => {
+        seedTwo();
+        recordRunSeen("r1", "a1", 5_000)._unsafeUnwrap();
+        if (chainHash !== null) updateAnalysisProvenance("a1", "old", chainHash, "s")._unsafeUnwrap();
+        const known = present(getProvenanceVersion("a1")._unsafeUnwrap());
+        updateAnalysisProvenance("a1", "newer", "chain-2", "s")._unsafeUnwrap();
+        const before = rowsOfAll();
+
+        expect(deleteAnalysis("a1", known)._unsafeUnwrap()).toBe("changed");
+        expect(rowsOfAll()).toEqual(before);
+
+        const newest = present(getProvenanceVersion("a1")._unsafeUnwrap());
+        const statements = statementsOf(() => expect(deleteAnalysis("a1", newest)._unsafeUnwrap()).toBe("deleted"));
+        expect(statements.map((sql) => sql.split(" ", 1)[0])).toEqual(["DELETE", "INSERT"]);
+        expect(count("SELECT COUNT(*) AS n FROM analyses WHERE id = 'a1'")).toBe(0);
+    });
+
+    test("a delete that takes any document deletes an analysis that has one", () => {
+        seedTwo();
+        updateAnalysisProvenance("a1", "old", "chain-1", "s")._unsafeUnwrap();
+
+        expect(deleteAnalysis("a1", "any")._unsafeUnwrap()).toBe("deleted");
+        expect(count("SELECT COUNT(*) AS n FROM analyses WHERE id = 'a1'")).toBe(0);
+    });
+
+    test("the version of a document says that there is one, also with no chain hash, and an analysis with no row gives null", () => {
+        seedTwo();
+
+        expect(getProvenanceVersion("nope")._unsafeUnwrap()).toBeNull();
+        expect(getProvenanceVersion("a1")._unsafeUnwrap()).toEqual({ isStored: false, chainHash: null });
+        updateAnalysisProvenance("a1", "{}", "chain-1", "s")._unsafeUnwrap();
+        expect(getProvenanceVersion("a1")._unsafeUnwrap()).toEqual({ isStored: true, chainHash: "chain-1" });
+
+        conn.run("UPDATE analyses SET provenance_chain_hash = NULL WHERE id = 'a1'");
+        const old = present(getProvenanceVersion("a1")._unsafeUnwrap());
+        expect(old).toEqual({ isStored: true, chainHash: null });
+        expect(deleteAnalysis("a1", old)._unsafeUnwrap()).toBe("deleted");
     });
 
     test("an analysis that comes back with the same id goes away again, and each delete gives its row a later time", () => {
@@ -586,13 +639,13 @@ describe("the deleted analyses", () => {
         const before = Date.now();
         conn.run("INSERT INTO deleted_analyses (id, created_at) VALUES ('a1', 7)");
 
-        expect(deleteAnalysis("a1")._unsafeUnwrap()).toBe(1);
+        expect(deleteAnalysis("a1", "any")._unsafeUnwrap()).toBe("deleted");
         expect(deletedRows()[1]?.created_at).toBeGreaterThanOrEqual(before);
 
         const ahead = Date.now() + 60_000;
         conn.query("UPDATE deleted_analyses SET created_at = ? WHERE id = 'a1'").run(ahead);
         seed("a1", "n1", id);
-        expect(deleteAnalysis("a1")._unsafeUnwrap()).toBe(1);
+        expect(deleteAnalysis("a1", "any")._unsafeUnwrap()).toBe("deleted");
 
         expect(count("SELECT COUNT(*) AS n FROM analyses WHERE id = 'a1'")).toBe(0);
         expect(deletedRows()).toEqual([EARLIER, { id: "a1", created_at: ahead + 1 }]);
@@ -603,7 +656,11 @@ describe("the deleted analyses", () => {
         recordRunSeen("r1", "a1", 5_000)._unsafeUnwrap();
         conn.run("CREATE TEMP TRIGGER probe_refusal BEFORE INSERT ON deleted_analyses BEGIN SELECT RAISE(ABORT, 'row refusal'); END");
 
-        expect(deleteAnalysis("a1")._unsafeUnwrapErr()).toMatchObject({ type: "mutation_failed", op: "deleteAnalysis", cause: { message: "row refusal" } });
+        expect(deleteAnalysis("a1", "any")._unsafeUnwrapErr()).toMatchObject({
+            type: "mutation_failed",
+            op: "deleteAnalysis",
+            cause: { message: "row refusal" },
+        });
 
         expect(count("SELECT COUNT(*) AS n FROM analyses")).toBe(2);
         expect(count("SELECT COUNT(*) AS n FROM run_seen_marks")).toBe(1);
@@ -652,7 +709,7 @@ describe("the home folder of a project", () => {
         insertAnalysis(analysis("a2", "n1"), { type: "folder", newProjectId: "unused" })._unsafeUnwrap();
         expect(outcome?.type).toBe("inserted");
 
-        for (const id of ["a1", "a2"]) expect(deleteAnalysis(id)._unsafeUnwrap()).toBe(1);
+        for (const id of ["a1", "a2"]) expect(deleteAnalysis(id, "any")._unsafeUnwrap()).toBe("deleted");
         expect(deleteAnchor("n1")._unsafeUnwrap()).toBe(1);
 
         expect(conn.query("SELECT id, anchor_id FROM projects").all()).toEqual([{ id: "prj", anchor_id: null }]);
@@ -863,7 +920,7 @@ describe("the reads of the legacy move", () => {
 
         expect(deleteLegacyInputMove(moveOf("a1"))._unsafeUnwrap()).toBe(1);
         expect(deleteLegacyInputMove(moveOf("a1"))._unsafeUnwrap()).toBe(0);
-        expect(deleteAnalysis("a2")._unsafeUnwrap()).toBe(1);
+        expect(deleteAnalysis("a2", "any")._unsafeUnwrap()).toBe("deleted");
 
         expect(count("SELECT COUNT(*) AS n FROM legacy_input_moves")).toBe(0);
     });
@@ -922,7 +979,7 @@ describe("the count of a delete", () => {
         for (const id of ["a2", "a3"]) seed(id, "n1", "prj");
         for (const id of ["a1", "a2", "a3"]) children(id);
 
-        for (const id of ["a1", "a2", "a3"]) expect(deleteAnalysis(id)._unsafeUnwrap()).toBe(1);
+        for (const id of ["a1", "a2", "a3"]) expect(deleteAnalysis(id, "any")._unsafeUnwrap()).toBe("deleted");
         expect(deleteAnchor("n1")._unsafeUnwrap()).toBe(1);
 
         for (const table of ["legacy_input_moves", "run_seen_marks", "recent_files", "package_store_flight_subscriptions"]) {
@@ -956,17 +1013,18 @@ describe("the homes of the anchors", () => {
         const p1 = newProject("P1");
         const p2 = newProject("P2");
         seed("a1", "n1", p1.id);
-        seed("a2", "n2", p2.id);
-        seed("a3", "n1", p2.id);
+        const trial = { ...analysis("a2", "n2"), name: asStr256("Trial 2"), slug: "trial-2" };
+        insertAnalysis(trial, { type: "named", projectId: p2.id, becomesHome: false })._unsafeUnwrap();
+        seed("a3", "n1", p2.id, 2_000);
 
         expect(listAnchorHomes(["n2", "n1"])._unsafeUnwrap()).toEqual([
-            { anchorId: "n2", path: "/data/two", analyses: [{ id: "a2", projectId: p2.id }] },
+            { anchorId: "n2", path: "/data/two", analyses: [{ ...trial, projectId: p2.id }] },
             {
                 anchorId: "n1",
                 path: "/data/one",
                 analyses: [
-                    { id: "a1", projectId: p1.id },
-                    { id: "a3", projectId: p2.id },
+                    { ...analysis("a1", "n1"), projectId: p1.id },
+                    { ...analysis("a3", "n1", 2_000), projectId: p2.id },
                 ],
             },
         ]);
@@ -993,7 +1051,7 @@ describe("the homes of the anchors", () => {
         );
 
         expect(plan).toContain("SEARCH n USING INDEX sqlite_autoindex_anchors_1 (id=?)");
-        expect(plan).toContain("SEARCH a USING INDEX idx_analyses_anchor (anchor_id=?) LEFT-JOIN");
+        expect(plan).toContain("SEARCH analyses USING INDEX idx_analyses_anchor (anchor_id=?) LEFT-JOIN");
     });
 });
 
@@ -1022,7 +1080,7 @@ describe("the delete of the pruned anchors", () => {
     ];
 
     const deleteAnalyses = (...analysisIds: string[]): void => {
-        for (const id of analysisIds) expect(deleteAnalysis(id)._unsafeUnwrap()).toBe(1);
+        for (const id of analysisIds) expect(deleteAnalysis(id, "any")._unsafeUnwrap()).toBe("deleted");
     };
 
     test("the named anchors with no analysis go, and their ids come back", () => {

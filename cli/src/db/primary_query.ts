@@ -81,11 +81,11 @@ export function listAnchors(): Result<Anchor[], DbError> {
 export type AnchorHome = {
     readonly anchorId: string;
     readonly path: string;
-    readonly analyses: readonly { readonly id: string; readonly projectId: string }[];
+    readonly analyses: readonly Analysis[];
 };
 
-/** One analysis of an anchor, or one row with no analysis for an anchor that holds none. The triggers on `analyses` refuse a NULL `project_id`. */
-type AnchorHomeRow = { anchor_id: string; cached_path: string } & ({ analysis_id: string; project_id: string } | { analysis_id: null; project_id: null });
+/** One analysis of an anchor, or one row with no analysis for an anchor that holds none. */
+type AnchorHomeRow = { home_id: string; cached_path: string } & (AnalysisRow | NoRow<AnalysisRow>);
 
 /**
  * The {@link AnchorHome} of each anchor of `anchorIds`, in the order of the ids, in one statement. An id with no row has
@@ -99,20 +99,20 @@ export function listAnchorHomes(anchorIds: readonly string[]): Result<AnchorHome
         if (param === null) return [];
         const rows = conn
             .query<AnchorHomeRow, [string]>(
-                `SELECT n.id AS anchor_id, n.cached_path, a.id AS analysis_id, a.project_id
+                `SELECT n.id AS home_id, n.cached_path, ${ANALYSIS_COLS_QUALIFIED}
                  FROM json_each(?) j CROSS JOIN anchors n ON n.id = j.value
-                 LEFT JOIN analyses a ON a.anchor_id = n.id
-                 ORDER BY j.key, a.id`,
+                 LEFT JOIN analyses ON analyses.anchor_id = n.id
+                 ORDER BY j.key, analyses.id`,
             )
             .all(param);
-        const homes = new Map<string, { anchorId: string; path: string; analyses: { id: string; projectId: string }[] }>();
+        const homes = new Map<string, { anchorId: string; path: string; analyses: Analysis[] }>();
         for (const row of rows) {
-            let home = homes.get(row.anchor_id);
+            let home = homes.get(row.home_id);
             if (home === undefined) {
-                home = { anchorId: row.anchor_id, path: row.cached_path, analyses: [] };
-                homes.set(row.anchor_id, home);
+                home = { anchorId: row.home_id, path: row.cached_path, analyses: [] };
+                homes.set(row.home_id, home);
             }
-            if (row.analysis_id !== null) home.analyses.push({ id: row.analysis_id, projectId: row.project_id });
+            if (row.id !== null) home.analyses.push(analysisFromRow(row));
         }
         return [...homes.values()];
     });
@@ -416,6 +416,25 @@ export function getAnalysisProvenance(id: string): Result<string | null, DbError
     return tryQuery("getAnalysisProvenance", (conn) => {
         const row = conn.query<{ provenance: string | null }, [string]>("SELECT provenance FROM analyses WHERE id = ?").get(id);
         return row?.provenance ?? null;
+    });
+}
+
+/**
+ * Which document from before the log an analysis has. Each write of a document gives the row another `chainHash`. An old row can have a
+ * document and no chain hash, thus only `isStored` says that there is a document.
+ */
+export type ProvenanceVersion = { readonly isStored: boolean; readonly chainHash: string | null };
+
+/** The {@link ProvenanceVersion} of an analysis, or `null` when the database has no row of it. */
+export function getProvenanceVersion(id: string): Result<ProvenanceVersion | null, DbError> {
+    return tryQuery("getProvenanceVersion", (conn) => {
+        // `typeof` reads only the type of the value. `IS NOT NULL` loads the document.
+        const row = conn
+            .query<{ is_stored: number; chain_hash: string | null }, [string]>(
+                "SELECT typeof(provenance) <> 'null' AS is_stored, provenance_chain_hash AS chain_hash FROM analyses WHERE id = ?",
+            )
+            .get(id);
+        return row && { isStored: row.is_stored === 1, chainHash: row.chain_hash };
     });
 }
 
@@ -2477,4 +2496,22 @@ export function listProvLogLeaves(
             page.finalize();
         }
     }).andThen((page) => page);
+}
+
+/**
+ * The digest is before the size, because the size needs the text in the memory of SQLite. `octet_length` does not, but Bun uses the
+ * SQLite of macOS, and the one of macOS 13 does not have it. Exported for the plan test.
+ */
+export const GET_PROV_LOG_DOCUMENT_SQL =
+    "SELECT document FROM prov_log_documents WHERE analysis_id = ?1 AND sha256 = ?2 AND length(CAST(document AS BLOB)) <= ?3";
+
+/**
+ * The stored snapshot document of an analysis when its stored digest is `sha256`, in lowercase hex, and it has at most `maxBytes` bytes of
+ * UTF-8. Else `null`, also for an analysis with no document. The document can have 256 MiB, thus the caller reads it one time.
+ */
+export function getProvLogDocument(analysisId: string, sha256: string, maxBytes: number): Result<string | null, DbError> {
+    return tryQuery(
+        "getProvLogDocument",
+        (conn) => conn.query<{ document: string }, [string, string, number]>(GET_PROV_LOG_DOCUMENT_SQL).get(analysisId, sha256, maxBytes)?.document ?? null,
+    );
 }

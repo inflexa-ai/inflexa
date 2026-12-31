@@ -1,4 +1,4 @@
-import { dirname, isAbsolute, join } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 
 import {
     queryLatestRunsByAnalyses,
@@ -8,7 +8,6 @@ import {
     type AnalysisProjectMoveRefusal,
     type LatestRunSummary,
 } from "@inflexa-ai/harness";
-import type { BuiltinProvFormat } from "@inflexa-ai/tsprov";
 import { Hono, type Context } from "hono";
 import { err, ok, Result, ResultAsync } from "neverthrow";
 import { z } from "zod";
@@ -23,7 +22,6 @@ import {
     type BusyReason,
     type DeleteAnalysisResponse,
     type DeleteConflict,
-    type DeleteExportOutcome,
     type CreateAnalysisResponse,
     type OutputDirView,
     type ResolvedContextView,
@@ -45,7 +43,7 @@ import {
 } from "../../db/primary_query.ts";
 import { releaseInstanceLock } from "../../lib/lock.ts";
 import { getLogger } from "../../lib/log.ts";
-import { mkdirResultAsync, pathsExistAsync, syncFolderResult } from "../../lib/fs.ts";
+import { pathsExistAsync, syncFolderResult, type FsError } from "../../lib/fs.ts";
 import { str256, type Str256 } from "../../lib/types.ts";
 import { createAnalysis, DEFAULT_PROJECTS_DIR, type CreateAnalysisError } from "../../modules/analysis/analysis.ts";
 import { describeContext, resolveContext, type ResolvedContext } from "../../modules/analysis/context.ts";
@@ -55,10 +53,16 @@ import { analysisPurgeFor } from "../../modules/harness/purge.ts";
 import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import { removeAnalysisFarm } from "../../modules/libs/composition.ts";
 import { DEFAULT_JOIN_CHECK_OPTS, folderOnOtherFileSystem, lockProjectOfAnalysis, type JoinCheckOpts } from "../../modules/project/project.ts";
-import { exportAnalysisProvenance } from "../../modules/prov/export.ts";
-import { eraseReason, provLog, type AnalysisEraser } from "../../modules/prov/log_store.ts";
-import { damagedKeyMessage, loadPublicKey } from "../../modules/prov/signing.ts";
-import { flushProvenanceAsync, isProvenanceStored } from "../../modules/prov/prov.ts";
+import {
+    discardHistory,
+    keepHistory,
+    removeExports,
+    verifiablePath,
+    type HistoryPlace,
+    type KeepHistoryError,
+    type KeptHistory,
+} from "../../modules/prov/bundle.ts";
+import { eraseReason, isNewerThanExport, provLog, type AnalysisEraser } from "../../modules/prov/log_store.ts";
 import { env } from "../../lib/env.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import type { ServerBoot } from "../boot.ts";
@@ -101,10 +105,10 @@ export type AnalysisRouteOpts<R extends PoolRuntime = HarnessRuntime> = {
     /** Move the files of the analysis in the records of the harness to its new project. */
     readonly moveAnalysis: (runtime: R, move: AnalysisProjectMove) => ResultAsync<boolean, AnalysisProjectMoveRefusal>;
     readonly workspaceToRetire: typeof workspaceToRetire;
-    /** Drain the in-memory provenance appends into the stored chain. `false` when a record of the analysis still waits in memory. */
-    readonly flushProvenance: (analysisId: string) => Promise<boolean>;
-    /** Write the signed provenance document to `output`, whose folder must exist. `false` when it is not complete there. */
-    readonly exportProvenance: (analysis: Analysis, format: BuiltinProvFormat, output: string) => Promise<boolean>;
+    /** Put the history of the analysis on the disk, before a delete that keeps the files. */
+    readonly keepHistory: (analysis: Analysis, place: HistoryPlace) => ResultAsync<KeptHistory | "absent", KeepHistoryError>;
+    /** Remove the exports of the analysis from the data folder, for a delete with the files. */
+    readonly removeExports: typeof removeExports;
     readonly disposeWorkspace: typeof disposeWorkspace;
     /** Reclaim the Postgres footprint of the analysis. */
     readonly purgeAnalysis: (pool: R["pool"], analysisId: string) => ResultAsync<AnalysisPurgeOutcome, PgError>;
@@ -122,28 +126,8 @@ export const DEFAULT_ANALYSIS_ROUTE_OPTS: AnalysisRouteOpts = {
     joinCheck: DEFAULT_JOIN_CHECK_OPTS,
     moveAnalysis: (runtime, move) => runtime.moveAnalysisToProject(move),
     workspaceToRetire,
-    flushProvenance: (analysisId) =>
-        ResultAsync.fromPromise(flushProvenanceAsync(), (cause) => cause).match(
-            () => isProvenanceStored(analysisId),
-            (cause) => {
-                getLogger("server").error({ err: cause, analysisId }, "the flush of the provenance failed before a delete");
-                return false;
-            },
-        ),
-    exportProvenance: (analysis, format, output) =>
-        exportAnalysisProvenance(analysis, format, output).match(
-            () => true,
-            (e) => {
-                // The JSON of a log line holds an `Error` only as `err` itself, and a nested one is `{}` there.
-                const failure = "error" in e ? e.error : e;
-                const cause = "cause" in failure ? failure.cause : failure;
-                getLogger("server").warn(
-                    { err: cause, analysisId: analysis.id, type: failure.type },
-                    "could not export the provenance of an analysis before its delete",
-                );
-                return false;
-            },
-        ),
+    keepHistory: (analysis, place) => keepHistory(analysis, place),
+    removeExports,
     disposeWorkspace,
     // Through the per-pool memo: the booted pool outlives each delete, and an adapter for each delete would
     // leave handlers on it that nothing takes back off (see `analysisPurgeFor`).
@@ -741,26 +725,14 @@ async function analysisDetail<R extends PoolRuntime>(
     });
 }
 
-/** The export of an analysis whose folder is lost. A file name has a limit of 255 bytes, and a slug can be almost that long. */
-function lostExportPath(a: Analysis): string {
-    return join(env.dataDir, "deleted-analyses", `${a.slug.slice(0, 80)}-${a.id}.json`);
-}
-
-/** Write the entries of `dir`, and its own entry, to the disk. */
-function isFolderSynced(dir: string, analysisId: string): boolean {
-    return [dir, dirname(dir)].every((folder) =>
-        syncFolderResult(folder, "sync the folder of an export").match(
-            () => true,
-            ({ cause }) => {
-                getLogger("server").warn({ err: cause, folder, analysisId }, "the folder of an export did not sync");
-                return false;
-            },
-        ),
+/** Write the move of a workspace folder to the disk: its new parent, the folder over that one, which can be new, and its old parent. */
+const syncMove = (from: string, to: string): Result<void, FsError> =>
+    Result.combine([dirname(to), dirname(dirname(to)), dirname(from)].map((folder) => syncFolderResult(folder, "sync the move of a workspace folder"))).map(
+        () => undefined,
     );
-}
 
 /**
- * Delete an analysis: export its provenance, retire its workspace folder, reclaim its Postgres footprint,
+ * Delete an analysis: keep its history, retire its workspace folder, reclaim its Postgres footprint,
  * and only then delete the row. Each step sits where its failure leaves the delete RETRYABLE instead of
  * half-done, and the order is what makes that true:
  *
@@ -770,27 +742,23 @@ function isFolderSynced(dir: string, analysisId: string): boolean {
  * - The purge follows the disposal because the folder move is the step that realistically fails
  *   (permissions, an open handle), so a failure there touches no store at all. It runs for both modes:
  *   the mode governs the folder, while Postgres holds the same class of state the row does.
- * - The export precedes the disposal because it writes into the LIVE workspace folder. After a disposal
- *   that path is gone, and an export would make `analyses/<slug>/` again with a single file in it. For the
- *   same reason it runs only when the folder already exists: a delete must not make anything.
- * - The flush precedes the export because the serializer reads the stored chain, not the memory of the
- *   recorder, and a delete right after work in the analysis is when the tail is still unwritten.
+ * - The history goes to the disk before the disposal because it goes into the LIVE workspace folder, and moves with it. After a
+ *   disposal that path is gone, and an export would make `analyses/<slug>/` again with a single file in it. For the same
+ *   reason it goes to the data folder when no workspace folder is there: a delete must not make one.
  *
  * The row goes together with the entries of the analysis in the provenance log. A log that cannot take that erase refuses the
  * delete before any step runs, because the steps before the last one cannot go back.
  *
  * A folder that cannot be reached refuses the delete before any step runs. Only the answer of the disk that the folder is
  * not there, or the word of the person that it is lost (`isFolderLost`), lets the row go without a disposal. That word holds
- * for a folder that cannot be reached only: the person was told that its files stay, thus a folder that came back refuses. The
- * delete of a lost folder always writes a signed PROV-JSON export, to the data folder of the CLI.
+ * for a folder that cannot be reached only: the person was told that its files stay, thus a folder that came back refuses.
  *
- * A damaged signing key refuses a delete that must export, before any step runs. The row holds the only copy
- * of the signed history, and no signed export can leave with that key: the person repairs the key, or
- * deletes the files too. The second way is only for an analysis with no entry in the provenance log. For the same reason, a
- * record that is only in memory, and each other failure of the export, refuse it.
+ * With the files kept, a history that is not complete on the disk refuses the delete before any step runs, because the last step
+ * takes the only other copy. That step compares the newest records with the exported ones. With the files deleted, the person gave the
+ * history up, thus the delete writes none, and before its last step it removes what an earlier try wrote to the data folder.
  *
- * A delete with the files steps over a failed flush or export. A failed disposal or purge stops with the row intact, and the message says that nothing
- * was lost, because a new delete archives an already-moved folder as `absent` and the purge is idempotent.
+ * A failed disposal or purge stops with the row intact, and the message says that nothing was lost, because a new delete archives an
+ * already-moved folder as `absent` and the purge is idempotent.
  */
 async function deleteLadder<R extends PoolRuntime>(
     c: Context,
@@ -799,8 +767,6 @@ async function deleteLadder<R extends PoolRuntime>(
     runtime: R,
     opts: AnalysisRouteOpts<R>,
 ): Promise<Response> {
-    let exportOutcome: DeleteExportOutcome = "none";
-    let exportPath: string | undefined;
     const unreachable = (message: string): Response => apiError(c, "conflict", message, { reason: "folder_unreachable" } satisfies DeleteConflict);
     const found = await opts.workspaceToRetire(a);
     if (found.isErr()) {
@@ -818,35 +784,18 @@ async function deleteLadder<R extends PoolRuntime>(
     const erasable = await opts.provLog.checkErase(a.id);
     if (erasable.isErr())
         return apiError(c, "conflict", `The analysis was NOT deleted, because the provenance log cannot erase its entries now. ${eraseReason(erasable.error)}`);
-    // With `delete`, the person gave the history up with the files, thus a failed export does not stop the delete.
-    const mustExport = mode === "keep";
-    if (isFolderLost || (mustExport && exportFormat !== "none" && workspace !== null)) {
-        const key = await loadPublicKey();
-        if (mustExport && key.isErr()) {
-            return apiError(
-                c,
-                "conflict",
-                `The analysis was NOT deleted, because its provenance cannot be exported. ${damagedKeyMessage(key.error)} To delete the analysis anyway, delete its files too.`,
-            );
-        }
-        const format = isFolderLost || exportFormat === "prov-json" ? "json" : "provn";
-        const notExported = (): Response =>
-            apiError(
-                c,
-                "conflict",
-                `The analysis was NOT deleted, because its provenance could not be exported. The log of inflexa has the reason. ${format === "provn" ? "Try again with a PROV-JSON export, which holds each value." : "Try again."} To delete the analysis anyway, delete its files too.`,
-            );
-        const flushed = await opts.flushProvenance(a.id);
-        if (mustExport && !flushed) return notExported();
-        const output = workspace === null ? lostExportPath(a) : join(workspace.root, `provenance.${format}`);
-        const folder = isFolderLost ? await mkdirResultAsync(dirname(output), "make the folder of the exports", 0o700) : ok(undefined);
-        if (folder.isErr()) getLogger("server").warn({ err: folder.error.cause, analysisId: a.id }, "could not make the folder of the exports");
-        // Only the data folder gets the full flush: it stops the event loop, and the folder of a person can be on a slow drive or on one that refuses it.
-        const isExported = folder.isOk() && (await opts.exportProvenance(a, format, output)) && (!isFolderLost || isFolderSynced(dirname(output), a.id));
-        if (mustExport && !isExported) return notExported();
-        exportOutcome = !isExported ? "failed" : flushed ? "written" : "written_unflushed";
-        if (isFolderLost && isExported) exportPath = output;
+    const kept = mode === "keep" ? await opts.keepHistory(a, workspace === null ? null : { workspace: workspace.root, format: exportFormat }) : ok(null);
+    if (kept.isErr()) {
+        return apiError(
+            c,
+            "conflict",
+            `The analysis was NOT deleted, because its provenance could not be exported. ${kept.error.reason} To delete the analysis anyway, delete its files too.`,
+        );
     }
+    const history = kept.value;
+    if (history === "absent") return apiError(c, "not_found", "Analysis not found.");
+    const removable = history === null ? await opts.removeExports(a, { isTrial: true }) : ok(undefined);
+    if (removable.isErr()) return apiError(c, "conflict", `The analysis was NOT deleted. ${removable.error.reason} Then delete the analysis again.`);
 
     const disposed = isFolderLost
         ? ok<WorkspaceDisposalView, DbError>({ kind: "left" })
@@ -858,24 +807,46 @@ async function deleteLadder<R extends PoolRuntime>(
     }
     const fate = disposed.value;
     // A new try finds no folder at the live location, thus this delete is the last one that knows the archive path.
-    const kept = fate.kind === "archived" ? ` Its files are already at ${fate.path}.` : "";
-    const history = exportPath === undefined ? "" : ` Its provenance is at ${exportPath}.`;
+    const files = fate.kind === "archived" ? ` Its files are already at ${fate.path}.` : "";
+    // The bundle moved with the folder, and the erase takes the only other copy of the history.
+    if (history !== null && history.exportedHead !== null && workspace !== null && fate.kind === "archived") {
+        const moved = syncMove(workspace.root, fate.path);
+        if (moved.isErr()) {
+            getLogger("server").error({ err: moved.error.cause, analysisId: a.id }, "the move of a workspace folder is not on the disk");
+            return apiError(
+                c,
+                "internal_error",
+                `The disk did not take the move of the workspace folder — the analysis was NOT deleted, so nothing was lost.${files} Try the delete again.`,
+            );
+        }
+    }
 
     const purged = await opts.purgeAnalysis(runtime.pool, a.id);
     if (purged.isErr()) {
+        if (history !== null) await discardHistory(history);
         getLogger("server").error({ err: purged.error, analysisId: a.id }, "could not purge the analysis");
         return apiError(
             c,
             "internal_error",
-            `Could not reclaim this analysis's stored conversations and run history (${purged.error.type} at ${purged.error.op}) — the analysis was NOT deleted, so nothing was lost.${kept}${history} Try the delete again.`,
+            `Could not reclaim this analysis's stored conversations and run history (${purged.error.type} at ${purged.error.op}) — the analysis was NOT deleted, so nothing was lost.${files} Try the delete again.`,
         );
     }
 
-    const deleted = await opts.provLog.deleteAnalysis(a.id);
+    // After the purge, because the disposal and the purge can fail, and the analysis must then still have each export.
+    const removed = history === null ? await opts.removeExports(a) : ok(undefined);
+    if (removed.isErr())
+        return apiError(c, "internal_error", `Workspace and stored data were retired. ${removed.error.reason} Then delete the analysis again.`);
+    const exportPath = history === null ? undefined : verifiablePath(history);
+    const places = exportPath === undefined ? files : `${files} Its provenance is at ${exportPath}.`;
+    const deleted = await opts.provLog.deleteAnalysis(a.id, history ?? "given-up");
     if (deleted.isErr()) {
         const reason = eraseReason(deleted.error);
         getLogger("server").error({ err: deleted.error, reason, analysisId: a.id }, "could not delete the analysis row");
-        return apiError(c, "internal_error", `Workspace and stored data were retired.${kept}${history} The last step of the delete failed: ${reason}`);
+        if (history !== null && isNewerThanExport(deleted.error)) {
+            await discardHistory(history);
+            return apiError(c, "internal_error", `Workspace and stored data were retired.${files} The analysis stays: ${reason} Delete the analysis again.`);
+        }
+        return apiError(c, "internal_error", `Workspace and stored data were retired.${places} The last step of the delete failed: ${reason}`);
     }
     if (deleted.value === "absent") return apiError(c, "not_found", "Analysis not found.");
 
@@ -886,7 +857,7 @@ async function deleteLadder<R extends PoolRuntime>(
     if (deleted.value !== "deleted") {
         const { unflushed } = deleted.value;
         getLogger("server").error({ reason: unflushed, analysisId: a.id }, "the delete of the analysis is not flushed to the disk");
-        return apiError(c, "internal_error", `The analysis is deleted.${kept}${history} A loss of power can bring it back, because ${unflushed}`);
+        return apiError(c, "internal_error", `The analysis is deleted.${places} A loss of power can bring it back, because ${unflushed}`);
     }
-    return c.json({ deleted: true, workspace: fate, export: exportOutcome, exportPath } satisfies DeleteAnalysisResponse);
+    return c.json({ deleted: true, workspace: fate, export: history?.outcome ?? "none", exportPath } satisfies DeleteAnalysisResponse);
 }

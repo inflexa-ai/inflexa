@@ -496,6 +496,7 @@ describe("the search misses of a pruned anchor", () => {
                 () => errAsync({ type: "connection_failed", op: "test", cause: "no purge" }),
                 () => Promise.resolve([]),
                 provLog,
+                () => okAsync({ outcome: "none", exportedHead: null, chainHash: null }),
             )
         )._unsafeUnwrap();
 

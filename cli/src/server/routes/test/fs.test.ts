@@ -2016,7 +2016,7 @@ describe("the recent files of the picker", () => {
 
     test("404 `not_found` when the analysis row goes between the guard and the write", async () => {
         acquire = (id) => {
-            deleteAnalysis(id)._unsafeUnwrap();
+            deleteAnalysis(id, "any")._unsafeUnwrap();
             return { acquired: true };
         };
         writeFileSync(join(root, "a.csv"), "x");
@@ -2031,7 +2031,7 @@ describe("the recent files of the picker", () => {
         await postRecent({ path: join(root, "a.csv"), analysisId: "a1" });
         await postRecent({ path: join(root, "a.csv") });
 
-        deleteAnalysis("a1")._unsafeUnwrap();
+        deleteAnalysis("a1", "any")._unsafeUnwrap();
 
         expect(rowCount("analysis_id = 'a1'")).toBe(0);
         expect(rowCount("analysis_id IS NULL")).toBe(1);

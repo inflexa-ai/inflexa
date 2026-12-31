@@ -53,9 +53,9 @@ import { analysisFarmPath } from "../../../modules/libs/composition.ts";
 import { provLog, type AnalysisEraser } from "../../../modules/prov/log_store.ts";
 import { initProvenanceRecording, resetProvenanceRecorderForTests, systemActor } from "../../../modules/prov/prov.ts";
 import { loadOrGenerateKeypair, resetSigningForTests } from "../../../modules/prov/signing.ts";
-import { verifyExportFile } from "../../../modules/prov/verify_file.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import { attachTestSource, freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
+import { legacyReasonsOf } from "../../../test_support/legacy_export.ts";
 import { captureLog } from "../../../test_support/log_capture.ts";
 import { shortenLimit, until } from "../../../test_support/until.ts";
 import { stringContaining } from "../../../test_support/matchers.ts";
@@ -1313,8 +1313,7 @@ describe("DELETE {A} — the ordered delete", () => {
     function ladder(
         out: {
             onDisk?: boolean;
-            exported?: boolean;
-            flushed?: boolean;
+            kept?: () => ReturnType<AnalysisRouteOpts["keepHistory"]>;
             folderError?: WorkspaceError;
             disposalError?: DbError;
             purgeError?: PgError;
@@ -1333,13 +1332,13 @@ describe("DELETE {A} — the ordered delete", () => {
                 if (out.folderError) return errAsync(out.folderError);
                 return okAsync(out.onDisk === false ? null : { home: "/work", root: "/work/.inflexa/analyses/alpha" });
             },
-            flushProvenance: () => {
-                steps.push("flush");
-                return Promise.resolve(out.flushed ?? true);
+            keepHistory: (_a, place) => {
+                steps.push(`keep-history:${place === null ? "data" : `workspace:${place.format}`}`);
+                return out.kept?.() ?? okAsync({ outcome: "written", exportedHead: null, chainHash: null });
             },
-            exportProvenance: (_a, format) => {
-                steps.push(`export:${format}`);
-                return Promise.resolve(out.exported ?? true);
+            removeExports: (_a, trial) => {
+                steps.push(trial?.isTrial === true ? "try-remove-exports" : "remove-exports");
+                return okAsync(undefined);
             },
             disposeWorkspace: (_a, _found, mode) => {
                 steps.push(`dispose:${mode}`);
@@ -1353,9 +1352,9 @@ describe("DELETE {A} — the ordered delete", () => {
             },
             provLog: {
                 checkErase: (id) => provLog.checkErase(id),
-                deleteAnalysis: (id) => {
+                deleteAnalysis: (id, history) => {
                     steps.push("delete-row");
-                    return provLog.deleteAnalysis(id);
+                    return provLog.deleteAnalysis(id, history);
                 },
             },
             planTextCleanup: () => undefined,
@@ -1367,27 +1366,56 @@ describe("DELETE {A} — the ordered delete", () => {
         return { opts, steps };
     }
 
-    test("keep: flush, export, archive, purge, then the row, then the farm", async () => {
+    test("keep: the history, archive, purge, then the row, then the farm", async () => {
         const a = await seedAnalysis(tmp());
         const l = ladder();
         const response = await appWith(readyBoot, l.opts).request(`/api/v1/analyses/${a.id}?workspace=keep&export=prov-json`, { method: "DELETE" });
         expect(response.status).toBe(200);
         expect(await jsonBody(response)).toEqual({ deleted: true, workspace: { kind: "archived", path: ARCHIVE }, export: "written" });
-        expect(l.steps).toEqual(["flush", "export:json", "dispose:archive", "purge", "delete-row", "remove-farm"]);
+        expect(l.steps).toEqual(["keep-history:workspace:prov-json", "dispose:archive", "purge", "delete-row", "remove-farm"]);
         expect(getAnalysis(a.id)._unsafeUnwrap()).toBeNull();
     });
 
-    test("delete: no export, and an export with no folder on disk is skipped", async () => {
-        const deleted = ladder();
+    test("delete: no export, and the earlier ones go away before the row", async () => {
+        const l = ladder();
         const a = await seedAnalysis(tmp());
-        await appWith(readyBoot, deleted.opts).request(`/api/v1/analyses/${a.id}?workspace=delete&export=prov-json`, { method: "DELETE" });
-        expect(deleted.steps).toEqual(["dispose:delete", "purge", "delete-row", "remove-farm"]);
+        await appWith(readyBoot, l.opts).request(`/api/v1/analyses/${a.id}?workspace=delete&export=prov-json`, { method: "DELETE" });
+        expect(l.steps).toEqual(["try-remove-exports", "dispose:delete", "purge", "remove-exports", "delete-row", "remove-farm"]);
+    });
 
-        const noFolder = ladder({ onDisk: false });
-        const b = await seedAnalysis(tmp(), "Beta");
-        const body = await jsonBody(appWith(readyBoot, noFolder.opts).request(`/api/v1/analyses/${b.id}?export=prov-json`, { method: "DELETE" }));
-        expect(body).toHaveProperty("export", "none");
-        expect(noFolder.steps[0]).toBe("dispose:archive");
+    test("a history that is not kept stops the delete before any step, and an export that is not removed stops it before the row", async () => {
+        const reason = "The disk did not take it: the disk is full";
+        const a = await seedAnalysis(tmp());
+        const refuse = () => errAsync({ type: "history_not_kept", reason } as const);
+        const l = ladder({ kept: refuse });
+        let isLink = false;
+        const app = appWith(readyBoot, { ...l.opts, removeExports: (_a, trial) => (trial?.isTrial === true && !isLink ? okAsync(undefined) : refuse()) });
+        const send = async (mode: string) => errorBody(await app.request(`/api/v1/analyses/${a.id}?workspace=${mode}`, { method: "DELETE" }));
+
+        expect(await send("keep")).toMatchObject({
+            error: "conflict",
+            message: `The analysis was NOT deleted, because its provenance could not be exported. ${reason} To delete the analysis anyway, delete its files too.`,
+        });
+        expect(l.steps).toEqual(["keep-history:workspace:none"]);
+        expect(await send("delete")).toMatchObject({
+            error: "internal_error",
+            message: `Workspace and stored data were retired. ${reason} Then delete the analysis again.`,
+        });
+        expect(l.steps.slice(1)).toEqual(["dispose:delete", "purge"]);
+        isLink = true;
+        expect(await send("delete")).toMatchObject({
+            error: "conflict",
+            message: `The analysis was NOT deleted. ${reason} Then delete the analysis again.`,
+        });
+        expect(l.steps).toHaveLength(3);
+        expect(getAnalysis(a.id)._unsafeUnwrap()).not.toBeNull();
+    });
+
+    test("an analysis that another process deleted before its history gives 404, and no step runs", async () => {
+        const a = await seedAnalysis(tmp());
+        const l = ladder({ kept: () => okAsync("absent") });
+        const response = await appWith(readyBoot, l.opts).request(`/api/v1/analyses/${a.id}?workspace=keep`, { method: "DELETE" });
+        expect([response.status, l.steps]).toEqual([404, ["keep-history:workspace:none"]]);
     });
 
     test("scenario: An export that PROV-N cannot hold refuses a delete that keeps the files", async () => {
@@ -1400,14 +1428,14 @@ describe("DELETE {A} — the ordered delete", () => {
         const opts = {
             ...l.opts,
             workspaceToRetire: () => okAsync({ home: root, root }),
-            exportProvenance: DEFAULT_ANALYSIS_ROUTE_OPTS.exportProvenance,
+            keepHistory: DEFAULT_ANALYSIS_ROUTE_OPTS.keepHistory,
         };
         const send = (format: string) => appWith(readyBoot, opts).request(`/api/v1/analyses/${a.id}?workspace=keep&export=${format}`, { method: "DELETE" });
 
         resetSigningForTests(join(tmp(), "prov_key.json"));
         try {
             const refused = await send("prov-n");
-            expect([refused.status, l.steps]).toEqual([409, ["flush"]]);
+            expect([refused.status, l.steps]).toEqual([409, []]);
             expect((await errorBody(refused)).message).toContain("Try again with a PROV-JSON export");
             expect(getAnalysis(a.id)._unsafeUnwrap()).not.toBeNull();
 
@@ -1421,7 +1449,7 @@ describe("DELETE {A} — the ordered delete", () => {
     test("scenario: An export that cannot be signed refuses the delete (and the log has the reason)", async () => {
         const a = await seedAnalysis(tmp());
         const l = ladder();
-        const opts = { ...l.opts, exportProvenance: DEFAULT_ANALYSIS_ROUTE_OPTS.exportProvenance };
+        const opts = { ...l.opts, keepHistory: DEFAULT_ANALYSIS_ROUTE_OPTS.keepHistory };
         resetSigningForTests(join(tmp(), "prov_key.json"));
         const sync = spyOn(fs, "syncFolderResult").mockImplementation((_dir, op) => err({ type: "io_failed", op, cause: new Error("the drive is gone") }));
         const log = captureLog();
@@ -1429,7 +1457,7 @@ describe("DELETE {A} — the ordered delete", () => {
             const refused = await appWith(readyBoot, opts).request(`/api/v1/analyses/${a.id}?workspace=keep&export=prov-json`, { method: "DELETE" });
             expect(refused.status).toBe(409);
             expect((await errorBody(refused)).message).toEndWith("To delete the analysis anyway, delete its files too.");
-            expect(l.steps).toEqual(["flush"]);
+            expect(l.steps).toEqual([]);
             expect(getAnalysis(a.id)._unsafeUnwrap()).not.toBeNull();
         } finally {
             await log.stop();
@@ -1444,27 +1472,16 @@ describe("DELETE {A} — the ordered delete", () => {
     test.each(["prov-json", "prov-n"])("scenario: A record that is only in memory refuses the delete (%s)", async (format) => {
         const a = await seedAnalysis(tmp());
         const l = ladder();
-        const { flushProvenance } = DEFAULT_ANALYSIS_ROUTE_OPTS;
-        // The drive answers again directly after the flush, thus the key signs in the export.
-        let isDriveGone = true;
-        const flushed = async (id: string): Promise<boolean> => {
-            const isStored = await flushProvenance(id);
-            isDriveGone = false;
-            return isStored;
-        };
-        const app = appWith(readyBoot, { ...l.opts, flushProvenance: flushed });
+        const app = appWith(readyBoot, { ...l.opts, keepHistory: DEFAULT_ANALYSIS_ROUTE_OPTS.keepHistory });
         resetProvenanceRecorderForTests();
         resetSigningForTests(join(tmp(), "prov_key.json"));
         initProvenanceRecording();
-        const real = fs.syncFolderResult;
-        const sync = spyOn(fs, "syncFolderResult").mockImplementation((dir, op) =>
-            isDriveGone ? err({ type: "io_failed", op, cause: new Error("the drive is gone") }) : real(dir, op),
-        );
+        const sync = spyOn(fs, "syncFolderResult").mockImplementation((_dir, op) => err({ type: "io_failed", op, cause: new Error("the drive is gone") }));
         try {
             Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: a.id, actor: systemActor() });
             const refused = await app.request(`/api/v1/analyses/${a.id}?workspace=keep&export=${format}`, { method: "DELETE" });
             expect(refused.status).toBe(409);
-            expect((await errorBody(refused)).message).toContain("The log of inflexa has the reason.");
+            expect((await errorBody(refused)).message).toContain("Its newest records are only in memory");
             expect(l.steps).toEqual([]);
             expect(getAnalysis(a.id)._unsafeUnwrap()).not.toBeNull();
         } finally {
@@ -1479,8 +1496,8 @@ describe("DELETE {A} — the ordered delete", () => {
         updateAnalysisProvenance(a.id, "noise", "chain", "signature")._unsafeUnwrap();
         const root = tmp();
         const l = ladder();
-        const { flushProvenance, exportProvenance } = DEFAULT_ANALYSIS_ROUTE_OPTS;
-        const opts = { ...l.opts, workspaceToRetire: () => okAsync({ home: root, root }), flushProvenance, exportProvenance };
+        const { keepHistory } = DEFAULT_ANALYSIS_ROUTE_OPTS;
+        const opts = { ...l.opts, workspaceToRetire: () => okAsync({ home: root, root }), keepHistory };
         const send = (format: string) => appWith(readyBoot, opts).request(`/api/v1/analyses/${a.id}?workspace=keep&export=${format}`, { method: "DELETE" });
         resetProvenanceRecorderForTests();
         resetSigningForTests(join(tmp(), "prov_key.json"));
@@ -1496,17 +1513,6 @@ describe("DELETE {A} — the ordered delete", () => {
             resetProvenanceRecorderForTests();
             resetSigningForTests(null);
         }
-    });
-
-    test("a flush that failed stops a delete that keeps a lost folder, and not one that deletes it", async () => {
-        const a = await seedAnalysis(tmp());
-        const l = ladder({ folderError: { type: "workspace_unavailable", message: "gone" }, flushed: false });
-        const app = appWith(readyBoot, l.opts);
-        expect((await app.request(`/api/v1/analyses/${a.id}?workspace=keep&folder=lost`, { method: "DELETE" })).status).toBe(409);
-        expect(l.steps).toEqual(["flush"]);
-
-        const deleted = await jsonBody(app.request(`/api/v1/analyses/${a.id}?workspace=delete&folder=lost`, { method: "DELETE" }));
-        expect(deleted).toHaveProperty("export", "written_unflushed");
     });
 
     describe("with a damaged signing key", () => {
@@ -1525,8 +1531,8 @@ describe("DELETE {A} — the ordered delete", () => {
             const folder = join(dir, defaultOutputSubdir(analysis.slug));
             mkdirSync(folder, { recursive: true });
             const l = ladder();
-            const opts = { ...l.opts, workspaceToRetire, disposeWorkspace };
-            return { analysis, folder, opts, steps: l.steps };
+            const { keepHistory } = DEFAULT_ANALYSIS_ROUTE_OPTS;
+            return { analysis, folder, opts: { ...l.opts, workspaceToRetire, disposeWorkspace, keepHistory }, steps: l.steps };
         }
 
         test.each(["prov-json", "prov-n"])("a delete that keeps the files and exports %s refuses, and the row and the folder stay", async (format) => {
@@ -1582,7 +1588,7 @@ describe("DELETE {A} — the ordered delete", () => {
             const response = await appWith(readyBoot, opts).request(`/api/v1/analyses/${analysis.id}?workspace=keep&export=prov-json`, { method: "DELETE" });
 
             expect(response.status).toBe(200);
-            expect(steps).toEqual(["flush", "export:json", "purge", "delete-row", "remove-farm"]);
+            expect(steps).toEqual(["purge", "delete-row", "remove-farm"]);
         });
     });
 
@@ -1632,9 +1638,9 @@ describe("DELETE {A} — the ordered delete", () => {
 
         expect(response.status).toBe(500);
         expect((await errorBody(response)).message).toBe(
-            `Workspace and stored data were retired. Its files are already at ${ARCHIVE}. The last step of the delete failed: the disk is full`,
+            `Workspace and stored data were retired. Its files are already at ${ARCHIVE}. The last step of the delete failed: the disk is full.`,
         );
-        expect(l.steps).toEqual(["dispose:archive", "purge"]);
+        expect(l.steps).toEqual(["keep-history:workspace:none", "dispose:archive", "purge"]);
         expect(getAnalysis(a.id)._unsafeUnwrap()).not.toBeNull();
     });
 
@@ -1646,7 +1652,7 @@ describe("DELETE {A} — the ordered delete", () => {
         const message = (await errorBody(response)).message;
         expect(message).toContain("the analysis was NOT deleted");
         expect(message).toContain(ARCHIVE);
-        expect(l.steps).toEqual(["dispose:archive", "purge"]);
+        expect(l.steps).toEqual(["keep-history:workspace:none", "dispose:archive", "purge"]);
         expect(getAnalysis(a.id)._unsafeUnwrap()).not.toBeNull();
     });
 
@@ -1656,46 +1662,33 @@ describe("DELETE {A} — the ordered delete", () => {
         const response = await appWith(readyBoot, l.opts).request(`/api/v1/analyses/${a.id}`, { method: "DELETE" });
         expect(response.status).toBe(500);
         expect((await errorBody(response)).message).toContain("the analysis was NOT deleted");
-        expect(l.steps).toEqual(["dispose:archive"]);
+        expect(l.steps).toEqual(["keep-history:workspace:none", "dispose:archive"]);
         expect(getAnalysis(a.id)._unsafeUnwrap()).not.toBeNull();
     });
 
-    test("a lost folder whose export fails stops a delete that keeps the files, and not one that deletes them", async () => {
+    test("a lost folder has no place for the history, and its delete with the files writes none", async () => {
         const a = await seedAnalysis(tmp());
-        const l = ladder({ folderError: { type: "workspace_unavailable", message: "gone" }, exported: false });
+        const lost = { type: "workspace_unavailable", message: "gone" } as const;
+        const l = ladder({ folderError: lost, kept: () => errAsync({ type: "history_not_kept", reason: "the disk is full" }) });
         const app = appWith(readyBoot, l.opts);
-        // The export is not a choice for a lost folder, thus `none` writes one too.
-        const refused = await app.request(`/api/v1/analyses/${a.id}?workspace=keep&export=none&folder=lost`, { method: "DELETE" });
-        expect(refused.status).toBe(409);
-        expect((await errorBody(refused)).message).toEndWith("To delete the analysis anyway, delete its files too.");
-        expect(l.steps).toEqual(["flush", "export:json"]);
+        expect((await app.request(`/api/v1/analyses/${a.id}?workspace=keep&export=none&folder=lost`, { method: "DELETE" })).status).toBe(409);
+        expect(l.steps).toEqual(["keep-history:data"]);
         expect(getAnalysis(a.id)._unsafeUnwrap()).not.toBeNull();
 
-        const deleted = await jsonBody(app.request(`/api/v1/analyses/${a.id}?workspace=delete&export=none&folder=lost`, { method: "DELETE" }));
-        expect(deleted).toEqual({ deleted: true, workspace: { kind: "left" }, export: "failed" });
-    });
-
-    test("a lost folder whose export has no folder to go to stops a delete that keeps the files, and the log has the reason", async () => {
-        const a = await seedAnalysis(tmp());
-        const l = ladder({ folderError: { type: "workspace_unavailable", message: "gone" } });
-        const folder = join(env.dataDir, "deleted-analyses");
-        rmSync(folder, { recursive: true, force: true });
-        writeFileSync(folder, "a file");
-        const log = captureLog();
-        try {
-            const refused = await appWith(readyBoot, l.opts).request(`/api/v1/analyses/${a.id}?workspace=keep&folder=lost`, { method: "DELETE" });
-            expect([refused.status, l.steps]).toEqual([409, ["flush"]]);
-        } finally {
-            await log.stop();
-            rmSync(folder);
-        }
-        expect(log.lines.find((text) => text.includes("could not make the folder of the exports"))).toContain("EEXIST");
+        const deleted = await jsonBody(app.request(`/api/v1/analyses/${a.id}?workspace=delete&export=prov-json&folder=lost`, { method: "DELETE" }));
+        expect(deleted).toEqual({ deleted: true, workspace: { kind: "left" }, export: "none" });
     });
 
     describe("with the real folder of the analysis", () => {
         const UNREACHABLE = "The folder of this analysis cannot be reached now. Connect the drive, then delete it again.";
         const HISTORY = JSON.stringify({ prefix: { inflexa: "https://inflexa.ai/prov#" }, activity: { "inflexa:run-r1": { "prov:type": "inflexa:Run" } } });
         const KEEP = "workspace=keep&export=prov-json";
+        /** The exports of the analysis in the data folder. */
+        const exportsOf = ({ slug, id }: Analysis): string[] => {
+            const root = join(env.dataDir, "deleted-analyses");
+            const names = existsSync(root) ? readdirSync(root) : [];
+            return names.filter((name) => name.startsWith(`${slug.slice(0, 80)}-${id}.`)).map((name) => join(root, name));
+        };
         const QUERIES = [KEEP, "workspace=keep&export=none", "workspace=delete"];
         type Target = { analysis: Analysis; dir: string; folder: string; send: (query: string) => Promise<Response>; steps: string[] };
 
@@ -1707,8 +1700,8 @@ describe("DELETE {A} — the ordered delete", () => {
             mkdirSync(folder, { recursive: true });
             writeFileSync(join(folder, "result.csv"), "gene,count");
             const { opts, steps } = ladder();
-            const { exportProvenance } = DEFAULT_ANALYSIS_ROUTE_OPTS;
-            const app = appWith(readyBoot, { ...opts, workspaceToRetire, exportProvenance, disposeWorkspace });
+            const { keepHistory, removeExports } = DEFAULT_ANALYSIS_ROUTE_OPTS;
+            const app = appWith(readyBoot, { ...opts, workspaceToRetire, keepHistory, removeExports, disposeWorkspace });
             return { analysis, dir, folder, steps, send: async (query) => app.request(`/api/v1/analyses/${analysis.id}?${query}`, { method: "DELETE" }) };
         }
 
@@ -1759,23 +1752,23 @@ describe("DELETE {A} — the ordered delete", () => {
         test("an export of a lost folder that does not sync stops the delete, and a folder of the person gets no sync", async () => {
             (await loadOrGenerateKeypair())._unsafeUnwrap();
             const target = await onDisk();
-            const lost = ladder({ folderError: { type: "workspace_unavailable", message: "gone" } });
+            const { opts, steps } = ladder({ folderError: { type: "workspace_unavailable", message: "gone" } });
+            const lost = { ...opts, keepHistory: DEFAULT_ANALYSIS_ROUTE_OPTS.keepHistory };
             const sync = spyOn(fs, "syncFolderResult").mockImplementation((_dir, op) => err({ type: "io_failed", op, cause: new Error("no sync") }));
-            const log = captureLog();
             try {
                 const url = `/api/v1/analyses/${target.analysis.id}?workspace=keep&folder=lost`;
-                const refused = await appWith(readyBoot, lost.opts).request(url, { method: "DELETE" });
+                const refused = await appWith(readyBoot, lost).request(url, { method: "DELETE" });
                 expect(refused.status).toBe(409);
-                expect((await errorBody(refused)).message).toStartWith("The analysis was NOT deleted, because its provenance could not be exported.");
-                expect(lost.steps).toEqual(["flush", "export:json"]);
+                expect((await errorBody(refused)).message).toStartWith(
+                    "The analysis was NOT deleted, because its provenance could not be exported. The disk did not take it: no sync",
+                );
+                expect(steps).toEqual([]);
                 expectUntouched(target);
 
                 expect(await jsonBody(target.send(KEEP))).toMatchObject({ deleted: true, export: "written" });
             } finally {
-                await log.stop();
                 sync.mockRestore();
             }
-            expect(log.lines.find((text) => text.includes("the folder of an export did not sync"))).toContain(target.analysis.id);
         });
 
         test("a workspace folder that does not answer refuses the delete, and nothing changes", async () => {
@@ -1825,7 +1818,11 @@ describe("DELETE {A} — the ordered delete", () => {
         test.each(QUERIES)("a folder that the disk does not show lets the delete %s continue", async (query) => {
             const target = await onDisk();
             rmSync(target.dir, { recursive: true });
-            expect(await jsonBody(target.send(query))).toEqual({ deleted: true, workspace: { kind: "absent" }, export: "none" });
+            const answer = await jsonBody(target.send(query));
+            const [exported, ...more] = exportsOf(target.analysis);
+            const kept = exported === undefined ? { export: "none" } : { export: "written", exportPath: join(exported, "provenance.json") };
+            expect(answer).toEqual({ deleted: true, workspace: { kind: "absent" }, ...kept });
+            expect([exported === undefined, more]).toEqual([query === "workspace=delete", []]);
             expect(target.steps).toEqual(["purge", "delete-row", "remove-farm"]);
             expect(getAnalysis(target.analysis.id)._unsafeUnwrap()).toBeNull();
         });
@@ -1847,54 +1844,54 @@ describe("DELETE {A} — the ordered delete", () => {
             expect(target.steps).toEqual([]);
             expect(getAnalysis(target.analysis.id)._unsafeUnwrap()).not.toBeNull();
 
-            const exportPath = join(env.dataDir, "deleted-analyses", `${target.analysis.slug}-${target.analysis.id}.json`);
-            expect(await jsonBody(target.send(`${KEEP}&folder=lost`))).toEqual({ deleted: true, workspace: { kind: "left" }, export: "written", exportPath });
-            expect(target.steps).toEqual(["flush", "purge", "delete-row", "remove-farm"]);
+            const answer = await jsonBody(target.send(`${KEEP}&folder=lost`));
+            const exportPath = join(exportsOf(target.analysis)[0] ?? "", "provenance.json");
+            expect(answer).toEqual({ deleted: true, workspace: { kind: "left" }, export: "written", exportPath });
+            expect(target.steps).toEqual(["purge", "delete-row", "remove-farm"]);
             expect(getAnalysis(target.analysis.id)._unsafeUnwrap()).toBeNull();
             expect(readFileSync(exportPath, "utf8")).toBe(HISTORY);
-            const verified = (await verifyExportFile(exportPath))._unsafeUnwrap();
-            expect(verified.kind).toBe("legacy");
-            if (verified.kind === "legacy") expect(verified.verdict.results.bytes.reasons.map((r) => r.code)).toEqual(["LEGACY_FORMAT"]);
+            expect(await legacyReasonsOf(exportPath)).toEqual(["LEGACY_FORMAT"]);
             target.plugIn();
             expect(readdirSync(target.folder)).toEqual(["result.csv"]);
         });
 
-        test("a delete of a lost folder that is not on the disk, or that stops after the export, names the file of the history", async () => {
+        test("a delete of a lost folder that is not on the disk, or that stops after the export, names the place of a history that has no other copy", async () => {
             const analysis = await seedAnalysis(tmp());
             const folderError = { type: "workspace_unavailable", message: "gone" } as const;
             const purgeError = { type: "query_failed", op: "purgeAnalysis", cause: new Error("boom") } as const;
-            const exportPath = join(env.dataDir, "deleted-analyses", `${analysis.slug}-${analysis.id}.json`);
-            const messageOf = async (deleteAnalysis: AnalysisEraser["deleteAnalysis"], l = ladder({ folderError })): Promise<string> => {
+            const exportPath = join(env.dataDir, "deleted-analyses", `${analysis.slug}-${analysis.id}`);
+            const kept = () => {
+                mkdirSync(exportPath, { recursive: true });
+                return okAsync({ outcome: "written", exportedHead: null, chainHash: null, path: exportPath } as const);
+            };
+            const messageOf = async (deleteAnalysis: AnalysisEraser["deleteAnalysis"], l = ladder({ folderError, kept })): Promise<string> => {
                 const app = appWith(readyBoot, { ...l.opts, provLog: { ...l.opts.provLog, deleteAnalysis } });
                 return (await errorBody(await app.request(`/api/v1/analyses/${analysis.id}?${KEEP}&folder=lost`, { method: "DELETE" }))).message;
             };
 
-            expect(await messageOf(() => okAsync("deleted"), ladder({ folderError, purgeError }))).toEndWith(
-                `the analysis was NOT deleted, so nothing was lost. Its provenance is at ${exportPath}. Try the delete again.`,
+            expect(await messageOf(() => okAsync("deleted"), ladder({ folderError, kept, purgeError }))).toEndWith(
+                "the analysis was NOT deleted, so nothing was lost. Try the delete again.",
             );
+            // The analysis still has its history, thus a new try must not find one more copy.
+            expect(existsSync(exportPath)).toBe(false);
             expect(await messageOf(() => errAsync({ type: "retry", cause: new Error("the disk is full") }))).toBe(
-                `Workspace and stored data were retired. Its provenance is at ${exportPath}. The last step of the delete failed: the disk is full`,
+                `Workspace and stored data were retired. Its provenance is at ${join(exportPath, "provenance.json")}. The last step of the delete failed: the disk is full.`,
             );
-            expect(await messageOf(() => okAsync({ unflushed: "the disk is full" }))).toBe(
-                `The analysis is deleted. Its provenance is at ${exportPath}. A loss of power can bring it back, because the disk is full`,
+            expect(await messageOf(() => okAsync({ unflushed: "the disk is full." }))).toBe(
+                `The analysis is deleted. Its provenance is at ${join(exportPath, "provenance.json")}. A loss of power can bring it back, because the disk is full.`,
             );
         });
 
-        test("the export of a lost folder is private, also for an analysis with a long name and no history", async () => {
+        test("the export of a lost folder is private, also for an analysis with a long name", async () => {
             const analysis = await seedAnalysis(tmp(), "Alpha", { slug: "a".repeat(210) });
+            updateAnalysisProvenance(analysis.id, HISTORY, "chain", "signature")._unsafeUnwrap();
             const l = ladder({ folderError: { type: "workspace_unavailable", message: "gone" } });
-            const app = appWith(readyBoot, { ...l.opts, exportProvenance: DEFAULT_ANALYSIS_ROUTE_OPTS.exportProvenance });
-            const exportPath = join(env.dataDir, "deleted-analyses", `${"a".repeat(80)}-${analysis.id}.json`);
-            expect(await jsonBody(app.request(`/api/v1/analyses/${analysis.id}?${KEEP}&folder=lost`, { method: "DELETE" }))).toEqual({
-                deleted: true,
-                workspace: { kind: "left" },
-                export: "written",
-                exportPath,
-            });
-            const verified = (await verifyExportFile(exportPath))._unsafeUnwrap();
-            expect(verified.kind).toBe("legacy");
-            if (verified.kind === "legacy") expect(verified.verdict.results.bytes.reasons.map((r) => r.code)).toEqual(["LEGACY_FORMAT"]);
-            expect(statSync(dirname(exportPath)).mode & 0o777).toBe(0o700);
+            const app = appWith(readyBoot, { ...l.opts, keepHistory: DEFAULT_ANALYSIS_ROUTE_OPTS.keepHistory });
+            const answer = await jsonBody(app.request(`/api/v1/analyses/${analysis.id}?${KEEP}&folder=lost`, { method: "DELETE" }));
+            const exportPath = join(exportsOf(analysis)[0] ?? "", "provenance.json");
+            expect(answer).toEqual({ deleted: true, workspace: { kind: "left" }, export: "written", exportPath });
+            expect(await legacyReasonsOf(exportPath)).toEqual(["LEGACY_FORMAT"]);
+            expect(statSync(dirname(dirname(exportPath))).mode & 0o777).toBe(0o700);
         });
 
         test("a drive that connects while the server looks for it refuses the delete, and nothing changes", async () => {
@@ -1925,6 +1922,99 @@ describe("DELETE {A} — the ordered delete", () => {
             },
         );
 
+        test.each(["none", "prov-json", "prov-n"])("scenario: Files kept (export=%s)", async (format) => {
+            const target = await onDisk();
+            await appendTestEntry(target.analysis.id);
+            const answer = await jsonBody(target.send(`workspace=keep&export=${format}`));
+            const path = join(target.dir, ".inflexa", "analyses_archived", target.analysis.slug);
+            expect(answer).toEqual({ deleted: true, workspace: { kind: "archived", path }, export: "written" });
+            expect(readdirSync(path).sort()).toEqual(["provenance-bundle", "result.csv"]);
+            expect(existsSync(join(path, "provenance-bundle", "head.intoto.json"))).toBe(true);
+            expect(await legacyReasonsOf(join(path, "provenance-bundle", "legacy", "provenance.json"))).toEqual(["LEGACY_FORMAT"]);
+            expect(getAnalysis(target.analysis.id)._unsafeUnwrap()).toBeNull();
+        });
+
+        test("scenario: The bundle cannot be written, and then the move does not reach the disk", async () => {
+            const target = await onDisk();
+            await appendTestEntry(target.analysis.id);
+            const real = fs.syncFolderResult;
+            const refuseFrom = (isRefused: (dir: string) => boolean) =>
+                spyOn(fs, "syncFolderResult").mockImplementation((dir, op) =>
+                    isRefused(dir) ? err({ type: "io_failed", op, cause: new Error("the disk is full") }) : real(dir, op),
+                );
+            const bundle = refuseFrom(() => true);
+            const refused = await target.send(KEEP);
+            bundle.mockRestore();
+            expect(refused.status).toBe(409);
+            expectUntouched(target);
+
+            const archive = join(target.dir, ".inflexa", "analyses_archived");
+            const move = refuseFrom((dir) => dir === archive);
+            const stopped = await target.send(KEEP);
+            move.mockRestore();
+            expect(stopped.status).toBe(500);
+            expect((await errorBody(stopped)).message).toContain(`Its files are already at ${join(archive, target.analysis.slug)}.`);
+            expect([target.steps, getAnalysis(target.analysis.id)._unsafeUnwrap()?.id]).toEqual([[], target.analysis.id]);
+
+            // The folder is in the archive now, thus the next bundle has no workspace folder.
+            const answer = await jsonBody(target.send(KEEP));
+            expect(answer).toEqual({ deleted: true, workspace: { kind: "absent" }, export: "written", exportPath: exportsOf(target.analysis)[0] });
+        });
+
+        test("scenario: An entry after the bundle", async () => {
+            const analysis = await seedAnalysis(tmp());
+            const l = ladder({ folderError: { type: "workspace_unavailable", message: "gone" } });
+            const purgeAnalysis: AnalysisRouteOpts<PoolRuntime>["purgeAnalysis"] = (pool, id) =>
+                ResultAsync.fromSafePromise(appendTestEntry(id)).andThen(() => l.opts.purgeAnalysis(pool, id));
+            const { keepHistory } = DEFAULT_ANALYSIS_ROUTE_OPTS;
+            const url = `/api/v1/analyses/${analysis.id}?${KEEP}&folder=lost`;
+
+            const stopped = await appWith(readyBoot, { ...l.opts, keepHistory, purgeAnalysis }).request(url, { method: "DELETE" });
+            expect(stopped.status).toBe(500);
+            expect((await errorBody(stopped)).message).toBe(
+                "Workspace and stored data were retired. The analysis stays: a record of the analysis came after its export, thus the export does not have it. Delete the analysis again.",
+            );
+            expect(getAnalysis(analysis.id)._unsafeUnwrap()).not.toBeNull();
+
+            expect(await jsonBody(appWith(readyBoot, { ...l.opts, keepHistory }).request(url, { method: "DELETE" }))).toMatchObject({
+                deleted: true,
+                export: "written",
+            });
+
+            const old = await seedAnalysis(tmp());
+            updateAnalysisProvenance(old.id, HISTORY, "chain", "signature")._unsafeUnwrap();
+            const purgeAndWrite: typeof purgeAnalysis = (pool, id) => {
+                updateAnalysisProvenance(id, HISTORY, "newer", "signature")._unsafeUnwrap();
+                return l.opts.purgeAnalysis(pool, id);
+            };
+            const app = appWith(readyBoot, { ...l.opts, keepHistory, purgeAnalysis: purgeAndWrite });
+            expect((await app.request(`/api/v1/analyses/${old.id}?${KEEP}&folder=lost`, { method: "DELETE" })).status).toBe(500);
+            expect(exportsOf(old)).toEqual([]);
+        });
+
+        test("scenario: The person changes the decision", async () => {
+            const { keepHistory, removeExports } = DEFAULT_ANALYSIS_ROUTE_OPTS;
+            const [first, second] = [await seedAnalysis(tmp()), await seedAnalysis(tmp())];
+            const send = async (id: string, query: string, eraser?: Partial<AnalysisEraser>): Promise<Response> => {
+                const { opts } = ladder({ onDisk: false });
+                const app = appWith(readyBoot, { ...opts, provLog: { ...opts.provLog, ...eraser }, keepHistory, removeExports });
+                return app.request(`/api/v1/analyses/${id}?${query}`, { method: "DELETE" });
+            };
+            for (const analysis of [first, second]) {
+                await appendTestEntry(analysis.id);
+                const stopped = await send(analysis.id, KEEP, { deleteAnalysis: () => errAsync({ type: "retry", cause: new Error("the disk is full") }) });
+                expect((await errorBody(stopped)).message).toContain(` ${exportsOf(analysis)[0] ?? "no export"}. `);
+            }
+
+            expect(await jsonBody(send(first.id, "workspace=delete"))).toEqual({
+                deleted: true,
+                workspace: { kind: "deleted", path: "/work/x" },
+                export: "none",
+            });
+
+            expect([exportsOf(first), exportsOf(second).length]).toEqual([[], 1]);
+        });
+
         test("a folder that does not take the export refuses the delete", async () => {
             const target = await onDisk();
             mkdirSync(join(target.folder, "provenance.json"));
@@ -1936,7 +2026,7 @@ describe("DELETE {A} — the ordered delete", () => {
             expect((await errorBody(response)).message).toStartWith("The analysis was NOT deleted, because its provenance could not be exported.");
             expect(getAnalysis(target.analysis.id)._unsafeUnwrap()).not.toBeNull();
             expect(existsSync(join(target.folder, "result.csv"))).toBe(true);
-            expect(target.steps).toEqual(["flush"]);
+            expect(target.steps).toEqual([]);
         });
     });
 
@@ -1996,8 +2086,8 @@ describe("DELETE {A} — the ordered delete", () => {
 
         release();
         expect((await pending).status).toBe(200);
-        // The real read finds no workspace folder, thus the delete steps over the export.
-        expect(l.steps).toEqual(["dispose:archive", "purge", "delete-row", "remove-farm"]);
+        // The real read finds no workspace folder.
+        expect(l.steps).toEqual(["keep-history:data", "dispose:archive", "purge", "delete-row", "remove-farm"]);
     });
 
     test("409 `busy` while work of the project holds the folder, and 503 `unavailable` with no runtime", async () => {

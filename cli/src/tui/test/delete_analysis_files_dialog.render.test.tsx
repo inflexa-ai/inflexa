@@ -43,6 +43,7 @@ function lostFolder(): { opts: AnalysisDeleteOpts; folders: (string | undefined)
                 ? okAsync({ deleted: true, workspace: { kind: "left" }, export: "written", exportPath: "/data/rna-seq.json" })
                 : errAsync({ type: "http", status: 409, body: { error: "conflict", message: UNREACHABLE, details: { reason: "folder_unreachable" } } });
         },
+        slowAfterMs: 60_000,
         nextAnalysis: () => Promise.resolve(null),
         openAnalysis: () => Promise.resolve(),
         notify: ({ text }) => {

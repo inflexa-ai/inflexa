@@ -3,6 +3,9 @@ import { join } from "node:path";
 
 import { computePayloadDigest, signHexDigest } from "@inflexa-ai/prov-kernel";
 
+import { verifyExportFile } from "../modules/prov/verify_file.ts";
+import { awaitOk } from "./result.ts";
+
 /** Write a validly signed `provenance.json` and its released-form `.sig.json` into `dir`, signed with a fresh key. */
 export async function writeLegacyExport(dir: string): Promise<{ provPath: string; sigPath: string; provJson: string }> {
     const kp = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
@@ -26,4 +29,11 @@ export async function writeLegacyExport(dir: string): Promise<{ provPath: string
         }),
     );
     return { provPath, sigPath, provJson };
+}
+
+/** What `inflexa prov verify-file` says about the bytes of the old document at `path`. A good signature gives `LEGACY_FORMAT` alone. */
+export async function legacyReasonsOf(path: string): Promise<string[]> {
+    const outcome = await awaitOk(verifyExportFile(path));
+    if (outcome.kind !== "legacy") throw new Error(`no old document: ${outcome.kind}`);
+    return outcome.verdict.results.bytes.reasons.map(({ code }) => code);
 }
