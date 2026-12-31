@@ -434,9 +434,8 @@ export function createBackgroundCalls(deps: BackgroundCallsDeps): BackgroundCall
                 // The end can keep a long text, thus a call with no end stops before it.
                 async (settled) => (hasNoEnd() ? ("none" as const) : await outside(() => endOf(settled))),
                 (error: unknown) => {
-                    if (hasNoEnd()) return "none" as const;
                     logger.warn("a background call threw", { callId, ...logger.errorFields(error) });
-                    return "thrown" as const;
+                    return hasNoEnd() ? ("none" as const) : ("thrown" as const);
                 },
             );
             const continued = outside(() =>

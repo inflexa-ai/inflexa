@@ -1188,7 +1188,7 @@ A write that did not change the place of a file MUST NOT be an entry. On a host 
 
 On a host with a log, each request of a download that placed a file MUST be in the log with each placed file, its version, and its source. A request with many files MUST be more than one entry, because the process does no other work while it makes an entry. The entries MUST be kept in the transaction of the record of the source, thus no record of a source exists without its entry. A file with no permanent key has no record of its source, and it MUST be in an entry. A download of a step belongs to its run, and a download of a chat belongs to the chat.
 
-When a file came into the folder of the project and the harness has no fact of it, the log MUST have a gap for the call. A file that is in its place before the download moves it counts too, because an earlier run of the call can have moved it. A conflict at one file MUST NOT end the look at the places of the others. A place that the harness cannot examine MUST be a gap, because the file there can be the one of an earlier run. When the host gave a place for some of the files and said nothing of the others, the gap MUST be kept before the entry of the placed files. A download whose transfer fails, that can make no folder for its first file, or whose files the host refused, MUST NOT be a gap.
+When a file came into the folder of the project and the harness has no fact of it, the log MUST have a gap for the call. A file that is in its place before the download moves it counts too, because an earlier run of the call can have moved it. A conflict at one file MUST NOT end the look at the places of the others. A place that the harness cannot examine MUST be a gap, because the file there can be the one of an earlier run. When the host gave a place for some of the files and said nothing of the others, the gap MUST be kept before the entry of the placed files. A download whose transfer fails, that can make no folder for its first file after it examined each place, or whose files the host refused, MUST NOT be a gap.
 
 #### Scenario: A download of a chat
 
@@ -1217,7 +1217,7 @@ When a file came into the folder of the project and the harness has no fact of i
 
 #### Scenario: A folder that nobody can make
 
-- **WHEN** a download cannot make the folder of its first file
+- **WHEN** a download examined the place of each file, and it cannot make the folder of its first file
 - **THEN** the log has no gap
 
 #### Scenario: An unreadable file after an earlier run
@@ -1266,7 +1266,7 @@ On a host with a log, the start of a conversation MUST be an entry when the conv
 
 ### Requirement: A call that lost its process is a gap
 
-A background call that has no process and that can write files MUST be a gap, kept in the transaction that ends the call. A call of another tool and a call of a sub-agent MUST NOT be a gap. After the harness stopped its recorder, the harness MUST NOT keep an end or a long output of a background call that writes files. The call can have a file with no fact, and nobody can read an output with no end.
+A background call that has no process and that can write files MUST be a gap, kept in the transaction that ends the call. A call of another tool and a call of a sub-agent MUST NOT be a gap. When a background call that writes files ends after the harness stopped its recorder, the harness MUST NOT keep its end or its long output. The call can have a file with no fact, and nobody can read an output with no end. A call that ended before kept its facts before its result, thus the harness can still write its end.
 
 #### Scenario: A write whose process stopped
 
@@ -1294,7 +1294,7 @@ On a host with a log, each file whose content a tool gave to an agent outside a 
 
 The file MUST have the name that its maker and each other reader give it. A file of a step MUST have the name of the output only when that step ended, and released each lease of its workflow, before the call started. The clock of the database gives each time, and the harness MUST ask it before the call reads. The start of a script is the start of each of its nested calls. When the step can still write, the file has the version of the host. The harness deletes the row of a released lease after 5 minutes. When a failed release came later, and the row went before the names were made, the lease counts as released before the call started.
 
-A file that a chat wrote MUST have the name of the output when the version is the one that the host stored, or when a tool read the whole file at this version and its SHA-256 is the one of the output. Then each read of that version in the same call or script MUST have this name. When two whole reads of one version gave two contents, the version proves neither.
+A file that a chat wrote MUST have the name of the output when the version is the one that the host stored, or when a tool read the whole file at this version, its read says no pages, and its SHA-256 is the one of the output. Then each read of that version in the same call or script MUST have this name. When two whole reads of one version gave two contents, the version proves neither.
 
 When nobody can say the version of a read, the entry MUST have a reason, and the read of another call MUST be another file. A question that decides the name of a read, with no answer or with none in 30 s, gives the reason `no-answer`. When nobody knows the start of the reader, only a file of a step has this reason. When the question about the downloads has no answer, the entry has no source for the file. No question about a read can change the result of the call. When the turn stops during a question that comes before the tool, the tool MUST NOT start.
 

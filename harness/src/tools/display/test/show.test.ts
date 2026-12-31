@@ -14,6 +14,7 @@ import type { PlanRowQuerier } from "../../../state/plans.js";
 import { callTools, reply, scriptedModel, text, toolCall } from "../../../testing.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readToolResultImages } from "../../define-tool.js";
+import { readsOfCall } from "../../lib/call-reads.js";
 import { TOOL_OUTPUT_KEEP_MAX } from "../../../loop/tool-output.js";
 import { FROM_A_TERMINAL, messageWith, projectFiles, writeFiles } from "../__fixtures__/open-view.js";
 import { APART, LINKED } from "../placement.js";
@@ -149,6 +150,12 @@ describe("show a view", () => {
         { kind: "table", path: "de.csv", chart: SCATTER },
         { kind: "table", path: "/project/s1/de.csv", chart: SCATTER, look: { opacity: 0.4 } },
     ] as const;
+
+    it("says the file of each chart as a read", async () => {
+        const { result } = await show(views(...TWO));
+
+        expect(readsOfCall(result).map(({ path }) => path)).toEqual(TWO.map(({ path }) => path));
+    });
 
     const IN_AN_APP = messageWith(undefined, { showsBeside: true });
 

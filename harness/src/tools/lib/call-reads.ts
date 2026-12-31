@@ -1,6 +1,7 @@
 import type { Result } from "neverthrow";
 import { z } from "zod";
 
+import { parseUnknownRecord } from "../../lib/unknown-containers.js";
 import { type ReadOfCall, ReadOfCallSchema, type WorkspaceRead } from "../../provenance/workspace-reads.js";
 import { readToolCallRecord, type ToolError, withCallRecordOnFailure, withToolCallRecord, type WithToolCallRecord } from "../define-tool.js";
 
@@ -24,9 +25,10 @@ export async function recordingReads<T extends object, R extends WorkspaceRead =
     return outcome.map((value) => withToolCallRecord(value, record)).mapErr((failure) => withCallRecordOnFailure(failure, record));
 }
 
-const ReadsSchema = z.object({ reads: z.array(ReadOfCallSchema) });
+const ReadsSchema = z.array(ReadOfCallSchema);
 
-/** The reads in the call record of an ok value or of a failure. A record of another tool has none. */
+/** The reads in the call record of an ok value or of a failure. A record with no `reads` has none, and another form of them throws. */
 export function readsOfCall(outcome: unknown): readonly ReadOfCall[] {
-    return ReadsSchema.safeParse(readToolCallRecord(outcome)).data?.reads ?? [];
+    const reads = parseUnknownRecord(readToolCallRecord(outcome))?.reads;
+    return reads === undefined ? [] : ReadsSchema.parse(reads);
 }

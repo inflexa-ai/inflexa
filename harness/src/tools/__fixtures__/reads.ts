@@ -31,8 +31,12 @@ const OF_CONNECTORS = [...CONNECTORS.values()].flatMap(({ tools }) =>
     tools({ credential: () => Promise.resolve(undefined), endpoint: "http://127.0.0.1:1", citationResolver: unusedCitationResolver }).map(({ id }) => id),
 );
 
-/** The tools of an agent that no list here has. A tool that opens a file and gives no read in its record is a read that the provenance log never has. */
+/**
+ * The tools of an agent that no list here has. A tool that opens a file and gives no read in its record is a read that the provenance log
+ * never has. A tool that starts a workflow goes past the keeper of the reads, thus it must give no content.
+ */
 export function unlistedToolsOf({ tools, scriptTools = [] }: Pick<AgentDefinition, "tools" | "scriptTools">): string[] {
     const listed = new Set([...GIVES_CONTENT, ...GIVES_PINNED, ...GIVES_NONE, ...OF_CONNECTORS]);
-    return [...tools, ...scriptTools].map(({ id }) => id).filter((id) => !listed.has(id));
+    const givesNone = new Set(GIVES_NONE);
+    return [...tools, ...scriptTools].filter(({ id, startsWorkflow }) => !(startsWorkflow === true ? givesNone : listed).has(id)).map(({ id }) => id);
 }

@@ -1194,7 +1194,7 @@ describe("the provenance log", () => {
         ["an error of the disk at the first file and no second one", { "a.csv": "a" }, "a.csv", "EACCES", 1],
         ["an error of the disk at the second file and no first one", { "b.txt": "b" }, "b.txt", "EACCES", 1],
         ["an error of the disk and then a conflict", { "a.csv": "a", "b.txt": "another file" }, "a.csv", "EACCES", 1],
-        ["a conflict and then an error of the disk", { "a.csv": "another file", "b.txt": "b" }, "b.txt", "another file at ftp.ensembl.org/pub/set/a.csv", 1],
+        ["a conflict and then an error of the disk", { "a.csv": "another file", "b.txt": "b" }, "b.txt", "EACCES", 1],
         ["two conflicts", { "a.csv": "another file", "b.txt": "another file" }, undefined, "another file at ftp.ensembl.org/pub/set/a.csv", 0],
     ])("gives the first failure, and has a gap when a file from an earlier run can be in the project: %s", async (_name, files, unreadable, error, gaps) => {
         serveTwoFiles();
@@ -1208,6 +1208,31 @@ describe("the provenance log", () => {
         expect(item?.status).toBe("failed");
         expect(item?.error).toContain(error);
         expect((await keptFacts(pool, ANALYSIS)).map(({ gap }) => gap)).toEqual(Array.from({ length: gaps }, () => "interrupted"));
+    });
+
+    test("has a gap when nobody can look into the download folder, because a file of an earlier run can be in it", async () => {
+        const closed = join(folder, "closed");
+        const hostPath = join(closed, "downloads");
+        await mkdir(hostPath, { recursive: true });
+        const hasBytes = async (): Promise<boolean> => {
+            const [partial] = await readdir(hostPath);
+            return partial !== undefined && (await stat(join(hostPath, partial, "file")).catch(() => null))?.size === 2;
+        };
+        // The folder closes while the bytes arrive, thus the transfer ends and the look at the folder fails.
+        routes.set("ftp.ensembl.org/pub/x.fa.gz", (_req, res) => {
+            res.writeHead(200, { "content-length": "4" }).write("AC");
+            void (async () => {
+                while (!(await hasBytes())) await sleep(1);
+                await chmod(closed, 0o000);
+                res.end("GT");
+            })();
+        });
+        const port = portWith({ folderOf: () => okAsync({ hostPath }) });
+
+        await expect(download(urls(x), chat, { options: { port } })).rejects.toThrow("EACCES");
+        await chmod(closed, 0o700);
+
+        expect(await keptFacts(pool, ANALYSIS)).toMatchObject([{ gap: "interrupted" }]);
     });
 
     test("has the gap of a file with no answer before the entry of the other one, thus a stop between them loses nothing", async () => {
