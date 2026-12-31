@@ -368,23 +368,27 @@ describe("the name of a read", () => {
         expect(elapsedMs).toBeLessThan(2_500);
     }, 30_000);
 
-    test("a project with many analyses costs no more for each path", async () => {
-        await startStep(RUN, "now");
-        const siblings = Array.from({ length: 4_000 }, (_, index) => ({
-            analysisId: `${String(index).padStart(8, "0")}${A.slice(8)}`,
-            // Each length that a folder can have, because a look at each length also costs time.
-            output: { indexRootId: "s1", folder: `outputs/${String(index).padStart(4 + (index % 1_000), "0")}` },
-        }));
-        const paths = Array.from({ length: 100_000 }, (_, index) => `/project/s1/raw/data/${String(index)}.csv`);
-        const places = placesOf(A, siblings);
+    test("a project with many analyses costs no more for each path", () => {
+        // Each length that a folder can have, because a look at each length also costs time.
+        const siblingsOf = (count: number) =>
+            Array.from({ length: count }, (_, index) => ({
+                analysisId: `${String(index).padStart(8, "0")}${A.slice(8)}`,
+                output: { indexRootId: "s1", folder: `outputs/${String(index).padStart(5 + (index % 1_000), "0")}` },
+            }));
+        const paths = Array.from({ length: 10_000 }, (_, index) => `/project/s1/raw/data/${String(index)}.csv`);
+        const [few, many] = [placesOf(A, siblingsOf(1_000)), placesOf(A, siblingsOf(20_000))];
+        const msOf = (places: ReturnType<typeof placesOf>): number => {
+            const start = performance.now();
+            const named = paths.map((path) => places(path)?.path);
+            const elapsedMs = performance.now() - start;
+            expect(named).toEqual(paths);
+            return elapsedMs;
+        };
 
-        const start = performance.now();
-        const named = paths.map((path) => places(path)?.path);
-        const elapsedMs = performance.now() - start;
+        const rounds = Array.from({ length: 5 }, () => ({ few: msOf(few), many: msOf(many) }));
 
-        expect(named).toEqual(paths);
-        // One look at each analysis takes 5 s.
-        expect(elapsedMs).toBeLessThan(1_500);
+        // The best round of each one, because another process can slow each round. One look at each analysis takes 20 times as long.
+        expect(Math.min(...rounds.map((round) => round.many))).toBeLessThan(5 * Math.min(...rounds.map((round) => round.few)));
     });
 
     test("each path that is no file of an analysis or of the project is no read", async () => {
