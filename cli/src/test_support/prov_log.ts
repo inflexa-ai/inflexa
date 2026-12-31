@@ -14,6 +14,8 @@ import {
     type HashReader,
 } from "@inflexa-ai/tlog";
 
+import { provLog } from "../modules/prov/log_store.ts";
+import { loadOrGenerateKeypair } from "../modules/prov/signing.ts";
 import { awaitOk } from "./result.ts";
 
 type EntryFields = {
@@ -33,6 +35,13 @@ export function signedEntry(keypair: CryptoKeyPair, fields: EntryFields): Promis
 
 export function signedRecord(keypair: CryptoKeyPair, statement: ProvStatement): Promise<string> {
     return awaitOk(signStatement(createKeypairSigner(keypair), statement));
+}
+
+/** One entry of the analysis in the provenance log of the open database, with the signing key of the process. */
+export async function appendTestEntry(analysisId: string): Promise<void> {
+    const keypair = await awaitOk(loadOrGenerateKeypair());
+    const origin = await awaitOk(provLog.originOf(analysisId));
+    await awaitOk(provLog.append(analysisId, [await signedEntry(keypair, { origin, analysisId, eventId: "e0", order: 0 })]));
 }
 
 type StoredLeaf = {

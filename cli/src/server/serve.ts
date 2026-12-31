@@ -37,6 +37,7 @@ import { createDataReader } from "./data_reader.ts";
 import { BROWSER_SESSION_LIMIT, createBrowserSessionStore, type BrowserSessionStore } from "./browser_session.ts";
 import { trashTombstonesAtStart } from "./source_queue.ts";
 import type { ServerEnv } from "./http.ts";
+import { planTextCleanup, stopTextCleanup } from "./text_cleanup.ts";
 import { createServerLifecycle, DEFAULT_SERVER_LIFECYCLE_OPTS, type Successor } from "./lifecycle.ts";
 import { createSetupService, watchSetupRun } from "./setup.ts";
 
@@ -208,6 +209,11 @@ export async function runServe(predecessor?: Predecessor): Promise<void> {
     });
     // The previews of a past session go in the background: a client of this start makes new ones.
     void prunePreviews(DEFAULT_AGENT_PATH_OPTS);
+    planTextCleanup(boot);
+    onShutdown(() => {
+        stopTextCleanup();
+        return Promise.resolve();
+    });
     // The old input trees of the marked analyses move in the background, and each moved sibling joins the view.
     void sweepLegacyInputs();
     // The 10-second flush gate of the pending store adds runs here, not in a client: an agent add can

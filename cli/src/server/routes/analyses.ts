@@ -32,7 +32,7 @@ import {
 } from "../../api/analyses.ts";
 import { MAX_PER_PAGE } from "../../api/common.ts";
 import type { DbError } from "../../db/errors.ts";
-import { deleteAnalysis, renameAnalysis, updateAnalysisProject } from "../../db/primary_mutation.ts";
+import { renameAnalysis, updateAnalysisProject } from "../../db/primary_mutation.ts";
 import {
     findAnalysesByRefWithAnchor,
     findProjectByRef,
@@ -56,6 +56,7 @@ import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import { removeAnalysisFarm } from "../../modules/libs/composition.ts";
 import { DEFAULT_JOIN_CHECK_OPTS, folderOnOtherFileSystem, lockProjectOfAnalysis, type JoinCheckOpts } from "../../modules/project/project.ts";
 import { exportAnalysisProvenance } from "../../modules/prov/export.ts";
+import { eraseReason, provLog, type AnalysisEraser } from "../../modules/prov/log_store.ts";
 import { damagedKeyMessage, loadPublicKey } from "../../modules/prov/signing.ts";
 import { flushProvenanceAsync, isProvenanceStored } from "../../modules/prov/prov.ts";
 import { env } from "../../lib/env.ts";
@@ -63,6 +64,7 @@ import type { Analysis } from "../../types/analysis.ts";
 import type { ServerBoot } from "../boot.ts";
 import { busyReasonsOf, workspaceBusyReasons, type BusyFacts } from "../busy_gate.ts";
 import { countLiveDurableWorkByAnalysis, type LiveDurableWork } from "../durable_work.ts";
+import { planTextCleanup, type TextCleanupBoot } from "../text_cleanup.ts";
 import { hasRunningTurn } from "../turns.ts";
 import {
     apiError,
@@ -106,8 +108,10 @@ export type AnalysisRouteOpts<R extends PoolRuntime = HarnessRuntime> = {
     readonly disposeWorkspace: typeof disposeWorkspace;
     /** Reclaim the Postgres footprint of the analysis. */
     readonly purgeAnalysis: (pool: R["pool"], analysisId: string) => ResultAsync<AnalysisPurgeOutcome, PgError>;
-    /** Delete the SQLite row; its child rows cascade. */
-    readonly deleteAnalysis: typeof deleteAnalysis;
+    /** The provenance log: whether it takes the erase of the analysis now, and the delete of the SQLite row with its erase. Its child rows cascade. */
+    readonly provLog: AnalysisEraser;
+    /** Plan the removal of the old text of the deleted analyses from the database files. */
+    readonly planTextCleanup: (boot: TextCleanupBoot) => void;
     /** Remove the package farm of the analysis. A failure is swallowed: the orphan-farm reaper of `store reclaim` takes a farm that this misses. */
     readonly removeFarm: (analysisId: string) => Promise<void>;
 };
@@ -144,7 +148,8 @@ export const DEFAULT_ANALYSIS_ROUTE_OPTS: AnalysisRouteOpts = {
     // Through the per-pool memo: the booted pool outlives each delete, and an adapter for each delete would
     // leave handlers on it that nothing takes back off (see `analysisPurgeFor`).
     purgeAnalysis: (pool, analysisId) => analysisPurgeFor(pool).purgeAnalysis(analysisId),
-    deleteAnalysis,
+    provLog,
+    planTextCleanup,
     removeFarm: async (analysisId) => {
         (await removeAnalysisFarm({ storeRoot: env.packageStoreDir, analysisId })).match(
             () => undefined,
@@ -538,7 +543,10 @@ export function analysisRoutes<R extends PoolRuntime>(boot: ServerBoot<R>, opts:
                 return apiError(c, "busy", `Cannot delete while ${describeBusyReason(firstBusy)} in the project of the analysis.`, { reasons: busy });
             }
             const asked = { mode: disposalMode.data, exportFormat: exportFormat.data, isFolderLost: folder.data === "lost" };
-            return await deleteLadder(c, analysis.value, asked, c.get("runtime"), opts);
+            const answer = await deleteLadder(c, analysis.value, asked, c.get("runtime"), opts);
+            // For each answer, because a delete that failed after its commit left old text too.
+            opts.planTextCleanup(boot);
+            return answer;
         } finally {
             held.value.release();
         }
@@ -768,6 +776,9 @@ function isFolderSynced(dir: string, analysisId: string): boolean {
  * - The flush precedes the export because the serializer reads the stored chain, not the memory of the
  *   recorder, and a delete right after work in the analysis is when the tail is still unwritten.
  *
+ * The row goes together with the entries of the analysis in the provenance log. A log that cannot take that erase refuses the
+ * delete before any step runs, because the steps before the last one cannot go back.
+ *
  * A folder that cannot be reached refuses the delete before any step runs. Only the answer of the disk that the folder is
  * not there, or the word of the person that it is lost (`isFolderLost`), lets the row go without a disposal. That word holds
  * for a folder that cannot be reached only: the person was told that its files stay, thus a folder that came back refuses. The
@@ -775,7 +786,8 @@ function isFolderSynced(dir: string, analysisId: string): boolean {
  *
  * A damaged signing key refuses a delete that must export, before any step runs. The row holds the only copy
  * of the signed history, and no signed export can leave with that key: the person repairs the key, or
- * deletes the files too. For the same reason, a record that is only in memory, and each other failure of the export, refuse it.
+ * deletes the files too. The second way is only for an analysis with no entry in the provenance log. For the same reason, a
+ * record that is only in memory, and each other failure of the export, refuse it.
  *
  * A delete with the files steps over a failed flush or export. A failed disposal or purge stops with the row intact, and the message says that nothing
  * was lost, because a new delete archives an already-moved folder as `absent` and the purge is idempotent.
@@ -803,6 +815,9 @@ async function deleteLadder<R extends PoolRuntime>(
         );
     }
     const workspace = found.unwrapOr(null);
+    const erasable = await opts.provLog.checkErase(a.id);
+    if (erasable.isErr())
+        return apiError(c, "conflict", `The analysis was NOT deleted, because the provenance log cannot erase its entries now. ${eraseReason(erasable.error)}`);
     // With `delete`, the person gave the history up with the files, thus a failed export does not stop the delete.
     const mustExport = mode === "keep";
     if (isFolderLost || (mustExport && exportFormat !== "none" && workspace !== null)) {
@@ -842,30 +857,36 @@ async function deleteLadder<R extends PoolRuntime>(
         return apiError(c, "internal_error", `Could not retire the workspace folder (${e.type}) — the analysis was NOT deleted, so nothing was lost.`);
     }
     const fate = disposed.value;
+    // A new try finds no folder at the live location, thus this delete is the last one that knows the archive path.
+    const kept = fate.kind === "archived" ? ` Its files are already at ${fate.path}.` : "";
+    const history = exportPath === undefined ? "" : ` Its provenance is at ${exportPath}.`;
 
     const purged = await opts.purgeAnalysis(runtime.pool, a.id);
     if (purged.isErr()) {
-        // The disposal already ran, so this is the LAST moment the archive path is known: a retry finds no
-        // folder at the live location and reports `absent`.
         getLogger("server").error({ err: purged.error, analysisId: a.id }, "could not purge the analysis");
-        const kept = fate.kind === "archived" ? ` Its files are already at ${fate.path}.` : "";
         return apiError(
             c,
             "internal_error",
-            `Could not reclaim this analysis's stored conversations and run history (${purged.error.type} at ${purged.error.op}) — the analysis was NOT deleted, so nothing was lost.${kept} Try the delete again.`,
+            `Could not reclaim this analysis's stored conversations and run history (${purged.error.type} at ${purged.error.op}) — the analysis was NOT deleted, so nothing was lost.${kept}${history} Try the delete again.`,
         );
     }
 
-    const deleted = opts.deleteAnalysis(a.id);
+    const deleted = await opts.provLog.deleteAnalysis(a.id);
     if (deleted.isErr()) {
-        getLogger("server").error({ err: deleted.error, analysisId: a.id }, "could not delete the analysis row");
-        return apiError(c, "internal_error", `Workspace and stored data were retired, but the analysis row could not be deleted (${deleted.error.type}).`);
+        const reason = eraseReason(deleted.error);
+        getLogger("server").error({ err: deleted.error, reason, analysisId: a.id }, "could not delete the analysis row");
+        return apiError(c, "internal_error", `Workspace and stored data were retired.${kept}${history} The last step of the delete failed: ${reason}`);
     }
-    if (deleted.value === 0) return apiError(c, "not_found", "Analysis not found.");
+    if (deleted.value === "absent") return apiError(c, "not_found", "Analysis not found.");
 
     // The farm dies with its analysis. The busy gate already showed that no live work holds it.
     void opts.removeFarm(a.id);
     // No later request can name the analysis, thus its lock goes now, not at exit.
     releaseInstanceLock(a.id);
+    if (deleted.value !== "deleted") {
+        const { unflushed } = deleted.value;
+        getLogger("server").error({ reason: unflushed, analysisId: a.id }, "the delete of the analysis is not flushed to the disk");
+        return apiError(c, "internal_error", `The analysis is deleted.${kept}${history} A loss of power can bring it back, because ${unflushed}`);
+    }
     return c.json({ deleted: true, workspace: fate, export: exportOutcome, exportPath } satisfies DeleteAnalysisResponse);
 }

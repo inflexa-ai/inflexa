@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { provLog } from "../../prov/log_store.ts";
 import { freshDb } from "../../../test_support/db.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
 import { shortenLimit } from "../../../test_support/until.ts";
@@ -494,6 +495,7 @@ describe("the search misses of a pruned anchor", () => {
                 [{ anchorId: "A1", path: gone, analyses: [] }],
                 () => errAsync({ type: "connection_failed", op: "test", cause: "no purge" }),
                 () => Promise.resolve([]),
+                provLog,
             )
         )._unsafeUnwrap();
 

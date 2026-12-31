@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, onTestFinished, spyOn, test } from "bun:test";
 import { randomUUIDv7 } from "bun";
 import {
     chmodSync,
@@ -41,6 +41,7 @@ import {
 import { Bus } from "../../../lib/bus.ts";
 import { env } from "../../../lib/env.ts";
 import * as fs from "../../../lib/fs.ts";
+import * as lock from "../../../lib/lock.ts";
 import { instanceLockPath, processIdentity } from "../../../lib/lock.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { defaultOutputSubdir, disposeWorkspace, workspaceToRetire, type WorkspaceDisposal, type WorkspaceError } from "../../../modules/analysis/output.ts";
@@ -49,6 +50,7 @@ import { MARKER_READ_LIMIT_MS } from "../../../modules/anchor/anchor.ts";
 import * as marker from "../../../modules/anchor/marker.ts";
 import { writeMarker } from "../../../modules/anchor/marker.ts";
 import { analysisFarmPath } from "../../../modules/libs/composition.ts";
+import { provLog, type AnalysisEraser } from "../../../modules/prov/log_store.ts";
 import { initProvenanceRecording, resetProvenanceRecorderForTests, systemActor } from "../../../modules/prov/prov.ts";
 import { loadOrGenerateKeypair, resetSigningForTests } from "../../../modules/prov/signing.ts";
 import { verifyExportFile } from "../../../modules/prov/verify_file.ts";
@@ -58,6 +60,7 @@ import { captureLog } from "../../../test_support/log_capture.ts";
 import { shortenLimit, until } from "../../../test_support/until.ts";
 import { stringContaining } from "../../../test_support/matchers.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
+import { appendTestEntry } from "../../../test_support/prov_log.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { idleAppDeps, idleBoot } from "../../../test_support/server.ts";
 import { buildApp } from "../../app.ts";
@@ -71,6 +74,7 @@ import {
     type AnalysisListOpts,
     type AnalysisRouteOpts,
 } from "../analyses.ts";
+import { planTextCleanup } from "../../text_cleanup.ts";
 
 // The routes under their mount paths, with no bearer check and no guard, except the guard tests, which drive
 // the whole app. A test that computes on a body parses the fields that it reads. A key beyond them stays on the
@@ -110,6 +114,7 @@ const IDLE: AnalysisRouteOpts<PoolRuntime> = {
     busyReasons: () => Promise.resolve([]),
     moveAnalysis: () => okAsync(false),
     purgeAnalysis: () => errAsync(unusedRead),
+    planTextCleanup: () => undefined,
 };
 
 /** The sources whose pass a creation queued, with the cause. */
@@ -1346,10 +1351,14 @@ describe("DELETE {A} — the ordered delete", () => {
                 steps.push("purge");
                 return out.purgeError ? errAsync(out.purgeError) : okAsync(PURGED);
             },
-            deleteAnalysis: (id) => {
-                steps.push("delete-row");
-                return DEFAULT_ANALYSIS_ROUTE_OPTS.deleteAnalysis(id);
+            provLog: {
+                checkErase: (id) => provLog.checkErase(id),
+                deleteAnalysis: (id) => {
+                    steps.push("delete-row");
+                    return provLog.deleteAnalysis(id);
+                },
             },
+            planTextCleanup: () => undefined,
             removeFarm: () => {
                 steps.push("remove-farm");
                 return Promise.resolve();
@@ -1547,6 +1556,24 @@ describe("DELETE {A} — the ordered delete", () => {
             expect(existsSync(folder)).toBe(false);
         });
 
+        test.each(["workspace=keep&export=none", "workspace=delete"])(
+            "an analysis with an entry in the provenance log refuses `%s`, and nothing changes (scenario: A damaged key and a delete with the files)",
+            async (query) => {
+                const { analysis, folder, opts, steps } = await onDisk();
+                await appendTestEntry(analysis.id);
+                resetSigningForTests(key);
+                writeFileSync(key, "not json");
+
+                const response = await appWith(readyBoot, opts).request(`/api/v1/analyses/${analysis.id}?${query}`, { method: "DELETE" });
+
+                expect(response.status).toBe(409);
+                const { message } = await errorBody(response);
+                expect(message).toStartWith("The analysis was NOT deleted, because the provenance log cannot erase its entries now.");
+                expect(message).toContain(`${key} is damaged`);
+                expect([steps, existsSync(folder), getAnalysis(analysis.id)._unsafeUnwrap()?.id]).toEqual([[], true, analysis.id]);
+            },
+        );
+
         test("a good key in memory lets the delete export and continue", async () => {
             (await loadOrGenerateKeypair())._unsafeUnwrap();
             writeFileSync(key, "not json");
@@ -1557,6 +1584,58 @@ describe("DELETE {A} — the ordered delete", () => {
             expect(response.status).toBe(200);
             expect(steps).toEqual(["flush", "export:json", "purge", "delete-row", "remove-farm"]);
         });
+    });
+
+    test("each delete plans the cleanup of the old text, also one whose last step fails", async () => {
+        const plans: unknown[] = [];
+        const l = ladder();
+        const provLogThatFails = { ...l.opts.provLog, deleteAnalysis: () => errAsync({ type: "retry", cause: new Error("the disk is full") } as const) };
+        const answers: number[] = [];
+        for (const deleteLog of [l.opts.provLog, provLogThatFails]) {
+            const a = await seedAnalysis(tmp());
+            const app = appWith(readyBoot, { ...l.opts, provLog: deleteLog, planTextCleanup: (boot) => plans.push(boot) });
+            answers.push((await app.request(`/api/v1/analyses/${a.id}`, { method: "DELETE" })).status);
+        }
+
+        expect(answers).toEqual([200, 500]);
+        expect(plans).toEqual([readyBoot, readyBoot]);
+        expect(DEFAULT_ANALYSIS_ROUTE_OPTS.planTextCleanup).toBe(planTextCleanup);
+    });
+
+    test("a delete that is committed and not on the disk says so, and the steps after a delete run", async () => {
+        const a = await seedAnalysis(tmp());
+        const l = ladder();
+        const release = spyOn(lock, "releaseInstanceLock");
+        onTestFinished(() => release.mockRestore());
+        let plans = 0;
+        const app = appWith(readyBoot, {
+            ...l.opts,
+            provLog: { ...l.opts.provLog, deleteAnalysis: () => okAsync({ unflushed: "the disk is full" }) },
+            planTextCleanup: () => (plans += 1),
+        });
+
+        const response = await app.request(`/api/v1/analyses/${a.id}`, { method: "DELETE" });
+
+        expect(response.status).toBe(500);
+        expect(await response.text()).toContain(
+            `The analysis is deleted. Its files are already at ${ARCHIVE}. A loss of power can bring it back, because the disk is full`,
+        );
+        expect([l.steps.at(-1), release.mock.calls, plans]).toEqual(["remove-farm", [[a.id]], 1]);
+    });
+
+    test("a failed erase of the last step names its reason, and the row stays", async () => {
+        const a = await seedAnalysis(tmp());
+        const l = ladder();
+        const provLogThatFails = { ...l.opts.provLog, deleteAnalysis: () => errAsync({ type: "retry", cause: new Error("the disk is full") } as const) };
+
+        const response = await appWith(readyBoot, { ...l.opts, provLog: provLogThatFails }).request(`/api/v1/analyses/${a.id}`, { method: "DELETE" });
+
+        expect(response.status).toBe(500);
+        expect((await errorBody(response)).message).toBe(
+            `Workspace and stored data were retired. Its files are already at ${ARCHIVE}. The last step of the delete failed: the disk is full`,
+        );
+        expect(l.steps).toEqual(["dispose:archive", "purge"]);
+        expect(getAnalysis(a.id)._unsafeUnwrap()).not.toBeNull();
     });
 
     test("a failed purge keeps the row, and the message names the archive path", async () => {
@@ -1778,6 +1857,27 @@ describe("DELETE {A} — the ordered delete", () => {
             if (verified.kind === "legacy") expect(verified.verdict.results.bytes.reasons.map((r) => r.code)).toEqual(["LEGACY_FORMAT"]);
             target.plugIn();
             expect(readdirSync(target.folder)).toEqual(["result.csv"]);
+        });
+
+        test("a delete of a lost folder that is not on the disk, or that stops after the export, names the file of the history", async () => {
+            const analysis = await seedAnalysis(tmp());
+            const folderError = { type: "workspace_unavailable", message: "gone" } as const;
+            const purgeError = { type: "query_failed", op: "purgeAnalysis", cause: new Error("boom") } as const;
+            const exportPath = join(env.dataDir, "deleted-analyses", `${analysis.slug}-${analysis.id}.json`);
+            const messageOf = async (deleteAnalysis: AnalysisEraser["deleteAnalysis"], l = ladder({ folderError })): Promise<string> => {
+                const app = appWith(readyBoot, { ...l.opts, provLog: { ...l.opts.provLog, deleteAnalysis } });
+                return (await errorBody(await app.request(`/api/v1/analyses/${analysis.id}?${KEEP}&folder=lost`, { method: "DELETE" }))).message;
+            };
+
+            expect(await messageOf(() => okAsync("deleted"), ladder({ folderError, purgeError }))).toEndWith(
+                `the analysis was NOT deleted, so nothing was lost. Its provenance is at ${exportPath}. Try the delete again.`,
+            );
+            expect(await messageOf(() => errAsync({ type: "retry", cause: new Error("the disk is full") }))).toBe(
+                `Workspace and stored data were retired. Its provenance is at ${exportPath}. The last step of the delete failed: the disk is full`,
+            );
+            expect(await messageOf(() => okAsync({ unflushed: "the disk is full" }))).toBe(
+                `The analysis is deleted. Its provenance is at ${exportPath}. A loss of power can bring it back, because the disk is full`,
+            );
         });
 
         test("the export of a lost folder is private, also for an analysis with a long name and no history", async () => {

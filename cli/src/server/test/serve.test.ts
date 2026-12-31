@@ -422,7 +422,7 @@ describe("a second server of one data root", () => {
             // The port of the child is free: a bind on it succeeds.
             const probe = Bun.serve({ hostname: "127.0.0.1", port, fetch: () => new Response() });
             await probe.stop(true);
-        });
+        }, 30_000);
 
         // The first command is a client of the server. The others open the database in their own process.
         test.each([
@@ -483,6 +483,26 @@ describe("a second server of one data root", () => {
         }, 60_000);
     });
 });
+
+// The child has no setup, thus its boot stops at `setup_required` and reaches no container engine.
+test("a start with no runtime removes the old text of the deleted analyses (scenario: The first start after the update)", async () => {
+    const script = `
+        await import(${JSON.stringify(srcPath("extensions/index.ts"))});
+        const { listDeletedAnalyses } = await import(${JSON.stringify(srcPath("db/primary_query.ts"))});
+        const { runServe } = await import(${JSON.stringify(srcPath("server/serve.ts"))});
+        const due = () => listDeletedAnalyses(10)._unsafeUnwrap().map(({ id }) => id).join();
+        void runServe();
+        console.log("DUE=" + due() + ".");
+        for (let waited = 0; due() !== "" && waited < 15_000; waited += 100) await Bun.sleep(100);
+        console.log("LEFT=" + due() + ".");
+        process.exit(0);
+    `;
+
+    const { stdout } = await runStackChild(script, { vars: { INFLEXA_SERVER_PORT: String(freeLocalPort()) }, killAfterMs: 25_000 });
+
+    expect(stdout).toContain("DUE=before-this-table.\n");
+    expect(stdout).toContain("LEFT=.\n");
+}, 30_000);
 
 describe("startFailureReason (requirement: A detached start that fails gives the reason of its child)", () => {
     const earlier = "an old error of an earlier server\n";
