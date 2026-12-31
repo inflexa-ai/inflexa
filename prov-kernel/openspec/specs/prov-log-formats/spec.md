@@ -94,6 +94,11 @@ A head claim MUST be an entry of the DSSE profile with the predicate type `https
 - **WHEN** a reader of an entry gets the payload of a head claim
 - **THEN** it refuses the payload with the reason `kind`
 
+#### Scenario: The operator of a log signs a head claim
+
+- **WHEN** a host signs a head claim with its key of the log
+- **THEN** a verifier that has this key in its trust file accepts the claim, and the bytes are the ones of the vector
+
 ### Requirement: A bundle has one layout
 
 A bundle MUST name its version in its manifest, and that name MUST fix the format of each file. A history MUST start at the first leaf of its subject and MUST have no hole. Each file MUST have a maximum size. The bundle MUST show the newest state of each key that signed a record of the analysis.

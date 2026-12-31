@@ -74,7 +74,10 @@ const envelope = new TextEncoder().encode(signed.value);
 const opened = await openStatement(envelope, [key.value]); // the content comes out only under a trusted key
 ```
 
-Each call gives a `Result` of neverthrow. A test of a recorder can use the
+Each call gives a `Result` of neverthrow. `signHeadClaim(signer, claim)` signs
+the head claim of a bundle in the same way.
+
+A test of a recorder can use the
 in-memory log in place of the log service:
 `import { createMemoryLog } from "@inflexa-ai/prov-kernel/memory_log"`. It
 has the bounds and the identity rule of the service, and the refusal codes for

@@ -75,7 +75,7 @@ The envelope and its payload MUST each be equal to their canonical form (RFC 878
 
 ### Requirement: An entry is signed only when a reader accepts it
 
-The kernel MUST sign a payload only when its own reader accepts it, and only when a parse of the text gives the value of the caller again. The envelope MUST name the key id of the signer. The bytes MUST NOT depend on the order in which the caller gives the fields, also in `delta`.
+The kernel MUST sign a payload only when its own reader accepts it, and only when a parse of the text gives the value of the caller again. The envelope MUST name the key id of the signer. The bytes MUST NOT depend on the order in which the caller gives the fields, also in `delta`. The same rules apply to a head claim, which is not an entry.
 
 #### Scenario: A signed entry opens
 
@@ -85,6 +85,11 @@ The kernel MUST sign a payload only when its own reader accepts it, and only whe
 #### Scenario: A predicate with a wrong value
 
 - **WHEN** a caller signs a predicate that has no necessary field, a field of a wrong form, or a field that the kind does not have
+- **THEN** the kernel gives an error that names the field, and no signature is made
+
+#### Scenario: A head claim with a wrong field
+
+- **WHEN** a host signs a head claim that no reader accepts, for example one whose `leafIndex` is not less than its `treeSize`
 - **THEN** the kernel gives an error that names the field, and no signature is made
 
 #### Scenario: A value that has another JSON text, or none

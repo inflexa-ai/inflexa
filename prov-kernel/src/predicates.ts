@@ -162,11 +162,11 @@ function readPredicate(predicateType: string, predicate: JsonObject): Result<Rea
 }
 
 const headClaim = z
-    .strictObject({ origin: originSchema, treeSize: count, rootHash: hash, subjectKey: hash, subjectSeq: count, leafIndex: count, leafHash: hash })
+    .strictObject({ origin: originSchema, treeSize: count.min(1), rootHash: hash, subjectKey: hash, subjectSeq: count, leafIndex: count, leafHash: hash })
     .refine(({ treeSize, subjectSeq, leafIndex }) => subjectSeq <= leafIndex && leafIndex < treeSize, { path: ["leafIndex"] });
 
 /** The statement of the operator of a log that one leaf is the last one of its subject. The rules are in `vectors/README.md`, "The head claim". */
-type HeadClaim = z.infer<typeof headClaim>;
+export type HeadClaim = z.infer<typeof headClaim>;
 
 /** Reads the payload of a head claim. */
 export function readHeadClaim(payload: Uint8Array): Result<HeadClaim, StatementError> {
@@ -183,23 +183,40 @@ export type SignStatementError = { type: "json" } | StatementError | SignEnvelop
 
 /** Signs an entry of the log. The envelope is the text to append, and its exact bytes are what the log commits. */
 export function signStatement(signer: ProvSigner, { kind, predicate }: ProvStatement): ResultAsync<string, SignStatementError> {
+    return signPredicate(signer, kind, predicate, (payload) =>
+        readStatement(payload).andThen((read): Result<ReadStatement, StatementError> =>
+            read.typeKnown ? ok(read) : err({ type: "predicate", field: "type" }),
+        ),
+    );
+}
+
+/** Signs a head claim: the text of a `head.intoto.json`. A verifier accepts it only when `signer` has a key of the log. */
+export function signHeadClaim(signer: ProvSigner, claim: HeadClaim): ResultAsync<string, SignStatementError> {
+    return signPredicate(signer, "head", claim, readHeadClaim);
+}
+
+/** `read` is the reader of the predicate. It sees the payload before the signer does. */
+function signPredicate(
+    signer: ProvSigner,
+    name: LeafKind | "head",
+    predicate: JsonObject,
+    read: (payload: Uint8Array) => Result<unknown, StatementError>,
+): ResultAsync<string, SignStatementError> {
     const written = jsonValue(predicate);
     const body = written === null ? null : canonicalText(written);
     if (body === null) return errAsync({ type: "json" });
     // The reader names a wrong `sha256`, thus it must not make the Statement wrong.
-    const document = hash.safeParse(kind === "snapshot" ? predicate.sha256 : undefined);
+    const document = hash.safeParse(name === "snapshot" ? predicate.sha256 : undefined);
     const digest = document.data ?? bytesToHex(sha256(utf8.encode(body)));
     const statement = canonicalText({
         _type: STATEMENT_TYPE,
-        subject: [{ name: kind, digest: { sha256: digest } }],
-        predicateType: `${TYPE_PREFIX}${kind}${TYPE_SUFFIX}`,
+        subject: [{ name, digest: { sha256: digest } }],
+        predicateType: `${TYPE_PREFIX}${name}${TYPE_SUFFIX}`,
         predicate: written,
     });
     if (statement === null) return errAsync({ type: "json" });
     const payload = utf8.encode(statement);
-    return readStatement(payload)
-        .andThen((read): Result<Uint8Array, StatementError> => (read.typeKnown ? ok(payload) : err({ type: "predicate", field: "type" })))
-        .asyncAndThen((checked): ResultAsync<string, SignStatementError> => signEnvelope(signer, checked));
+    return read(payload).asyncAndThen((): ResultAsync<string, SignStatementError> => signEnvelope(signer, payload));
 }
 
 export type OpenedStatement = ReadStatement & {

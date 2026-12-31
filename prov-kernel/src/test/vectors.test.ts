@@ -6,7 +6,7 @@ import { z } from "zod";
 
 import { verifyLegacyCopy } from "../bundle.js";
 import { canonicalText } from "../canonical.js";
-import { openEnvelope, pae, signEnvelope } from "../dsse.js";
+import { openEnvelope, pae, parseEnvelope, signEnvelope } from "../dsse.js";
 import {
     advanceHead,
     computeCommitment,
@@ -18,9 +18,19 @@ import {
     type SubjectHead,
 } from "../leaf_record.js";
 import { createMemoryLog } from "../memory_log.js";
-import { type JsonObject, openStatement, type ProvStatement, readStatement, signStatement, subjectIdOf } from "../predicates.js";
+import {
+    type HeadClaim,
+    type JsonObject,
+    openStatement,
+    type ProvStatement,
+    readHeadClaim,
+    readStatement,
+    signHeadClaim,
+    signStatement,
+    subjectIdOf,
+} from "../predicates.js";
 import { keyIdOf, publicKeyBytes, publicKeySchema, trustedKey, type TrustedKey } from "../public_key.js";
-import { createKeypairSigner } from "../signing.js";
+import { createKeypairSigner, importPrivateKeyJwk, importPublicKeyJwk } from "../signing.js";
 import { buildAttestation } from "../verify.js";
 import { ANALYSIS_ID, makeAuthor, noSigner, ORIGIN, utf8 } from "./log_entries.js";
 
@@ -114,6 +124,7 @@ const predicateFile = z.strictObject({
         )
         .min(1),
     retries: z.array(z.strictObject({ ...vector, first: z.string(), second: z.string(), result: z.enum(["same", "conflict", "new"]) })).min(1),
+    headClaims: z.array(z.strictObject({ ...vector, payload: z.string(), keyid: z.string(), envelope: z.string() })).min(1),
 });
 
 const keyFile = z.strictObject({
@@ -126,6 +137,24 @@ const dsse = dsseFile.parse(load("dsse.json"));
 const leaf = leafFile.parse(load("leaf-record.json"));
 const predicates = predicateFile.parse(load("predicates.json"));
 const publicKeys = keyFile.parse(load("keys.json"));
+const bundles = z
+    .object({
+        base: z.record(z.string(), z.string()),
+        cases: z.array(z.object({ name: z.string(), change: z.record(z.string(), z.string().nullable()) })),
+    })
+    .parse(load("bundle.json"));
+const headClaimList = z.array(z.object({ name: z.string(), envelope: z.string() })).min(1);
+/** The claims of the good bundle, which a verifier accepts. */
+const goodHeadClaims = headClaimList.parse(
+    Object.entries(bundles.base)
+        .filter(([path]) => path.endsWith("head.intoto.json"))
+        .map(([name, envelope]) => ({ name, envelope })),
+);
+const WRONG_HEAD_CLAIM = "a head claim, ";
+/** The bundles whose one wrong thing is the predicate of a head claim. */
+const wrongHeadClaims = headClaimList.parse(
+    bundles.cases.filter(({ name }) => name.startsWith(WRONG_HEAD_CLAIM)).map(({ name, change }) => ({ name, envelope: change["head.intoto.json"] })),
+);
 
 const bytes = (hex: string): Uint8Array<ArrayBuffer> => new Uint8Array(Buffer.from(hex, "hex"));
 
@@ -339,6 +368,46 @@ describe("predicates.json", () => {
         expect(await append(target, utf8(v.second), analysisOf(v.second))).toBe(v.result === "conflict" ? "event_conflict" : v.result);
         expect(target.size()).toBe(v.result === "new" ? 2 : 1);
     });
+
+    test.each(predicates.headClaims)("holds the payload of the envelope: $name", (v) => {
+        const { payload, signatures } = parseEnvelope(utf8(v.envelope))._unsafeUnwrap();
+        expect(payload).toEqual(utf8(v.payload));
+        expect(signatures.map(({ keyid }) => keyid)).toEqual([v.keyid]);
+    });
+});
+
+test.each([...predicates.headClaims, ...goodHeadClaims])("a writer gives each byte of a head claim: $name", async ({ envelope }) => {
+    const { payload, signatures } = parseEnvelope(utf8(envelope))._unsafeUnwrap();
+    const [{ seedHex, publicKeyHex }] = dsse.keys.filter(({ keyId }) => keyId === signatures[0].keyid);
+    const jwk = { kty: "OKP", crv: "Ed25519", x: Buffer.from(publicKeyHex, "hex").toString("base64url") };
+    const logSigner = createKeypairSigner({
+        privateKey: (await importPrivateKeyJwk({ ...jwk, d: Buffer.from(seedHex, "hex").toString("base64url") }))._unsafeUnwrap(),
+        publicKey: (await importPublicKeyJwk(jwk))._unsafeUnwrap(),
+    });
+    const claim = readHeadClaim(payload)._unsafeUnwrap();
+    // SAFETY: the object has each field of the claim.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- `Object.fromEntries` loses the names of the fields (see SAFETY)
+    const reversed = Object.fromEntries(Object.entries(claim).reverse()) as HeadClaim;
+    for (const given of [claim, reversed]) expect((await signHeadClaim(logSigner, given))._unsafeUnwrap()).toBe(envelope);
+});
+
+/** The field of a wrong head claim whose name in `bundle.json` does not give it. */
+const FIELD_OF: Record<string, string> = {
+    "another field": "note",
+    "a field __proto__": "__proto__",
+    "a subjectSeq above the leafIndex": "leafIndex",
+    "a leafIndex that is the treeSize": "leafIndex",
+};
+
+test.each(wrongHeadClaims)("a writer refuses: $name", async ({ name, envelope }) => {
+    const { payload } = parseEnvelope(utf8(envelope))._unsafeUnwrap();
+    const [form] = name.slice(WRONG_HEAD_CLAIM.length).split(":");
+    const error = { type: "predicate" as const, field: FIELD_OF[form] ?? form };
+    expect(readHeadClaim(payload)._unsafeUnwrapErr()).toEqual(error);
+    // SAFETY: the claim is wrong on purpose, and the writer must refuse it at runtime.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- no correct type holds a wrong claim (see SAFETY)
+    const wrong = jsonOf(new TextDecoder().decode(payload)).predicate as HeadClaim;
+    expect((await signHeadClaim(noSigner, wrong))._unsafeUnwrapErr()).toEqual(error);
 });
 
 describe("keys.json", () => {
