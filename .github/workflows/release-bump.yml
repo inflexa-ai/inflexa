@@ -326,13 +326,10 @@ jobs:
           }
 
           deadline=$(( $(date +%s) + DEADLINE_MINUTES * 60 ))
-          # Once the release run reports success the artifact is either on the
-          # registry or it never will be. The grace absorbs registry
-          # propagation, which npm documents as "a few minutes" and which ran
-          # past three minutes on a real release. Ten minutes covers that; past
-          # it, more polling would only burn the deadline on a run that has
-          # already finished.
-          grace=20
+          # A publish that npm accepted shows on the registry later. On the last
+          # releases this took from 3 to 11 minutes, thus the success of the
+          # release run starts a wait of its own, 30 minutes long.
+          released_url=""
 
           while :; do
             if published; then
@@ -340,36 +337,41 @@ jobs:
               break
             fi
 
-            # A transient API failure reads the same as "no run reported yet" —
-            # poll again rather than kill a release that is in flight, with the
-            # deadline below as the backstop against a real outage.
-            if ! runs=$(gh run list --workflow "$WORKFLOW" --branch main --limit 20 \
-              --json createdAt,status,conclusion,url); then
-              echo "::warning::the run list API call failed — still waiting"
-              runs="[]"
-            fi
-            run=$(jq -c --arg since "$SINCE" \
-              '[.[] | select(.createdAt >= $since)] | sort_by(.createdAt) | last // {}' <<<"$runs")
-            conclusion=$(jq -r '.conclusion // ""' <<<"$run")
-            url=$(jq -r '.url // "the Actions tab"' <<<"$run")
+            if [ -z "$released_url" ]; then
+              # A transient API failure reads the same as "no run reported yet" —
+              # poll again rather than kill a release that is in flight, with the
+              # deadline below as the backstop against a real outage.
+              if ! runs=$(gh run list --workflow "$WORKFLOW" --branch main --limit 20 \
+                --json createdAt,status,conclusion,url); then
+                echo "::warning::the run list API call failed — still waiting"
+                runs="[]"
+              fi
+              run=$(jq -c --arg since "$SINCE" \
+                '[.[] | select(.createdAt >= $since)] | sort_by(.createdAt) | last // {}' <<<"$runs")
+              conclusion=$(jq -r '.conclusion // ""' <<<"$run")
+              url=$(jq -r '.url // "the Actions tab"' <<<"$run")
 
-            case "$conclusion" in
-              "") ;;
-              success)
-                grace=$((grace - 1))
-                if [ "$grace" -le 0 ]; then
-                  echo "::error::$WORKFLOW finished but $COMPONENT $VERSION is still not published — $url"
+              case "$conclusion" in
+                "") ;;
+                success)
+                  released_url=$url
+                  deadline=$(( $(date +%s) + 30 * 60 ))
+                  ;;
+                *)
+                  echo "::error::$WORKFLOW concluded '$conclusion' — $url"
                   exit 1
-                fi
-                ;;
-              *)
-                echo "::error::$WORKFLOW concluded '$conclusion' — $url"
-                exit 1
-                ;;
-            esac
+                  ;;
+              esac
+            fi
 
             if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "::error::timed out after $DEADLINE_MINUTES minutes waiting for $COMPONENT $VERSION — $url"
+              if [ -z "$released_url" ]; then
+                echo "::error::timed out after $DEADLINE_MINUTES minutes waiting for $COMPONENT $VERSION — $url"
+              elif [ -n "$PACKAGE" ]; then
+                echo "::error::$WORKFLOW published $COMPONENT $VERSION, and npm still works on it: the registry does not show it after 30 minutes. Do not start a new release, because that makes the next version. Wait until 'npm view $PACKAGE@$VERSION version' answers — $released_url"
+              else
+                echo "::error::$WORKFLOW finished but $COMPONENT $VERSION is still not published — $released_url"
+              fi
               exit 1
             fi
             echo "waiting for $COMPONENT $VERSION..."
