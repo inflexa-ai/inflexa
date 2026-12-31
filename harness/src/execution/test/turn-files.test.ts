@@ -284,6 +284,26 @@ describe("the reads of a call of a turn", () => {
         expect(facts).toEqual([]);
     });
 
+    test("fail the call when its record has them in another form, thus no file stays out of the log in silence", async () => {
+        const { files, facts } = setup();
+        const wrong = (): Promise<Outcome> => Promise.resolve(ok(withToolCallRecord({}, { reads: [{ file: "x" }] })));
+
+        await expect(files.ofCall(callOf(), "x", wrong)).rejects.toThrow("path");
+        expect(facts).toEqual([]);
+    });
+
+    test("start no tool for a call that can have no fact", async () => {
+        const { files } = setup();
+        let started = false;
+        const tool = (): Promise<Outcome> => {
+            started = true;
+            return Promise.resolve(found(read(RAW)));
+        };
+
+        await expect(files.ofCall({ ...callOf(), turn: undefined }, "draw_file_region", tool)).rejects.toThrow("a fact of a call needs the turn of its loop");
+        expect(started).toBe(false);
+    });
+
     test("fail the call when the harness stopped before it kept them", async () => {
         const cause = { type: "mutation_failed", op: "test.record", cause: new Error("the harness stopped") } as const;
         const { files } = setup({ provRecorder: { record: () => errAsync(cause) } });

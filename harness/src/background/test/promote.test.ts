@@ -5,6 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
+import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
 import { keepingRecorder, keptFacts } from "../../__tests__/setup/prov-facts.js";
 import { defaultKindRegistry } from "../../inbox/kinds.js";
@@ -182,6 +183,28 @@ describe("a background call that lost its process, for the provenance log", () =
         await runner().sweep();
         expect(await stateOfLate()).toBe("interrupted");
         expect((await keptFacts(pool, ANALYSIS)).map(({ eventId }) => eventId)).toContain(`call:${callKeyOf({ turnId: "turn-2", callId: "w1" })}/interrupted`);
+    });
+
+    it("says in the log of the host that it threw, also after the drain", async () => {
+        const failing = Promise.withResolvers<never>();
+        const logger = createCapturingLogger();
+        const first = createBackgroundCalls({ pool, registry: defaultKindRegistry(), identity: () => lost, provRecorder: keepingRecorder(pool), logger });
+        await first.settle({
+            turn: { turnId: "turn-2", threadId: "t-1", rootSource: { agentId: "agent", callPath: ["agent"] } },
+            tool: "write_file",
+            toolCallId: "w1",
+            ctx: { ...makeToolContext().ctx, invocationId: "w1" },
+            startsInBackground: true,
+            work: () => failing.promise,
+            endOf: () => Promise.reject(new Error("the call gave no result")),
+        });
+
+        await first.drain(10);
+        failing.reject(new Error("the disk is full"));
+        await first.drain(5_000);
+
+        expect(logger.records.map(({ msg }) => msg).join("\n")).toContain("a background call threw");
+        expect(await stateOfLate()).toBe("running");
     });
 
     it("gets its end after the drain when it writes no file, and on a host with no log", async () => {

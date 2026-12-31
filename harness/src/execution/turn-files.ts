@@ -97,12 +97,13 @@ export function createTurnFiles(deps: TurnFilesDeps): TurnFiles {
 
     return {
         async ofCall(ctx, tool, execute) {
+            // A call that can have no fact throws here, before its tool acts.
+            const call = turnCallOf(ctx);
             const askAbout = await startOf(ctx);
             ctx.signal.throwIfAborted();
             const result = await execute();
             const reads = readsOfCall(result.isOk() ? result.value : result.error);
             if (reads.length === 0) return result;
-            const call = turnCallOf(ctx);
             const filesOf = await askAbout(reads);
             unwrapOrThrow(await provRecorder.record(readsOf(call, tool, filesOf(call, reads))));
             return result;

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -63,6 +63,22 @@ describe("readWorkspaceItem", () => {
         const files = await readWorkspaceItem(fs, session, "agent", "notes/qc-agent.md");
 
         expect(text(files._unsafeUnwrap())).toEqual({ "qc-agent.md": "agent" });
+    });
+
+    it("gives the reads of a folder only when it gives its files", async () => {
+        const { root, fs } = await workspace();
+        await mkdir(join(root, "qc"));
+        for (const name of ["SKILL.md", "a.md"]) await writeFile(join(root, "qc", name), name);
+        const reads: string[] = [];
+        const take = ({ path }: { readonly path: string }): number => reads.push(path);
+
+        await chmod(join(root, "qc", "a.md"), 0o000);
+        expect((await readWorkspaceItem(fs, session, "skill", "qc", take)).isErr()).toBe(true);
+        expect(reads).toEqual([]);
+
+        await chmod(join(root, "qc", "a.md"), 0o600);
+        expect((await readWorkspaceItem(fs, session, "skill", "qc", take)).isOk()).toBe(true);
+        expect(reads.sort()).toEqual(["qc/SKILL.md", "qc/a.md"]);
     });
 
     it("refuses a path outside the analysis", async () => {

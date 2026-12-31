@@ -3,7 +3,7 @@ import { err, ok, type Result } from "neverthrow";
 import type { AgentSession } from "../../auth/types.js";
 import type { ImportFiles, ImportItemKind } from "../../contracts/customization-import.js";
 import { presentAt } from "../../lib/present.js";
-import { workspaceReadOf } from "../../provenance/workspace-reads.js";
+import { type WorkspaceRead, workspaceReadOf } from "../../provenance/workspace-reads.js";
 import { readPartOf, type WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { ToolError } from "../define-tool.js";
 import type { OnRead } from "./call-reads.js";
@@ -45,12 +45,13 @@ async function readDirectory(
     if (cursor !== null && entries.length < ITEM_FILE_CAP) {
         return err({ error: `The workspace did not finish listing ${root}.`, retryable: true });
     }
+    const reads: WorkspaceRead[] = [];
     const read = await fs.readAccess.firstBytes(
         session,
         entries.map(({ file }) => file),
         ITEM_BYTE_CAP,
         (bytes, { target, version, size }) => {
-            onRead?.(workspaceReadOf({ target, version, size, part: readPartOf(bytes, 0, size) }, bytes.length === size));
+            reads.push(workspaceReadOf({ target, version, size, part: readPartOf(bytes, 0, size) }, bytes.length === size));
             return bytes;
         },
     );
@@ -60,6 +61,8 @@ async function readDirectory(
         if (outcome.kind === "failed" || outcome.kind === "changed") return err({ error: `The workspace did not read ${name}.`, retryable: true });
         if (outcome.kind === "ok") files.push([name, outcome.value]);
     }
+    // One file that fails refuses the folder, and then the caller gets the content of none.
+    for (const one of reads) onRead?.(one);
     return ok(Object.fromEntries(files));
 }
 

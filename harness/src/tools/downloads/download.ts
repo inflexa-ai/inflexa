@@ -463,23 +463,21 @@ type FilesOfJob = { isUnknown: boolean };
 
 /** Move each file of a job to its target. The check before the first move leaves each file out when one has a conflict. */
 async function land(folder: string, files: readonly ArrivedFile[], publish: PublishFile, state: FilesOfJob): Promise<Result<void, string>> {
+    // An earlier run of the call can have moved a file and kept no fact, thus a look that fails leaves the state unknown.
+    state.isUnknown = true;
     const realFolder = await realpath(folder);
     const moves: { readonly from: string; readonly to: string; readonly shown: string }[] = [];
-    let failure: string | undefined;
+    let conflict: string | undefined;
+    let hasEarlier = false;
     for (const file of files) {
         const to = join(folder, ...file.target);
-        const held = await ResultAsync.fromPromise(targetHolds(realFolder, to, file), (cause) => cause);
-        if (held.isErr()) {
-            // Nobody knows if an earlier run moved this file, thus the gap is sure, and no other look changes it.
-            state.isUnknown = true;
-            return err(failure ?? errorMessageOf(held.error) ?? "the disk gave no answer");
-        }
-        // An earlier run of the call can have moved a file and kept no fact, thus a conflict does not end the look at the others.
-        if (held.value.isErr()) failure ??= held.value.error;
-        else if (held.value.value) state.isUnknown = true;
+        const held = await targetHolds(realFolder, to, file);
+        if (held.isErr()) conflict ??= held.error;
+        else if (held.value) hasEarlier = true;
         else moves.push({ from: file.temp, to, shown: file.target.join("/") });
     }
-    if (failure !== undefined) return err(failure);
+    state.isUnknown = hasEarlier;
+    if (conflict !== undefined) return err(conflict);
     for (const { from, to, shown } of moves) {
         await mkdir(dirname(to), { recursive: true });
         // A link can take the place of a folder after a check, thus the file goes through the open folder.
