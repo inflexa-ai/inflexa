@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createPublicKey, randomBytes, verify } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { open } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -343,13 +343,13 @@ describe("the grant", () => {
     });
 
     /** The answer to a grant for `path`, with the count of the opens and of the handles that stay open. `onOpen` runs before each open. */
-    async function countedGrant(path: string, onOpen: (real: string) => void = () => undefined, onOpened: () => void = () => undefined) {
+    async function countedGrant(path: string, onOpen: (real: string) => void | Promise<void> = () => undefined, onOpened: () => void = () => undefined) {
         let opens = 0;
         let held = 0;
         const counted: ReaderRouteOpts = {
             ...DEFAULT_READER_ROUTE_OPTS,
             open: async (real, flags) => {
-                onOpen(real);
+                await onOpen(real);
                 const handle = await open(real, flags);
                 opens += 1;
                 held += 1;
@@ -382,16 +382,32 @@ describe("the grant", () => {
         expect(await countedGrant(path)).toEqual({ status: 400, opens: 4, held: 0 });
     });
 
+    /**
+     * Runs `change` one time, when each of the three files of a matrix waits for its open. The grant looks for the three files at the
+     * same time, thus a look that falls between two renames of a change finds no file.
+     */
+    function whenTheFilesOpen(change: () => void): (real: string) => Promise<void> {
+        const changed = Promise.withResolvers<true>();
+        let waiting = 0;
+        return async (real) => {
+            if (!Object.keys(MATRIX_FILES).some((name) => real.endsWith(`/${name}`))) return;
+            waiting += 1;
+            if (waiting === Object.keys(MATRIX_FILES).length) {
+                change();
+                changed.resolve(true);
+            }
+            await changed.promise;
+        };
+    }
+
     test("a folder that another one replaces during the grant gives no mix of both", async () => {
         const path = writeFolder(join(folder, "matrix"), MATRIX_FILES);
         const other = writeFolder(join(folder, "other"), MATRIX_FILES);
-        let isMoved = false;
-        const answer = await countedGrant(path, (real) => {
-            if (isMoved || !real.endsWith("matrix.mtx")) return;
-            isMoved = true;
+        const replace = whenTheFilesOpen(() => {
             renameSync(path, join(folder, "moved"));
             renameSync(other, path);
         });
+        const answer = await countedGrant(path, replace);
         expect(answer).toEqual({ status: 403, opens: 4, held: 0 });
     });
 
@@ -400,20 +416,16 @@ describe("the grant", () => {
         const other = writeFolder(join(folder, "other"), MATRIX_FILES);
         const moved = join(folder, "moved");
         let opens = 0;
-        const answer = await countedGrant(
-            path,
-            (real) => {
-                if (!real.endsWith("matrix.mtx") || existsSync(moved)) return;
-                renameSync(path, moved);
-                renameSync(other, path);
-            },
-            () => {
-                opens += 1;
-                if (opens < 4) return;
-                renameSync(path, other);
-                renameSync(moved, path);
-            },
-        );
+        const replace = whenTheFilesOpen(() => {
+            renameSync(path, moved);
+            renameSync(other, path);
+        });
+        const answer = await countedGrant(path, replace, () => {
+            opens += 1;
+            if (opens < 4) return;
+            renameSync(path, other);
+            renameSync(moved, path);
+        });
         expect(answer).toEqual({ status: 409, opens: 4, held: 0 });
     });
 
