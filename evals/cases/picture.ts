@@ -10,7 +10,7 @@ import { ViewTurnReferenceSchema, type TurnReference } from "@inflexa-ai/harness
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
 import { createDrawSvg } from "@inflexa-ai/harness/report-render/picture.js";
 import { withToolResultImage } from "@inflexa-ai/harness/tools/define-tool.js";
-import { IN_A_TAB } from "@inflexa-ai/harness/tools/display/show.js";
+import { IN_A_TAB } from "@inflexa-ai/harness/tools/display/placement.js";
 
 import type { ScriptedResult, ToolResults, ToolScripts } from "../lib/agent.js";
 import { all, assistantText, brief, mentions, never, neverSays, priorCall, says, userMessage, type EvalCase, type Grader } from "../lib/case.js";

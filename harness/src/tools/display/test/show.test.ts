@@ -16,7 +16,8 @@ import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readToolResultImages } from "../../define-tool.js";
 import { TOOL_OUTPUT_KEEP_MAX } from "../../../loop/tool-output.js";
 import { FROM_A_TERMINAL, messageWith, projectFiles, writeFiles } from "../__fixtures__/open-view.js";
-import { APART, createShowTool, LINKED, type ShowOutput } from "../show.js";
+import { APART, LINKED } from "../placement.js";
+import { createShowTool, type ShowOutput } from "../show.js";
 
 const OWN = "/analysis-001/de.csv";
 const SCATTER = { type: "scatter", x: "x", y: "y" };
@@ -68,6 +69,8 @@ function reasonOf(result: ShowOutput): string {
 }
 
 const views = (...each: object[]) => ({ views: each.map((view) => ({ view })) });
+
+const gotOf = (result: ShowOutput) => (result.shown ? result.views?.map(({ personGot }) => personGot) : undefined);
 
 describe("show a view", () => {
     it("scenario: A chart of a file", async () => {
@@ -367,6 +370,145 @@ describe("show a view", () => {
 
         const card = emitted.map(parseUnknownRecord).find((event) => event?.type === "data-presentation");
         expect(card?.data).toMatchObject({ liveView: { view: { chart: SCATTER }, update: { look: { opacity: 0.4 } } } });
+    });
+});
+
+describe("show views in an app that opens each one in a tab", () => {
+    const PDF = { kind: "file", path: "doc.pdf", place: { kind: "page", page: 4 } };
+    const ROWS = { kind: "table", path: "de.csv", form: "table" };
+    const SHEET = { kind: "table", path: "book.xlsx", form: "table" };
+    /** For each card, whether the app opens it, and whether it does so in a tab of its own. */
+    const opensOf = (parts: Awaited<ReturnType<typeof show>>["parts"]) =>
+        parts.map((part) => {
+            const live = "liveView" in part ? part.liveView : undefined;
+            return live?.update === undefined ? "card" : live.ownTab === true ? "own tab" : "tab";
+        });
+
+    it("scenario: Each new view opens in a tab", async () => {
+        const { result, parts } = await show(views(PDF, ROWS), messageWith(undefined, { newTabs: 6 }));
+
+        expect([gotOf(result), opensOf(parts)]).toEqual([
+            [READY, READY],
+            ["tab", "tab"],
+        ]);
+    });
+
+    it("scenario: A file that is open changes in its tab and takes no new one", async () => {
+        const open = messageWith({ kind: "table", source: { path: OWN }, chart: SCATTER }, { newTabs: 1 });
+
+        const { result, parts } = await show(views(PDF, ROWS, SHEET), open);
+
+        expect([gotOf(result), opensOf(parts)]).toEqual([
+            [READY, CHANGED, CARD],
+            ["tab", "tab", "card"],
+        ]);
+    });
+
+    it("scenario: Two charts of one file in one call", async () => {
+        const [scatter, line] = [SCATTER, { type: "line", x: "x", y: "y" }].map((chart) => ({ kind: "table", path: "de.csv", chart }));
+
+        const fresh = await show(views(scatter ?? {}, line ?? {}), messageWith(undefined, { newTabs: 6 }));
+        const open = await show(views(scatter ?? {}, line ?? {}), messageWith({ kind: "table", source: { path: OWN } }, { newTabs: 6 }));
+
+        expect([gotOf(fresh.result), opensOf(fresh.parts)]).toEqual([
+            [READY, READY],
+            ["tab", "own tab"],
+        ]);
+        expect([gotOf(open.result), opensOf(open.parts)]).toEqual([
+            [CHANGED, READY],
+            ["tab", "own tab"],
+        ]);
+    });
+
+    /** How many views of each call of one reply are ready in a tab, are ready beside each other, and are a card. */
+    async function countsOf(calls: readonly object[], open: readonly ModelMessage[]) {
+        const tool = toolOver(plansWith([]));
+        const { provider } = scriptedModel([...calls.map((input, index) => callTools(toolCall(`c${String(index)}`, tool.id, input))), reply([text("Done.")])]);
+        const { messages } = await runLoop(
+            { id: "chat", systemPrompt: "You are a test agent.", model: "claude-test", tools: [tool], maxIterations: 5 },
+            open,
+            makeSession(),
+            { provider, signal: new AbortController().signal, emit: () => undefined },
+        );
+        const results = messages.flatMap((message) => (message.role === "tool" ? [JSON.stringify(message.content)] : []));
+        return results.map((result) => [READY, APART, CARD].map((got) => result.split(got).length - 1));
+    }
+
+    it("scenario: The limit counts each call of one reply, and a corrected view takes no second tab", async () => {
+        const calls = [views(PDF, ROWS), views({ ...ROWS, look: { opacity: 0.4 } }, SHEET), views({ kind: "file", path: "runs/run-abc/qc/figures/qc.png" })];
+
+        expect(await countsOf(calls, messageWith(undefined, { newTabs: 3 }))).toEqual([
+            [2, 0, 0],
+            [2, 0, 0],
+            [0, 0, 1],
+        ]);
+    });
+
+    it("scenario: A file with another form of its path is the same file", async () => {
+        const corrected = { ...ROWS, look: { opacity: 0.4 } };
+        const calls = [views(ROWS), views({ ...corrected, path: OWN }), views({ ...corrected, path: "./de.csv" }), views(SHEET)];
+
+        expect(await countsOf(calls, messageWith(undefined, { newTabs: 1 }))).toEqual([
+            [1, 0, 0],
+            [1, 0, 0],
+            [1, 0, 0],
+            [0, 0, 1],
+        ]);
+    });
+
+    it("scenario: A pair with an open file takes no new tab", async () => {
+        const open = messageWith({ kind: "table", source: { path: OWN } }, { showsBeside: true, newTabs: 1 });
+
+        expect(await countsOf([{ ...views(PDF, ROWS), beside: "apart" }, views(SHEET)], open)).toEqual([
+            [0, 2, 0],
+            [1, 0, 0],
+        ]);
+    });
+
+    it("scenario: A linked pair takes a new tab, also when one of its files is open", async () => {
+        const open = messageWith({ kind: "table", source: { path: OWN } }, { showsBeside: true, newTabs: 1 });
+        const linked = { ...views(SHEET, ROWS), beside: "linked" };
+
+        const { result } = await show(linked, messageWith({ kind: "table", source: { path: OWN } }, { showsBeside: true, newTabs: 0 }));
+
+        expect(gotOf(result)).toEqual([CARD, CARD]);
+        expect((await countsOf([linked, views(PDF)], open)).at(-1)).toEqual([0, 0, 1]);
+    });
+
+    it("scenario: Two views beside each other take one tab, and above the limit they are two cards", async () => {
+        const two = { ...views(PDF, ROWS), beside: "apart" };
+
+        const inTab = await show(two, messageWith(undefined, { showsBeside: true, newTabs: 1 }));
+        const above = await show(two, messageWith(undefined, { showsBeside: true, newTabs: 0 }));
+
+        expect([gotOf(inTab.result), opensOf(inTab.parts)]).toEqual([
+            [APART, APART],
+            ["tab", "card"],
+        ]);
+        expect([gotOf(above.result), opensOf(above.parts)]).toEqual([
+            [CARD, CARD],
+            ["card", "card"],
+        ]);
+    });
+
+    it("scenario: An app with no room for two views beside each other opens each one in its own tab", async () => {
+        const { result, parts } = await show({ ...views(PDF, ROWS), beside: "apart" }, messageWith(undefined, { showsBeside: false, newTabs: 6 }));
+
+        expect([gotOf(result), opensOf(parts)]).toEqual([
+            [READY, READY],
+            ["tab", "tab"],
+        ]);
+        expect(JSON.stringify(parts)).not.toContain('"beside"');
+    });
+
+    it("scenario: Files with no member set stay one gallery", async () => {
+        const { result, parts } = await show(
+            views({ kind: "file", path: "doc.pdf" }, { kind: "table", path: "de.csv" }),
+            messageWith(undefined, { newTabs: 6 }),
+        );
+
+        expect(gotOf(result)).toEqual([CARD, CARD]);
+        expect(parts).toMatchObject([{ files: [{ path: "doc.pdf" }, { path: "de.csv" }], liveView: undefined }]);
     });
 });
 

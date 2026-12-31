@@ -38,6 +38,7 @@ function viewMetadata(view: ViewTurnReference, viewPaths: readonly string[], inb
         besideView: view.active?.compare?.view,
         openViewIsCut: view.cut.includes(UNSAFE_NOTE),
         showsBeside: view.showsBeside,
+        newTabs: view.newTabs,
     };
 }
 
@@ -68,6 +69,7 @@ function viewFromPrompt(body: string, record: NonNullable<ReturnType<typeof cont
                     kind: "view",
                     version: VIEW_VERSION,
                     showsBeside: record.showsBeside,
+                    newTabs: record.newTabs,
                     active: { ...active, view: record.openView ?? active.view, compare },
                 },
             ]) ?? [];
@@ -132,8 +134,8 @@ export function contextRecordGuard(reader: Reader): LanguageModelMiddleware {
     };
 }
 
-/** What the app showed when the person sent a message. `isCut` says that a part of the views had to go, and `showsBeside` that the app opens two views next to each other. */
-export type OpenViews = { readonly views: readonly FileView[]; readonly isCut: boolean; readonly showsBeside: boolean };
+/** What the app showed when the person sent a message. `isCut` says that a part of the views had to go, `showsBeside` that the app opens two views next to each other, and `newTabs` how many new tabs it opens for one reply. */
+export type OpenViews = { readonly views: readonly FileView[]; readonly isCut: boolean; readonly showsBeside: boolean; readonly newTabs?: number };
 
 /**
  * The files that the person had open when they sent the newest message. An older message does not count. `undefined` says
@@ -154,7 +156,7 @@ export async function readOpenViews(
         const { chosen: _chosen, ...table } = view;
         return [table];
     });
-    return { views, isCut: record.openViewIsCut === true, showsBeside: record.showsBeside === true };
+    return { views, isCut: record.openViewIsCut === true, showsBeside: record.showsBeside === true, newTabs: record.newTabs };
 }
 
 /** Whether the session can read each path. A failed decision is a no. */

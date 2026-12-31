@@ -4,7 +4,7 @@ import { referenceRecords } from "@inflexa-ai/harness/app/open-view.js";
 import { ViewTurnReferenceSchema } from "@inflexa-ai/harness/contracts/turn-references.js";
 import { makeSession } from "@inflexa-ai/harness/providers/__fixtures__/session.js";
 import { readToolCallRecord, readToolResultImages, withToolResultImage, type ToolContext } from "@inflexa-ai/harness/tools/define-tool.js";
-import { A_CARD } from "@inflexa-ai/harness/tools/display/show.js";
+import { A_CARD } from "@inflexa-ai/harness/tools/display/placement.js";
 import { makeToolContext } from "@inflexa-ai/harness/tools/__fixtures__/tool-context.js";
 
 import { conversationAgent, withScriptedTools, type ScriptedResult, type ToolScripts, type WrittenFiles } from "../lib/agent.js";

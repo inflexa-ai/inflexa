@@ -89,7 +89,7 @@ A filter MUST be a test of a number, a range, a test of a text, a blank, a set o
 
 ### Requirement: A message carries the view of the app
 
-A chat message MUST take one reference `view`. It holds the version of the contract, the open tab with its view, the second side of a comparison, the theme and the size of the screen, and a list of what is cut. It MUST NOT name a tab that is not open. The open tab MUST be absent when no tab is open. Only the first view of a message counts, also when the reader cannot read it. A list of more than 128 references MUST be refused before the reader walks it.
+A chat message MUST take one reference `view`. It holds the version of the contract, the open tab with its view, the second side of a comparison, the theme and the size of the screen, and a list of what is cut. It MUST NOT name a tab that is not open. An app that opens each shown view in a tab MUST say with `newTabs` how many new tabs it opens at most for one reply (see `agent-view`). An absent `newTabs` says that it opens the first view of a call alone. The open tab MUST be absent when no tab is open. Only the first view of a message counts, also when the reader cannot read it. A list of more than 128 references MUST be refused before the reader walks it.
 
 #### Scenario: No tab is open
 
