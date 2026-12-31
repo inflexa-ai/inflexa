@@ -202,12 +202,12 @@ describe("verifyExportFile — proof bundles (directory and ZIP)", () => {
         {
             name: "with the DOS attribute of a folder",
             extra: { name: "note.txt", data: policy, attributes: 0x10 },
-            detail: 'entry "note.txt" has a file type that does not match its name',
+            detail: 'entry "note.txt" has a file type that does not match its name, or that is not in its usual place',
         },
         {
             name: "with the DOS attribute of a volume label",
             extra: { name: "note.txt", data: policy, attributes: 0x08 },
-            detail: 'entry "note.txt" has a file type that does not match its name',
+            detail: 'entry "note.txt" has a file type that does not match its name, or that is not in its usual place',
         },
         { name: "with too much data", extra: { name: "note.txt", data: policy, overrideUncomp: 3 }, detail: 'more data than the declared size of "note.txt"' },
         {
@@ -220,32 +220,37 @@ describe("verifyExportFile — proof bundles (directory and ZIP)", () => {
         {
             name: "with the Windows attribute of a link",
             extra: { name: "note.txt", data: policy, attributes: 0x400, host: 0 },
-            detail: 'entry "note.txt" has a file type that does not match its name',
+            detail: 'entry "note.txt" has a file type that does not match its name, or that is not in its usual place',
         },
         {
             name: "with the Windows attribute of a link on a folder",
             extra: { name: "d/", data: Buffer.alloc(0), method: 0, attributes: 0x410, host: 10 },
-            detail: 'entry "d/" has a file type that does not match its name',
+            detail: 'entry "d/" has a file type that does not match its name, or that is not in its usual place',
         },
         {
             name: "with the Windows attribute of a device",
             extra: { name: "note.txt", data: policy, attributes: 0x40, host: 0 },
-            detail: 'entry "note.txt" has a file type that does not match its name',
+            detail: 'entry "note.txt" has a file type that does not match its name, or that is not in its usual place',
         },
         {
             name: "with the DOS attribute of a volume label on a folder",
             extra: { name: "d/", data: Buffer.alloc(0), method: 0, attributes: 0x18, host: 0 },
-            detail: 'entry "d/" has a file type that does not match its name',
+            detail: 'entry "d/" has a file type that does not match its name, or that is not in its usual place',
         },
         {
             name: "with the Unix type of a link in the low half of the attributes",
             extra: { name: "note.txt", data: policy, attributes: 0xa000, host: 3 },
-            detail: 'entry "note.txt" has a file type that does not match its name',
+            detail: 'entry "note.txt" has a file type that does not match its name, or that is not in its usual place',
         },
         {
             name: "with the Unix type of a folder in the low half of the attributes, on macOS",
             extra: { name: "note.txt", data: policy, attributes: 0x4000, host: 19 },
-            detail: 'entry "note.txt" has a file type that does not match its name',
+            detail: 'entry "note.txt" has a file type that does not match its name, or that is not in its usual place',
+        },
+        {
+            name: "with the matching Unix type only in the low half of the attributes",
+            extra: { name: "note.txt", data: policy, attributes: 0x81a4, host: 3 },
+            detail: 'entry "note.txt" has a file type that does not match its name, or that is not in its usual place',
         },
         {
             name: "of an Amiga host",
@@ -1075,7 +1080,7 @@ describe("directory and ZIP security & size bounds", () => {
         expect(opened._unsafeUnwrapErr()).toEqual({
             type: "archive_corrupt",
             path,
-            detail: `entry "${name}" has a file type that does not match its name`,
+            detail: `entry "${name}" has a file type that does not match its name, or that is not in its usual place`,
         });
     });
 

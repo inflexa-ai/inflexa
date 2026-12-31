@@ -1,7 +1,7 @@
 # prov-verify Specification
 
 ## Purpose
-The verification surface for provenance integrity — the pure `verifyProvenance` function, the `VerifyResult` discriminated union, the `prov verify` and `prov verify-file` CLI commands, the TUI palette entry, the offline reader of proof bundles (a folder or a ZIP archive), and the self-describing DSSE-style export sidecar. Lives in `src/modules/prov/verify.ts` (logic + CLI actions), `src/modules/prov/verify_file.ts` (bundles and released exports), and `src/modules/prov/export.ts` (sidecar writing).
+The verification surface for provenance integrity: the check of the stored chain (`prov verify`, the kernel's `verifyProvenance` and `VerifyResult`), the offline check of a proof bundle (a folder or a ZIP archive) and of a released export (`prov verify-file`, the kernel's `BundleVerdict`), the TUI palette entries, and the self-describing DSSE-style export sidecar. `src/modules/prov/verify.ts` holds the storage reads and the standalone actions of `prov` (`verify-file`, `audit-phi`, `key show`), `src/client/commands/prov.ts` the action of `prov verify`, `src/modules/prov/verify_file.ts` the readers of bundles and released exports, and `src/modules/prov/export.ts` the write of the sidecar.
 
 ## Requirements
 
