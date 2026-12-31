@@ -305,6 +305,11 @@ export async function flushProvenanceAsync(): Promise<void> {
     if (dirty.size > 0) log.error({ analyses: [...dirty] }, "provenance flush could not drain — signing or persist is failing");
 }
 
+/** Whether no record of the analysis waits in memory. A flush that fails leaves its records there. */
+export function isProvenanceStored(analysisId: string): boolean {
+    return !dirty.has(analysisId);
+}
+
 /**
  * One single-flight flush loop: drain passes until no wakeup is outstanding. `flushRequested` is
  * consumed at the top of each pass; an append during the pass sets it again (via {@link markDirty}),
@@ -381,7 +386,10 @@ async function persistSnapshot(analysisId: string, json: string, snapshotRevisio
         signHexDigest(kp.privateKey, chainHash).map((signature) => ({ chainHash, signature })),
     );
     if (result.isErr()) {
-        log.error({ analysisId, err: result.error }, "signing failed; provenance not persisted");
+        log.error(
+            { analysisId, type: result.error.type, err: "cause" in result.error ? result.error.cause : undefined },
+            "signing failed; provenance not persisted",
+        );
         return;
     }
     const { chainHash, signature } = result.value;
@@ -392,7 +400,7 @@ async function persistSnapshot(analysisId: string, json: string, snapshotRevisio
             // not in `json`) stays dirty and the drain re-serializes the mutated document.
             if ((revision.get(analysisId) ?? 0) === snapshotRevision) dirty.delete(analysisId);
         },
-        (e) => log.error({ analysisId, err: e.type }, "failed to persist provenance"),
+        (e) => log.error({ analysisId, type: e.type, err: e.cause }, "failed to persist provenance"),
     );
 }
 

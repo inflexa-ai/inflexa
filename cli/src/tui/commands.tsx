@@ -1592,9 +1592,8 @@ function folderFate(workspace: WorkspaceDisposalView, exportPath: string | undef
  * folder, the disposal of the folder, the purge of the stored conversations and run history, and only
  * then the row. A failed disposal or purge leaves the analysis in place, and its message says so.
  *
- * A damaged signing key, or an export that could not be signed or written, refuses a delete that keeps the files. Each other failed export does not stop the delete: the user asked to delete the analysis, not to export
- * provenance. The fact rides the outcome notice of the delete, because the toast channel replaces what is
- * showing with the next arrival.
+ * A delete that keeps the files refuses when its export fails. A delete of the files goes on, and that fact rides the outcome
+ * notice of the delete, because the toast channel replaces what is showing with the next arrival.
  *
  * A folder that cannot be reached refuses the delete. Then a second question offers the delete without the folder, for a
  * drive that is lost: `folder` is the answer to it.
