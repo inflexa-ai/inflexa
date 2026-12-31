@@ -1,4 +1,4 @@
-import type { Result } from "neverthrow";
+import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 // The data profile's synthetic run id, imported so the CLI never writes it: the harness authors the
 // value where it stamps the frame, and a copy here would keep compiling through a rename there —
@@ -2241,4 +2241,214 @@ export function listDeletedProjects(limit: number): Result<string[], DbError> {
             .all(limit)
             .map((row) => row.id),
     );
+}
+
+// --- Data model: the provenance log ---
+
+/** A log of provenance entries. Its origin names one tree. */
+export type ProvLog = { readonly id: number; readonly origin: string };
+
+/** Exported for the plan test. */
+export const GET_OPEN_PROV_LOG_SQL = "SELECT id, origin FROM prov_logs WHERE id = (SELECT max(id) FROM prov_logs)";
+
+/** The newest log. It is open, and each other one is closed. */
+export function getOpenProvLog(): Result<ProvLog | null, DbError> {
+    return tryQuery("getOpenProvLog", (conn) => conn.query<ProvLog, []>(GET_OPEN_PROV_LOG_SQL).get());
+}
+
+/** A signed checkpoint of a log: the text `note` signs the tree of the first `treeSize` leaves. */
+export type ProvLogCheckpoint = { readonly treeSize: number; readonly note: string };
+
+/** Exported for the plan test. */
+export const GET_PROV_LOG_CHECKPOINT_SQL = "SELECT tree_size AS treeSize, note FROM prov_log_checkpoints WHERE log_id = ? ORDER BY tree_size DESC LIMIT 1";
+
+/**
+ * The newest checkpoint of a log. Its `treeSize` is the size of the log, and `null` is the size 0, because an append
+ * commits its leaves only with their checkpoint. If the rows disagree, the insert triggers refuse the next leaf.
+ */
+export function getProvLogCheckpoint(logId: number): Result<ProvLogCheckpoint | null, DbError> {
+    return tryQuery("getProvLogCheckpoint", (conn) => conn.query<ProvLogCheckpoint, [number]>(GET_PROV_LOG_CHECKPOINT_SQL).get(logId));
+}
+
+/** Exported for the plan test. */
+export const LIST_PROV_LOG_HASHES_SQL = `SELECT j.value AS hash_index, h.hash FROM json_each(?2) j
+ LEFT JOIN prov_log_hashes h ON h.log_id = ?1 AND h.hash_index = j.value ORDER BY j.key`;
+
+/** The tree hashes at the stored indexes, in the order of `indexes`. An index with no hash is a `query_failed`, because a shorter list is a wrong proof. */
+export function listProvLogHashes(logId: number, indexes: readonly number[]): Result<Uint8Array<ArrayBuffer>[], DbError> {
+    if (indexes.length === 0) return ok([]);
+    const op = "listProvLogHashes";
+    return tryQuery(op, (conn) =>
+        conn
+            .query<{ hash_index: number; hash: Uint8Array<ArrayBuffer> | null }, [number, string]>(LIST_PROV_LOG_HASHES_SQL)
+            .all(logId, JSON.stringify(indexes)),
+    ).andThen((rows): Result<Uint8Array<ArrayBuffer>[], DbError> => {
+        const hashes: Uint8Array<ArrayBuffer>[] = [];
+        for (const { hash_index, hash } of rows) {
+            if (hash === null) return err({ type: "query_failed", op, cause: new Error(`the log ${logId} has no tree hash ${hash_index}`) });
+            hashes.push(hash);
+        }
+        return ok(hashes);
+    });
+}
+
+/** The columns of `prov_log_leaves` that make the leaf record. */
+type ProvLogLeafColumns = {
+    leaf_index: number;
+    kind: string;
+    subject_key: Uint8Array;
+    subject_seq: number;
+    prev_leaf_index: number;
+    prev_leaf_hash: Uint8Array;
+    commitment: Uint8Array;
+};
+
+/** A leaf of the log: its index, and the fields of its record as the kernel has them. Each hash is lowercase hex. */
+export type ProvLogLeafRow = {
+    readonly leafIndex: number;
+    readonly kind: string;
+    readonly subjectKey: string;
+    readonly subjectSeq: number;
+    /** `-1` for the first leaf of a subject. */
+    readonly prevLeafIndex: number;
+    readonly prevLeafHash: string;
+    readonly commitment: string;
+};
+
+function provLogLeafFromRow(r: ProvLogLeafColumns): ProvLogLeafRow {
+    return {
+        leafIndex: r.leaf_index,
+        kind: r.kind,
+        subjectKey: Buffer.from(r.subject_key).toString("hex"),
+        subjectSeq: r.subject_seq,
+        prevLeafIndex: r.prev_leaf_index,
+        prevLeafHash: Buffer.from(r.prev_leaf_hash).toString("hex"),
+        commitment: Buffer.from(r.commitment).toString("hex"),
+    };
+}
+
+const PROV_LOG_LEAF_COLS = "l.leaf_index, l.kind, l.subject_key, l.subject_seq, l.prev_leaf_index, l.prev_leaf_hash, l.commitment";
+
+/** The absent side of a `LEFT JOIN`. The key of a table is `NOT NULL`, thus a NULL key says that no row joined. */
+type NoRow<T> = { [K in keyof T]: null };
+
+/** A subject of a log, for example an analysis. */
+export type ProvLogSubject = {
+    readonly id: number;
+    readonly salt: Uint8Array<ArrayBuffer>;
+    /** Its newest leaf. */
+    readonly head: ProvLogLeafRow | null;
+};
+
+/** The subquery is one lookup at the end of the leaves of the subject. Exported for the plan test. */
+export const GET_PROV_LOG_SUBJECT_SQL = `SELECT s.id, s.salt, ${PROV_LOG_LEAF_COLS} FROM prov_log_subjects s
+ LEFT JOIN prov_log_leaves l ON l.log_id = s.log_id AND l.subject_key = s.subject_key
+  AND l.subject_seq = (SELECT max(subject_seq) FROM prov_log_leaves WHERE log_id = s.log_id AND subject_key = s.subject_key)
+ WHERE s.log_id = ? AND s.subject = ?`;
+
+/** The subject with the text `subject`, for example `analysis:<uuid>`, and its newest leaf. An erased subject has no text, thus it is `null`. */
+export function getProvLogSubject(logId: number, subject: string): Result<ProvLogSubject | null, DbError> {
+    return tryQuery("getProvLogSubject", (conn) => {
+        type Row = { id: number; salt: Uint8Array<ArrayBuffer> } & (ProvLogLeafColumns | NoRow<ProvLogLeafColumns>);
+        const row = conn.query<Row, [number, string]>(GET_PROV_LOG_SUBJECT_SQL).get(logId, subject);
+        return row && { id: row.id, salt: row.salt, head: row.leaf_index === null ? null : provLogLeafFromRow(row) };
+    });
+}
+
+/**
+ * A stored entry of an event, with the nonce and the lowercase hex commitment of its leaf. No commitment covers the columns
+ * `event`, `part`, and `parts`. Thus the caller proves `envelope` with `commitment`, and takes the three from its signed text.
+ */
+export type ProvLogPart = {
+    readonly event: string;
+    readonly part: number;
+    readonly parts: number;
+    readonly envelope: string;
+    readonly nonce: Uint8Array<ArrayBuffer>;
+    readonly commitment: string;
+};
+
+/**
+ * `IN` is a set, thus an entry that many wanted parts select is read one time. The two lookups read only the unique index,
+ * because the entries of one event can have 1.5 GB. Exported for the plan test.
+ */
+export const LIST_PROV_LOG_PARTS_SQL = `SELECT p.event, p.part, p.parts, p.envelope, p.nonce, l.commitment FROM prov_log_payloads p
+ LEFT JOIN prov_log_leaves l ON l.log_id = p.log_id AND l.leaf_index = p.leaf_index
+ WHERE p.id IN (SELECT coalesce(
+   (SELECT id FROM prov_log_payloads WHERE subject_id = ?1 AND event = value ->> 'event' AND part = value ->> 'part'),
+   (SELECT id FROM prov_log_payloads WHERE subject_id = ?1 AND event = value ->> 'event' ORDER BY part LIMIT 1)
+  ) FROM json_each(?2))`;
+
+/**
+ * For each wanted part its entry, or the entry of the lowest part of its event when the log does not have that part. An event
+ * that the log does not have gives nothing. Each entry comes one time, in no fixed order. An entry with no leaf is a
+ * `query_failed`, because the caller would append an absent part a second time.
+ */
+export function listProvLogParts(subjectId: number, wanted: readonly Pick<ProvLogPart, "event" | "part">[]): Result<ProvLogPart[], DbError> {
+    if (wanted.length === 0) return ok([]);
+    const op = "listProvLogParts";
+    type Row = Omit<ProvLogPart, "commitment"> & { commitment: Uint8Array | null };
+    return tryQuery(op, (conn) =>
+        conn.query<Row, [number, string]>(LIST_PROV_LOG_PARTS_SQL).all(subjectId, JSON.stringify(wanted.map(({ event, part }) => ({ event, part })))),
+    ).andThen((rows): Result<ProvLogPart[], DbError> => {
+        const found: ProvLogPart[] = [];
+        for (const row of rows) {
+            if (row.commitment === null) return err({ type: "query_failed", op, cause: new Error(`the part ${row.part} of "${row.event}" has no leaf`) });
+            found.push({ ...row, commitment: Buffer.from(row.commitment).toString("hex") });
+        }
+        return ok(found);
+    });
+}
+
+/** A leaf with its exact entry and the nonce of its commitment. */
+export type ProvLogEntry = ProvLogLeafRow & { readonly envelope: string; readonly nonce: Uint8Array<ArrayBuffer> };
+
+/** One statement, thus the leaves and the head are of one snapshot of the database. Exported for the plan test. */
+export const LIST_PROV_LOG_LEAVES_SQL = `SELECT h.head_seq, ${PROV_LOG_LEAF_COLS}, p.envelope, p.nonce FROM (
+  SELECT s.log_id, s.subject_key,
+   (SELECT coalesce(max(subject_seq), -1) FROM prov_log_leaves WHERE log_id = s.log_id AND subject_key = s.subject_key) AS head_seq
+  FROM prov_log_subjects s WHERE s.log_id = ?1 AND s.subject = ?2
+ ) h
+ LEFT JOIN prov_log_leaves l ON l.log_id = h.log_id AND l.subject_key = h.subject_key AND l.subject_seq > ?3
+ LEFT JOIN prov_log_payloads p ON p.log_id = l.log_id AND p.leaf_index = l.leaf_index
+ ORDER BY l.subject_seq`;
+
+/**
+ * The leaves of a subject after `afterSeq`, in their order, with at most `maxBytes` of entries, but one leaf at least when
+ * one exists. `headSeq` is the number of the newest leaf, or `-1`. A leaf with no entry is a `query_failed`, because a
+ * shorter page looks like the full history. An erased subject has no text, thus it looks like a subject with no leaf.
+ *
+ * SQLite gives the rows one by one, thus the read stops after the first entry that does not fit in the page.
+ */
+export function listProvLogLeaves(
+    logId: number,
+    subject: string,
+    afterSeq: number,
+    maxBytes: number,
+): Result<{ leaves: ProvLogEntry[]; headSeq: number }, DbError> {
+    const op = "listProvLogLeaves";
+    return tryQuery(op, (conn): Result<{ leaves: ProvLogEntry[]; headSeq: number }, DbError> => {
+        type Payload = { envelope: string; nonce: Uint8Array<ArrayBuffer> };
+        type Row = { head_seq: number } & (NoRow<ProvLogLeafColumns & Payload> | (ProvLogLeafColumns & (Payload | NoRow<Payload>)));
+        const leaves: ProvLogEntry[] = [];
+        let headSeq = -1;
+        let bytes = 0;
+        // Not `query`: a statement that stops early stays open in the cache of Bun. Then the shared connection reads the old
+        // snapshot, no checkpoint ends, and its next write fails with `SQLITE_BUSY_SNAPSHOT`. `finalize` closes it.
+        const page = conn.prepare<Row, [number, string, number]>(LIST_PROV_LOG_LEAVES_SQL);
+        try {
+            for (const row of page.iterate(logId, subject, afterSeq)) {
+                headSeq = row.head_seq;
+                if (row.leaf_index === null) break;
+                if (row.envelope === null)
+                    return err({ type: "query_failed", op, cause: new Error(`the leaf ${row.leaf_index} of the log ${logId} has no entry`) });
+                bytes += Buffer.byteLength(row.envelope);
+                if (leaves.length > 0 && bytes > maxBytes) break;
+                leaves.push({ ...provLogLeafFromRow(row), envelope: row.envelope, nonce: row.nonce });
+            }
+            return ok({ leaves, headSeq });
+        } finally {
+            page.finalize();
+        }
+    }).andThen((page) => page);
 }

@@ -106,7 +106,7 @@ When the applied version is from 1 to 13, the runner MUST copy the database unde
 
 ### Requirement: A failed copy refuses the migration
 
-When the copy before migration 14 fails, also with `SQLITE_FULL`, the runner MUST remove the partial file, MUST give `migration_failed` with a message that names the free space that the copy needs (the size of `agent.db` plus `agent.db-wal`), and MUST apply no migration. A full disk MUST refuse the migration, never only warn. A failed sync of the folder after the rename of the copy MUST give `migration_failed` with a message that names the written copy and the folder, and MUST apply no migration. On Windows the runner MUST NOT sync the folder, because a folder handle there refuses the sync.
+When the copy before migration 14 fails, also with `SQLITE_FULL`, the runner MUST remove the partial file, MUST give `migration_failed` with a message that names the reason and the free space that the copy needs (the size of `agent.db` plus `agent.db-wal`), and MUST apply no migration. A full disk MUST refuse the migration, never only warn. The runner MUST sync the content of the copy before the copy gets its name, because `VACUUM INTO` of an old SQLite does not. A failed sync of the folder after the rename of the copy MUST give `migration_failed` with a message that names the written copy, the folder, and the reason, and MUST apply no migration. The sync of the folder obeys the rule of `prov-signing` for macOS (see "The first write of the key is atomic and durable"). On Windows the runner MUST NOT sync the folder, because a folder handle there refuses the sync.
 
 #### Scenario: A failed copy refuses the migration
 
@@ -114,11 +114,17 @@ When the copy before migration 14 fails, also with `SQLITE_FULL`, the runner MUS
 - **WHEN** the runner starts
 - **THEN** it gives `migration_failed` with a message that names the size of `agent.db`, no `.partial` file exists, and the database stays at version 13
 
+#### Scenario: A failed sync of the content refuses the migration
+
+- **GIVEN** a database at version 13, and a copy whose content does not sync
+- **WHEN** the runner starts
+- **THEN** it gives `migration_failed` with a message that names the reason, the copy gets no name, no `.partial` file exists, and the database stays at version 13
+
 #### Scenario: A failed sync of the folder refuses the migration
 
 - **GIVEN** a database at version 13, and a folder that does not open for its sync after the rename of the copy
 - **WHEN** the runner starts
-- **THEN** it gives `migration_failed` with a message that names the written copy and the folder, `agent.db.pre-14` stays at version 13, and the database stays at version 13
+- **THEN** it gives `migration_failed` with a message that names the written copy, the folder, and the reason, `agent.db.pre-14` stays at version 13, and the database stays at version 13
 
 #### Scenario: Windows does not sync the folder
 

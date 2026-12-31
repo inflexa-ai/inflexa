@@ -87,6 +87,7 @@ The migrations MUST leave exactly these explicitly-declared indexes:
 - `idx_analyses_activity` on `analyses(last_activity_at, id)`, which serves the activity order of the analysis list
 - `uq_projects_anchor` on `projects(anchor_id)` where `anchor_id IS NOT NULL`, which keeps one project for each folder
 - `idx_llm_usage_scope` on `llm_usage(scope_kind, scope_id)`
+- `idx_prov_log_subjects_analysis` on `prov_log_subjects(analysis_id)`, which serves the FK lookup of the delete of an analysis
 - `idx_ps_flight_subs_flight` on `package_store_flight_subscriptions(flight_id)`, and the two unique partial indexes `uq_ps_flight_subs_analysis` on `(flight_id, analysis_id)` where `analysis_id IS NOT NULL` and `uq_ps_flight_subs_host` on `(flight_id)` where `analysis_id IS NULL`
 - `uq_evidence_pins_evidence`, the unique index on `evidence_pins(analysis_id, kind, evidence_id)`, which keeps one pin for each evidence of an analysis and serves the FK lookup
 - the unique partial indexes of `file_keys` that keep one row for each key, for each live path, and for each identity of an owner: `uq_file_keys_source_key`, `uq_file_keys_source_path`, `uq_file_keys_source_identity`, `uq_file_keys_analysis_key`, `uq_file_keys_analysis_path`, and `uq_file_keys_analysis_identity`, each over the rows of its kind of owner, which also serve the FK lookups

@@ -14,7 +14,7 @@ import {
 } from "@inflexa-ai/prov-kernel";
 import { decodeStrictUtf8 } from "../../lib/bytes.ts";
 import { env, visibleRow } from "../../lib/env.ts";
-import { errnoCode, isLink, readRegularFileBounded, syncFolder, type BoundedReadError } from "../../lib/fs.ts";
+import { errnoCode, isLink, readRegularFileBounded, syncFolderResult, type BoundedReadError } from "../../lib/fs.ts";
 import { unknownRecordSchema } from "../../lib/json_record.ts";
 import { getLogger } from "../../lib/log.ts";
 
@@ -53,6 +53,18 @@ export type ImportedKeypair = { publicKey: CryptoKey; privateKey: CryptoKey; pub
 
 let cached: ImportedKeypair | null = null;
 
+/** The folder of a key that was absent when this process looked, while a loss of power can still take the new key away. `null` after its sync. */
+let unsyncedFolder: string | null = null;
+
+function syncKeyFolder(): Result<void, ProvSigningError> {
+    if (unsyncedFolder === null) return ok(undefined);
+    return syncFolderResult(unsyncedFolder, "sync the folder of the signing key")
+        .map(() => {
+            unsyncedFolder = null;
+        })
+        .mapErr(({ cause }): ProvSigningError => ({ type: "keypair_generation_failed", cause }));
+}
+
 /** Resolve the keypair file path — tests override via `keyPathOverride`; production uses `env.provKeyPath`. */
 let keyPathOverride: string | null = null;
 
@@ -85,7 +97,10 @@ function importKeypair(stored: StoredKeypair): ResultAsync<ImportedKeypair, Dama
                     .andThen((signature) => verifyHexDigest(publicKey, signature, PROBE_DIGEST))
                     .map((matches): ImportedKeypair | null => (matches ? { publicKey, privateKey, publicJwk: stored.publicKey } : null)),
             )
-            .mapErr((cause): DamagedKeyError => ({ type: "keypair_corrupt", cause }))
+            .mapErr((error): DamagedKeyError => ({
+                type: "keypair_corrupt",
+                cause: new Error("the key does not import", { cause: "cause" in error ? error.cause : error }),
+            }))
             .andThen((keypair) => (keypair === null ? errAsync<ImportedKeypair, DamagedKeyError>({ type: "keypair_corrupt" }) : okAsync(keypair)))
     );
 }
@@ -119,7 +134,10 @@ function absentOrDamaged(error: BoundedReadError): ResultAsync<null, DamagedKeyE
 function readKeypair(): ResultAsync<ImportedKeypair | null, DamagedKeyError> {
     if (cached) return okAsync(cached);
     return new ResultAsync(readRegularFileBounded(keyPath(), MAX_KEY_FILE_BYTES)).orElse(absentOrDamaged).andThen((bytes) => {
-        if (bytes === null) return okAsync(null);
+        if (bytes === null) {
+            unsyncedFolder = dirname(keyPath());
+            return okAsync(null);
+        }
         const text = decodeStrictUtf8(bytes);
         const stored = text === null ? null : JSON.parseWith(text, storedKeypairSchema);
         if (stored === null) return errAsync<ImportedKeypair, DamagedKeyError>({ type: "keypair_corrupt" });
@@ -155,7 +173,8 @@ function writeKeypairFileExclusive(stored: StoredKeypair): "created" | "exists" 
         const fd = openSync(tmp, "wx", 0o600);
         try {
             writeFileSync(fd, JSON.stringify(stored, null, 2));
-            // Before the link: a power loss must not leave the name of the key on an empty file, which nothing repairs.
+            // Before the link: a power loss must not leave the name of the key on an empty file, which nothing repairs. On macOS
+            // the drive can still write the name first, until the sync of the folder below empties its cache.
             fsyncSync(fd);
         } finally {
             closeSync(fd);
@@ -166,7 +185,6 @@ function writeKeypairFileExclusive(stored: StoredKeypair): "created" | "exists" 
             if (errnoCode(e) === "EEXIST") return "exists";
             throw e;
         }
-        syncFolder(dirname(target));
         return "created";
     } finally {
         try {
@@ -182,30 +200,26 @@ function writeKeypairFileExclusive(stored: StoredKeypair): "created" | "exists" 
  * `err(ProvSigningError)` when the keypair cannot be obtained — provenance is never written
  * unsigned. A failure is not cached: a file that the person repairs works at the next call.
  *
- * Race-safe: if two processes both miss the read and generate concurrently, the exclusive write
- * ensures exactly one wins; the loser adopts the winner's key from disk.
+ * Race-safe: if two calls, of one process or of two, both miss the read and generate concurrently, the exclusive
+ * write ensures exactly one wins; each then reads the one key from disk.
  */
 export async function loadOrGenerateKeypair(): Promise<Result<ImportedKeypair, ProvSigningError>> {
-    const stored = await readKeypair();
-    if (stored.isErr()) return err(stored.error);
-    if (stored.value) return ok(stored.value);
-
-    try {
-        const kp = await generateKeypair();
-        const stored = await exportKeypair(kp);
-        if (writeKeypairFileExclusive(stored) === "created") {
-            log.info("generated provenance signing keypair");
-            cached = { publicKey: kp.publicKey, privateKey: kp.privateKey, publicJwk: stored.publicKey };
-            return ok(cached);
+    let stored = await readKeypair();
+    if (stored.isOk() && stored.value === null) {
+        try {
+            const outcome = writeKeypairFileExclusive(await exportKeypair(await generateKeypair()));
+            log.info(outcome === "created" ? "made the provenance signing key" : "another load made the provenance signing key first");
+        } catch (cause) {
+            return err({ type: "keypair_generation_failed", cause });
         }
-    } catch (cause) {
-        return err({ type: "keypair_generation_failed", cause });
+        stored = await readKeypair();
     }
-    const winner = await readKeypair();
-    if (winner.isErr()) return err(winner.error);
-    if (!winner.value) return err({ type: "keypair_race_lost" });
-    log.info("adopted provenance signing keypair from concurrent process");
-    return ok(winner.value);
+    if (stored.isErr()) return err(stored.error);
+    const keypair = stored.value;
+    if (keypair === null) return err({ type: "keypair_race_lost" });
+    // The one place that gives a key to sign with, thus no load of a process that found no key file signs before the sync. A
+    // process that finds the file does not sync. An error leaves the file, because another process can have a signature of this key.
+    return syncKeyFolder().map(() => keypair);
 }
 
 /** Load only the public key, for a verification. `null` when no key file exists; it never makes one. */
@@ -221,5 +235,6 @@ export function loadPublicJwk(): ResultAsync<Ed25519PublicJwk | null, DamagedKey
 /** Reset the cached keypair and optionally override the key path — test-only. */
 export function resetSigningForTests(overridePath?: string | null): void {
     cached = null;
+    unsyncedFolder = null;
     keyPathOverride = overridePath ?? null;
 }

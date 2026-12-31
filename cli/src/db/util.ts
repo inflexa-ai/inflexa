@@ -4,6 +4,8 @@ import { dirname } from "node:path";
 import { type Result, ok, err } from "neverthrow";
 import { PROJECT_REQUIRED_MESSAGE, type ConstraintKind, type DbError } from "./errors.ts";
 import { db } from "./primary.ts";
+import { syncFileResult } from "../lib/fs.ts";
+import { present } from "../lib/present.ts";
 
 /** Runs a read against the shared connection, wrapping a thrown error as `query_failed`. Absence is the callback's concern (it returns `null`), never an error here. */
 export function tryQuery<T>(op: string, fn: (conn: Database) => T): Result<T, DbError> {
@@ -56,6 +58,32 @@ export function withTransaction<T>(op: string, fn: () => Result<T, DbError>): Re
             return err(mutationError(op, cause));
         }
     });
+}
+
+/**
+ * The path of the `-wal` file of the main database. A database with no WAL throws, because no flush proves a commit in it, also
+ * not a flush after the WAL is back: that commit is the delete of a journal. SQLite refuses the WAL on a file system with no
+ * shared memory. In a write transaction the answer holds until the commit, because SQLite then refuses a change of the journal mode.
+ */
+export function walPathOf(conn: Database): string {
+    // The path from SQLite, because a `-wal` file is beside the target when the database file is a link.
+    const { file, mode } = present(
+        conn
+            .query<{ file: string; mode: string }, []>("SELECT file, journal_mode AS mode FROM pragma_database_list, pragma_journal_mode WHERE name = 'main'")
+            .get(),
+        "the main database",
+    );
+    if (mode !== "wal") throw new Error(`the database ${file} has the journal mode ${mode} and no WAL`);
+    return `${file}-wal`;
+}
+
+/**
+ * Writes each commit so far to the disk, also the ones of another process. An `ok` says that a loss of power cannot take
+ * them back. `synchronous = NORMAL` leaves the last commits in the cache of the system, and on macOS even
+ * `synchronous = FULL` with `fullfsync = ON` leaves them in the cache of the drive: the SQLite of Apple makes only a barrier.
+ */
+export function flushCommits(op: string): Result<void, DbError> {
+    return tryMutation(op, walPathOf).andThen((wal) => syncFileResult(wal, op).mapErr(({ cause }): DbError => ({ type: "mutation_failed", op, cause })));
 }
 
 /** Boxes a mutation's `DbError` so it survives bun's throw-to-rollback and the original failure (not a generic wrap) reaches the caller. */

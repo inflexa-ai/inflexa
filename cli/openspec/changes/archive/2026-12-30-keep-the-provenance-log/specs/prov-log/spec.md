@@ -1,0 +1,207 @@
+# Spec Delta
+
+## Purpose
+The append-only, signed log of the provenance entries of one database: an RFC 6962 tree with a signed checkpoint for each of its sizes, and the store that the recorder of the harness writes to and reads from. The formats belong to `@inflexa-ai/prov-kernel`.
+
+## ADDED Requirements
+
+### Requirement: One log with a random origin
+A database SHALL hold one open log, which the first request for its origin makes. The origin MUST be `inflexa.ai/prov/install/` and 64 random hexadecimal digits. It MUST NOT come from an installation id, a machine, or a person. It never changes. Each analysis of the database has this one log. Thus a database that a person deletes and that starts again has another origin. A copy of the database has the origin of the first one: this requirement does not find two copies that each grow.
+
+#### Scenario: The first request makes the log
+- **WHEN** the store gets a request for the origin, and the database has no log
+- **THEN** it makes the log and gives its origin, and each later request for each analysis gives the same origin
+
+#### Scenario: Two processes make the first request at one time
+- **WHEN** two processes ask for the origin of a database with no log
+- **THEN** the two get one origin, and the database has one log
+
+### Requirement: An append writes all of its leaves with their checkpoint, or nothing
+An append of signed entries SHALL write one leaf for each new entry, in the order of the request, at the next indexes of the log. In the same transaction it MUST write the tree hashes, the exact text of each entry with its nonce, and a checkpoint of the new size that the key of the CLI signed. Thus the database never holds a tree size with no signed checkpoint after an append. Each leaf MUST name the leaf before it of the same analysis. A success MUST say that a loss of power cannot remove the entries, also when the request brought no new entry. An append whose entries are in the database, but not on the disk for certain, is a `retry`. A database with no WAL MUST NOT take a leaf, because no later flush proves a commit that did not go to the WAL. The first failure of a commit or of a flush MUST give one ERROR in the log of the CLI, with the folder and the reason. The next ERROR comes only after a flush that was good. An append of a new entry for an analysis with no row in `analyses` is no such failure: it MUST be a `retry` with no ERROR.
+
+#### Scenario: Entries of two analyses
+- **WHEN** the store appends entries of two analyses in turn
+- **THEN** each leaf has the next index of the log and follows the last leaf of its own analysis
+- **AND** the newest checkpoint opens with the public key of the CLI, and its root is the root of all leaves
+
+#### Scenario: Each checkpoint is the start of the next one
+- **WHEN** a log has checkpoints from many appends
+- **THEN** a consistency proof from the stored tree hashes holds between each checkpoint and the newest one
+
+#### Scenario: A write fails in the middle
+- **WHEN** the database refuses the checkpoint of an append
+- **THEN** the append gives `retry`, and no leaf, no hash, and no entry of it stays
+
+#### Scenario: The disk refuses the flush
+- **WHEN** the commit of an append is good, and the flush to the disk fails
+- **THEN** the append gives `retry`, and the same request again gives `retry` until the flush is good
+- **AND** then it is a success with no second leaf
+
+#### Scenario: A database with no WAL
+- **WHEN** the database has no WAL, and the store gets the same request two times
+- **THEN** each answer is `retry`, no leaf is in the database, and the log of the CLI has one ERROR with the folder of the database and the journal mode
+- **AND** the same request is a success with one leaf when the database has its WAL again
+
+#### Scenario: Two processes append at one time
+- **WHEN** more than one process appends to one log, also for one analysis
+- **THEN** each entry has one leaf, the indexes have no hole, and each checkpoint is a start of the newest one
+
+### Requirement: An append signs only on a sound log
+Before a signature, an append SHALL compare the root of the stored tree hashes with the newest checkpoint, and the newest leaf of the analysis with its tree hash. It MUST compare each stored entry that decides an answer with the commitment of its leaf, and the stored event, part, and count of parts with the signed predicate of that entry. A difference MUST be a `retry` with nothing written, because a new checkpoint would make the damage a part of the log for all time. An append does not read each old leaf: a verification of the full log finds a defect there. An append also does not prove a leaf that is not the newest, and it does not see a row that is absent or that a damage hides. The result there is a `retry`, a second leaf, or a second chain, and a verification of the full log finds it.
+
+#### Scenario: A damaged log
+- **WHEN** a tree hash of the root, the newest leaf of the analysis, the salt or the key of its subject, or the text, the nonce, the event, the part, or the count of parts of a stored entry that the append reads is not the one that the log wrote
+- **THEN** the append gives `retry`, and the log does not change, also for a request whose entries are all in the log
+
+#### Scenario: A stored entry that a damage hides
+- **WHEN** the stored event of an entry has another name, and the same entry comes again
+- **THEN** the append is a success with a second leaf, and the tree is valid
+
+### Requirement: One leaf for each part of an event
+The log SHALL hold one leaf for each analysis, kind, `eventId`, and part. The content of an entry is the canonical text of its predicate without the field `writer`. The signatures, the bytes of the envelope, and the subject of the Statement are not a part of it. An entry with the content of the stored one MUST be a success with no new leaf. An entry with another content, or with another count of parts, MUST be refused with `replay-differs`, and nothing of its request is written. The same rules hold between two entries of one request.
+
+#### Scenario: The same request again
+- **WHEN** the store gets a request whose entries it has already, signed again
+- **THEN** the append is a success, and the size of the log does not change
+
+#### Scenario: A request with old and new entries
+- **WHEN** one entry of a request is in the log and the next one is not
+- **THEN** only the next one gets a leaf
+
+#### Scenario: Another content for one event
+- **WHEN** the third entry of a request has the `eventId` of a stored entry and another content
+- **THEN** the answer is `refused` with the entry 2 and `replay-differs`, and the first two entries are not in the log
+
+#### Scenario: One event two times in a request
+- **WHEN** a request has one part of an event two times
+- **THEN** the same content gives one leaf, and another content or another count of parts gives `refused` with the index of the second one
+
+### Requirement: A refusal is only for a defect of one entry
+The store SHALL give `refused` only when the entry itself can never be in the log: it is not readable, it is not a kind of a recorder, it is too large, or it differs from the stored one. Each other failure MUST be a `retry`, because the recorder replaces a refused entry with a gap for all time. This covers another key, another origin, another analysis, a key file that does not read, a key that does not sign, a database with no log, and each error of the database. A refusal because of a stored entry MUST say, as a success does, that a loss of power cannot remove that entry. When the flush fails, it is a `retry`.
+
+#### Scenario: A defect of the entry
+- **WHEN** an entry is not an envelope, has the kind `operator`, or is above the limit of the format
+- **THEN** the answer is `refused` with its index and the reason `bad-entry` or `too-large`
+
+#### Scenario: A refusal whose stored entry is not on the disk
+- **WHEN** the flush of an entry failed, and the same event comes with another content while the flush still fails
+- **THEN** the answer is `retry`, and it is `refused` with `replay-differs` after the flush is good
+
+#### Scenario: A defect of the host
+- **WHEN** an entry has the signature of another key, or names another origin or another analysis, or the key file is damaged, or the database gives an error
+- **THEN** the answer is `retry`, and the log does not change
+
+### Requirement: A read gives the leaves of one analysis in pages
+The number of a leaf here is its `subjectSeq`: its place in the history of its analysis, and not its index in the log. A read SHALL give the leaves of an analysis with a number above the given one, in their order and of each kind, with the exact leaf record, the exact entry, and the nonce. The given number -1 asks for the first page. The read MUST also give the number of the newest leaf of the analysis, or -1 for an analysis with no leaf. A page has at most 4 MiB of entries, or one leaf. An error of the database MUST be a `retry`. It MUST NOT look like a log with no leaf.
+
+#### Scenario: The history of an analysis
+- **WHEN** the recorder reads an analysis page by page from the first leaf
+- **THEN** each leaf follows the one before it, commits its entry with its nonce, and the kernel folds the entries into the document
+
+#### Scenario: Large entries
+- **WHEN** an analysis has five entries of 1 MiB
+- **THEN** no page has more than 4 MiB of entries, and the pages together have the five leaves
+
+#### Scenario: A leaf with no entry
+- **WHEN** the entry of a leaf is not in the database
+- **THEN** the read gives `retry`
+
+### Requirement: The rows of the log are permanent, except for an erase
+The database SHALL refuse each `UPDATE`, each `DELETE`, and each `INSERT` that replaces a row of the log, also through a second unique key. The one exception is an erase (see "An erase takes the content of an analysis"). It MUST refuse a leaf or a tree hash that is not at the next index of its log. The newest log is the open one, and the database MUST refuse a new leaf, a new tree hash, a new checkpoint, and a new subject of an older log. It MUST refuse a checkpoint of another size than the one of the log, and a checkpoint of a log in which a new leaf has no entry or the tree hashes are not complete. These triggers protect against a mistake in our code. They do not run for a `DROP TABLE` or for a tool that writes the file directly. A verification finds a changed row by the signatures and the tree, and a removed row when it counts the leaves.
+
+#### Scenario: A change of a row
+- **WHEN** a statement updates, deletes, or replaces a row of the log, or of a leaf, a tree hash, a checkpoint, a subject, or an entry
+- **THEN** the database refuses the statement when it is no part of an erase, and the row stays as it was
+
+#### Scenario: A replacement through the second key
+- **WHEN** an `INSERT OR REPLACE` has a correct next index and the subject number of an old leaf
+- **THEN** the database refuses it, and the old leaf stays
+
+#### Scenario: A hole
+- **WHEN** an insert has an index that is not the next one of its log
+- **THEN** the database refuses it
+
+#### Scenario: A leaf of an older log
+- **WHEN** the database has two logs, and an append has the next index of the older one, or a statement adds a tree hash, a checkpoint, or a subject to the older one
+- **THEN** the database refuses it, and nothing of it stays
+
+#### Scenario: A checkpoint of an incomplete append
+- **WHEN** a leaf after the last checkpoint has no entry, or the log has one tree hash too few or too many
+- **THEN** the database refuses the checkpoint
+
+### Requirement: An erase takes the content of an analysis and leaves the log valid
+The append of a `redact` leaf SHALL erase its analysis in the same transaction, in each log of the database: each other entry with its nonce and its `eventId`, the id of the analysis, and its salt. The same transaction MUST delete the row of the analysis in `analyses`, and with it the document of its snapshot. The leaves, the tree hashes, the checkpoints, and the entry of the `redact` MUST stay, thus the tree and each other analysis verify as before.
+
+A signed `redact` MUST be true: the database refuses a checkpoint of a `redact` whose analysis is not empty in that log. It MUST also refuse an erase of a row when the newest leaf of that analysis in the open log is not a `redact`, and a new entry for a leaf of an erased analysis. Only the entries of an analysis can go away: the database MUST refuse the delete of an entry of another subject, for example a record of the log or of a key. The id in the open log MUST go last, because the database finds the `redact` for an older log through it. The log holds a content only for an analysis with a row in `analyses`: the database MUST refuse the delete of an analysis before its erase, and an append MUST write no entry of an analysis that has no row, also when the log has earlier entries of it. An erase of such an analysis MUST still take its content and its document. The database MUST refuse a `redact` as the first leaf of a chain, thus also the `redact` of an analysis that the open log does not have.
+
+SQLite copies old pages to a temporary file when a statement can end in its middle, or when it runs in a longer transaction. An erase MUST copy no erased text to such a file. Thus an append and a write of a snapshot document MUST refuse to run in the transaction of a caller, and that transaction MUST stay complete.
+
+#### Scenario: The erase of one of two analyses
+- **WHEN** an append has the `redact` of one of two analyses that have entries
+- **THEN** no table of the log has an entry, a nonce, an `eventId`, the id, or the salt of that analysis, except for the entry of the `redact`
+- **AND** the row of the analysis and the document of its snapshot are gone
+- **AND** the root of all leaves is the root of the newest checkpoint, and the history of the other analysis reads as before
+
+#### Scenario: A delete before the erase
+- **WHEN** a statement deletes the row of an analysis that has entries in the log
+- **THEN** the database refuses it, and the analysis and its entries stay
+
+#### Scenario: A removal with no redact
+- **WHEN** a statement deletes an entry, or empties the id and the salt, of an analysis whose newest leaf is not a `redact`
+- **THEN** the database refuses it
+
+#### Scenario: A redact of another subject
+- **WHEN** an append has the `redact` of a subject that is no analysis
+- **THEN** the database refuses it, and nothing of the append stays
+
+#### Scenario: A redact with nothing to erase
+- **WHEN** an append has the `redact` of an analysis that is erased already, or that never had an entry
+- **THEN** the append fails, and no table changes
+
+#### Scenario: A write in the transaction of a caller
+- **WHEN** a caller with an open transaction appends to the log, or writes a snapshot document
+- **THEN** the write fails with nothing written, no temporary file has a text, and the other writes of the transaction stay
+
+#### Scenario: The temporary files of an erase
+- **WHEN** an analysis with many entries is erased
+- **THEN** no temporary file of SQLite has a text of it
+
+#### Scenario: An erase that is not complete
+- **WHEN** the checkpoint of a `redact` comes before the id and the salt of its analysis are gone
+- **THEN** the database refuses the checkpoint, and nothing of the append stays
+
+#### Scenario: An analysis with entries in an older log
+- **WHEN** the database has two logs with entries of one analysis, and the open one gets the `redact` of the analysis
+- **THEN** the content of the analysis is gone in the two logs
+
+#### Scenario: A row that another tool deleted
+- **WHEN** a tool that does not hold the foreign keys deleted the row of an analysis with entries and a document, and the store gets one more entry of it
+- **THEN** the answer is `retry`, also for a new document, and the log and the document do not change
+- **AND** the append of the `redact` takes the entries, the id, the salt, and the document
+
+#### Scenario: A late entry
+- **WHEN** the store gets an entry of an analysis that is erased and has no row, more than one time
+- **THEN** each answer is `retry` with the reason, the log does not change, and the log of the CLI has no ERROR
+- **AND** a flush that fails after it gives its ERROR
+
+### Requirement: The document of a snapshot
+The store SHALL keep the newest snapshot document of each analysis with its SHA-256. It MUST refuse a document with another digest, and a document of an analysis that the database does not have. The delete of an analysis MUST delete its document. A document is a copy: the log gives the same document again.
+
+#### Scenario: A second document
+- **WHEN** the store gets a new document of an analysis
+- **THEN** the new one replaces the old one, and the same document again is a success
+
+#### Scenario: A wrong digest
+- **WHEN** the digest is not the one of the document
+- **THEN** the answer is `retry`, and the stored document stays
+
+#### Scenario: A deleted analysis
+- **WHEN** the CLI deletes an analysis with a document, and the recorder then writes a document for it
+- **THEN** the document is gone, and the answer is the `retry` of a late entry
+
+### Requirement: The log adds no fact about a person
+Outside the entry that the recorder signed, the log SHALL hold only hashes, random values, counts, signatures, the id of the analysis, the `eventId`, and the time at which the CLI made the log. It MUST NOT hold a name or an email address.
+
+#### Scenario: The columns of a leaf
+- **WHEN** an entry with an actor is in the log
+- **THEN** the id of the actor is in the text of the entry only

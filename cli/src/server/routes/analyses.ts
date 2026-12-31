@@ -45,7 +45,7 @@ import {
 } from "../../db/primary_query.ts";
 import { releaseInstanceLock } from "../../lib/lock.ts";
 import { getLogger } from "../../lib/log.ts";
-import { mkdirResultAsync, pathsExistAsync, syncFolder } from "../../lib/fs.ts";
+import { mkdirResultAsync, pathsExistAsync, syncFolderResult } from "../../lib/fs.ts";
 import { str256, type Str256 } from "../../lib/types.ts";
 import { createAnalysis, DEFAULT_PROJECTS_DIR, type CreateAnalysisError } from "../../modules/analysis/analysis.ts";
 import { describeContext, resolveContext, type ResolvedContext } from "../../modules/analysis/context.ts";
@@ -57,7 +57,7 @@ import { removeAnalysisFarm } from "../../modules/libs/composition.ts";
 import { DEFAULT_JOIN_CHECK_OPTS, folderOnOtherFileSystem, lockProjectOfAnalysis, type JoinCheckOpts } from "../../modules/project/project.ts";
 import { exportAnalysisProvenance } from "../../modules/prov/export.ts";
 import { damagedKeyMessage, loadPublicKey } from "../../modules/prov/signing.ts";
-import { flushProvenanceAsync } from "../../modules/prov/prov.ts";
+import { flushProvenanceAsync, isProvenanceStored } from "../../modules/prov/prov.ts";
 import { env } from "../../lib/env.ts";
 import type { Analysis } from "../../types/analysis.ts";
 import type { ServerBoot } from "../boot.ts";
@@ -99,10 +99,10 @@ export type AnalysisRouteOpts<R extends PoolRuntime = HarnessRuntime> = {
     /** Move the files of the analysis in the records of the harness to its new project. */
     readonly moveAnalysis: (runtime: R, move: AnalysisProjectMove) => ResultAsync<boolean, AnalysisProjectMoveRefusal>;
     readonly workspaceToRetire: typeof workspaceToRetire;
-    /** Drain the in-memory provenance appends into the stored chain. `false` when the flush could not run. */
-    readonly flushProvenance: () => Promise<boolean>;
-    /** Write the signed provenance document to `output`, whose folder must exist. `not_taken`: the disk did not take the file. */
-    readonly exportProvenance: (analysis: Analysis, format: BuiltinProvFormat, output: string) => Promise<"written" | "failed" | "not_taken">;
+    /** Drain the in-memory provenance appends into the stored chain. `false` when a record of the analysis still waits in memory. */
+    readonly flushProvenance: (analysisId: string) => Promise<boolean>;
+    /** Write the signed provenance document to `output`, whose folder must exist. `false` when it is not complete there. */
+    readonly exportProvenance: (analysis: Analysis, format: BuiltinProvFormat, output: string) => Promise<boolean>;
     readonly disposeWorkspace: typeof disposeWorkspace;
     /** Reclaim the Postgres footprint of the analysis. */
     readonly purgeAnalysis: (pool: R["pool"], analysisId: string) => ResultAsync<AnalysisPurgeOutcome, PgError>;
@@ -118,15 +118,27 @@ export const DEFAULT_ANALYSIS_ROUTE_OPTS: AnalysisRouteOpts = {
     joinCheck: DEFAULT_JOIN_CHECK_OPTS,
     moveAnalysis: (runtime, move) => runtime.moveAnalysisToProject(move),
     workspaceToRetire,
-    flushProvenance: () =>
+    flushProvenance: (analysisId) =>
         ResultAsync.fromPromise(flushProvenanceAsync(), (cause) => cause).match(
-            () => true,
-            () => false,
+            () => isProvenanceStored(analysisId),
+            (cause) => {
+                getLogger("server").error({ err: cause, analysisId }, "the flush of the provenance failed before a delete");
+                return false;
+            },
         ),
     exportProvenance: (analysis, format, output) =>
         exportAnalysisProvenance(analysis, format, output).match(
-            () => "written",
-            (e) => (e.type === "write" || e.type === "attestation_write" ? "not_taken" : "failed"),
+            () => true,
+            (e) => {
+                // The JSON of a log line holds an `Error` only as `err` itself, and a nested one is `{}` there.
+                const failure = "error" in e ? e.error : e;
+                const cause = "cause" in failure ? failure.cause : failure;
+                getLogger("server").warn(
+                    { err: cause, analysisId: analysis.id, type: failure.type },
+                    "could not export the provenance of an analysis before its delete",
+                );
+                return false;
+            },
         ),
     disposeWorkspace,
     // Through the per-pool memo: the booted pool outlives each delete, and an adapter for each delete would
@@ -727,10 +739,16 @@ function lostExportPath(a: Analysis): string {
 }
 
 /** Write the entries of `dir`, and its own entry, to the disk. */
-function isFolderSynced(dir: string): boolean {
-    return Result.fromThrowable(() => {
-        for (const folder of [dir, dirname(dir)]) syncFolder(folder);
-    })().isOk();
+function isFolderSynced(dir: string, analysisId: string): boolean {
+    return [dir, dirname(dir)].every((folder) =>
+        syncFolderResult(folder, "sync the folder of an export").match(
+            () => true,
+            ({ cause }) => {
+                getLogger("server").warn({ err: cause, folder, analysisId }, "the folder of an export did not sync");
+                return false;
+            },
+        ),
+    );
 }
 
 /**
@@ -757,10 +775,9 @@ function isFolderSynced(dir: string): boolean {
  *
  * A damaged signing key refuses a delete that must export, before any step runs. The row holds the only copy
  * of the signed history, and no signed export can leave with that key: the person repairs the key, or
- * deletes the files too.
+ * deletes the files too. For the same reason, a record that is only in memory, and each other failure of the export, refuse it.
  *
- * Each other failed flush or export is stepped over: the user asked to delete the analysis, not to export
- * provenance. A failed disposal or purge stops with the row intact, and the message says that nothing
+ * A delete with the files steps over a failed flush or export. A failed disposal or purge stops with the row intact, and the message says that nothing
  * was lost, because a new delete archives an already-moved folder as `absent` and the purge is idempotent.
  */
 async function deleteLadder<R extends PoolRuntime>(
@@ -797,21 +814,23 @@ async function deleteLadder<R extends PoolRuntime>(
                 `The analysis was NOT deleted, because its provenance cannot be exported. ${damagedKeyMessage(key.error)} To delete the analysis anyway, delete its files too.`,
             );
         }
-        const flushed = await opts.flushProvenance();
         const format = isFolderLost || exportFormat === "prov-json" ? "json" : "provn";
-        const output = workspace === null ? lostExportPath(a) : join(workspace.root, `provenance.${format}`);
-        const folder = isFolderLost ? await mkdirResultAsync(dirname(output), "make the folder of the exports", 0o700) : ok(undefined);
-        const written = folder.isErr() ? "not_taken" : await opts.exportProvenance(a, format, output);
-        const exported = isFolderLost && written === "written" && !isFolderSynced(dirname(output)) ? "not_taken" : written;
-        if (mustExport && (exported === "not_taken" || (isFolderLost && exported === "failed"))) {
-            return apiError(
+        const notExported = (): Response =>
+            apiError(
                 c,
                 "conflict",
-                "The analysis was NOT deleted, because its provenance could not be exported. Try again. To delete the analysis anyway, delete its files too.",
+                `The analysis was NOT deleted, because its provenance could not be exported. The log of inflexa has the reason. ${format === "provn" ? "Try again with a PROV-JSON export, which holds each value." : "Try again."} To delete the analysis anyway, delete its files too.`,
             );
-        }
-        exportOutcome = exported !== "written" ? "failed" : flushed ? "written" : "written_unflushed";
-        if (isFolderLost && exported === "written") exportPath = output;
+        const flushed = await opts.flushProvenance(a.id);
+        if (mustExport && !flushed) return notExported();
+        const output = workspace === null ? lostExportPath(a) : join(workspace.root, `provenance.${format}`);
+        const folder = isFolderLost ? await mkdirResultAsync(dirname(output), "make the folder of the exports", 0o700) : ok(undefined);
+        if (folder.isErr()) getLogger("server").warn({ err: folder.error.cause, analysisId: a.id }, "could not make the folder of the exports");
+        // Only the data folder gets the full flush: it stops the event loop, and the folder of a person can be on a slow drive or on one that refuses it.
+        const isExported = folder.isOk() && (await opts.exportProvenance(a, format, output)) && (!isFolderLost || isFolderSynced(dirname(output), a.id));
+        if (mustExport && !isExported) return notExported();
+        exportOutcome = !isExported ? "failed" : flushed ? "written" : "written_unflushed";
+        if (isFolderLost && isExported) exportPath = output;
     }
 
     const disposed = isFolderLost

@@ -26,7 +26,7 @@ The system SHALL compute a chain hash on each provenance flush as `SHA-256(prev_
 
 ### Requirement: Signature stored alongside chain hash
 
-The system SHALL sign the chain hash with the Ed25519 private key (per `prov-signing`) after computing it, and store the hex-encoded signature in `analyses.provenance_signature`. Both columns SHALL be updated atomically in the same `UPDATE` statement as `provenance`.
+The system SHALL sign the chain hash with the Ed25519 private key (per `prov-signing`) after computing it, and store the hex-encoded signature in `analyses.provenance_signature`. Both columns SHALL be updated atomically in the same `UPDATE` statement as `provenance`. The recorder SHALL NOT replace a stored history that it cannot read.
 
 #### Scenario: Flush writes provenance, chain hash, and signature together
 
@@ -38,6 +38,13 @@ The system SHALL sign the chain hash with the Ed25519 private key (per `prov-sig
 - **WHEN** the recorder flushes but the signing key cannot be obtained (corrupt keypair file, generation failure, or a lost keygen race — the key is generated on first use, so this is a hard fault, not the normal path)
 - **THEN** NO column is written — `provenance`, `provenance_chain_hash`, and `provenance_signature` are all left unchanged
 - **AND** the analysis is retained as dirty so a later append retries the flush; a persistent failure surfaces as a logged `provenance flush could not drain — signing or persist is failing`
+
+#### Scenario: A stored history that does not read stays
+
+- **GIVEN** an analysis with a stored history
+- **WHEN** the recorder gets its first event of the analysis, and the stored history does not parse, is an empty text, or the database gives an error for it
+- **THEN** the recorder drops the event with an ERROR in the log, and the four provenance columns keep their values after the next flush
+- **AND** after a history that does not parse, the process drops each later event of the analysis with no new read and no new ERROR
 
 ### Requirement: Integrity columns are part of the baseline schema
 

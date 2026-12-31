@@ -1,13 +1,14 @@
 import { Database } from "bun:sqlite";
-import { readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { closeSync, fsyncSync, openSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { randomUUIDv7 } from "bun";
 import { Result, ok, err } from "neverthrow";
 import type { DbError } from "./errors.ts";
 import type { Migration } from "./util.ts";
+import { messageOf } from "../lib/cause.ts";
 import { acquireInstanceLock, instanceLockHolder, releaseInstanceLock } from "../lib/lock.ts";
 import { printable } from "../lib/env.ts";
-import { syncFolder } from "../lib/fs.ts";
+import { syncFolderResult } from "../lib/fs.ts";
 import { getLogger } from "../lib/log.ts";
 import { canonicalPath, isRootPath, parentPathOf, pathBaseName, pathFormOf } from "../lib/paths.ts";
 import { projectNameFromFolder } from "../lib/project_name.ts";
@@ -841,6 +842,260 @@ export const migrations: Migration[] = [
             );
         `,
     },
+    {
+        // The provenance log: one RFC 6962 tree for each row of `prov_logs`, and the newest row is the open log. A leaf has the
+        // fields of the leaf record of the kernel, and the kernel makes the exact text again from them. `hash_index` is the
+        // index of the stored hash in the layout of tlog.
+        //
+        // Each row of a log is permanent, except for the erase of an analysis. A `redact` leaf in the open log permits it in each
+        // log: the other entries go away, and then the text and the salt of the subject become NULL. The triggers find the subject
+        // of the open log by the text, thus the text of the open log goes last. Else the text of a closed log could never go away.
+        // The row of the subject stays, because `max(id) + 1` would give its id again. The checkpoint with the `redact` needs the
+        // finished erase, thus a signed `redact` is always true. Nothing connects the empty subject of a closed log with that
+        // `redact`: the change that makes a second log must add it, for example with a nullable column.
+        //
+        // No erased text goes to a temporary file of SQLite. A statement of many rows that can end in an `ABORT` first copies each page
+        // that it changes to such a file. Thus the delete trigger of the entries has `ROLLBACK`, and SQLite tests `analysis_id` at the
+        // commit: the delete of an analysis also changes the pages of its child rows, and these can have old text.
+        //
+        // A closed log takes no leaf, no tree hash, no checkpoint, and no subject, because the first record of the log after it names
+        // its size.
+        //
+        // `recursive_triggers` is off, thus an `INSERT OR REPLACE` deletes the old row with no delete trigger. Thus each insert
+        // trigger has a rule for each unique key of its table, and "the next one" is such a rule. The triggers do not run for a
+        // `DROP TABLE` or for a tool that writes the file: the signatures find that.
+        //
+        // A `CHECK` holds only what no later format can change, because a new `CHECK` is a rebuild of a permanent table. The
+        // kernel tests the kinds, the forms, and the limits of the format. A copy of these rules here would refuse each entry of
+        // a new kind, and the recorder would send that entry again for all time. A trigger names only `redact`, the last leaf of a
+        // chain, because the kernel knows the last leaf only from our own read.
+        //
+        // `length`, `GLOB`, and `substr` stop at the first NUL of a text. Thus `origin` and `sha256` also compare the count of the
+        // bytes. `subject` refuses only the NUL, because the kernel permits a subject that is not ASCII.
+        //
+        // `prov_log_payloads` has no foreign key, because its trigger tests more: the leaf and the subject are of one log and
+        // have one subject key. An erased subject takes no entry, else the content of an old leaf could come back.
+        //
+        // `analysis_id` has no `ON DELETE` action, thus SQLite refuses the delete of an analysis before its erase, and a subject of
+        // an analysis that is gone. It refuses them at the commit, and an erase empties its subject before that. Thus the insert
+        // trigger of the leaves refuses a `redact` that is the first leaf of its subject. `analysis_id` comes from `subject`, thus
+        // the two cannot disagree. The prefix `analysis:` is the one form of the kernel in these tables: a later form gets NULL,
+        // thus no foreign key and no erase.
+        //
+        // `subject_key` of a subject is the hash of its salt and its text. SQL cannot make it, and without it no index goes
+        // from a subject to its leaves.
+        //
+        // An entry of 2 KB fits in a page of a rowid table, and goes to an overflow page in a `WITHOUT ROWID` table. The writer
+        // gives the `id`, because SQLite does not define `NEW.id` in a `BEFORE INSERT` trigger when the statement has none.
+        // `parts` comes before `envelope`, thus a read of `parts` reads no overflow page.
+        //
+        // A checkpoint closes an append, thus its trigger tests that the append is complete. A tree of n leaves has
+        // `floor(n / 2^k)` stored hashes at each level k. With one hash too few or too many, the rule of the next index would
+        // refuse each later append.
+        //
+        // `prov_log_documents` is a copy that the next document replaces, thus it has no trigger.
+        version: 21,
+        up: `
+            CREATE TABLE prov_logs (
+                id INTEGER NOT NULL PRIMARY KEY CHECK (id > 0),
+                created_at INTEGER NOT NULL CHECK (created_at >= 0),
+                origin TEXT NOT NULL UNIQUE CHECK (length(origin) BETWEEN 1 AND 255 AND origin NOT GLOB '*[^!-*,-~]*')
+                    CHECK (length(origin) = length(CAST(origin AS BLOB)))
+            ) STRICT, WITHOUT ROWID;
+            CREATE TABLE prov_log_leaves (
+                leaf_index INTEGER NOT NULL CHECK (leaf_index >= 0),
+                kind TEXT NOT NULL CHECK (kind <> ''),
+                subject_key BLOB NOT NULL CHECK (length(subject_key) = 32),
+                subject_seq INTEGER NOT NULL CHECK (subject_seq >= 0),
+                prev_leaf_index INTEGER NOT NULL CHECK (prev_leaf_index >= -1),
+                prev_leaf_hash BLOB NOT NULL CHECK (length(prev_leaf_hash) = 32),
+                commitment BLOB NOT NULL CHECK (length(commitment) = 32),
+                log_id INTEGER NOT NULL REFERENCES prov_logs(id),
+                PRIMARY KEY (log_id, leaf_index),
+                UNIQUE (log_id, subject_key, subject_seq),
+                CHECK (prev_leaf_index < leaf_index),
+                CHECK ((subject_seq = 0) = (prev_leaf_index = -1)),
+                CHECK (subject_seq <= prev_leaf_index + 1),
+                CHECK ((subject_seq = 0) = (prev_leaf_hash = zeroblob(32)))
+            ) STRICT, WITHOUT ROWID;
+            CREATE TABLE prov_log_hashes (
+                hash_index INTEGER NOT NULL CHECK (hash_index >= 0),
+                hash BLOB NOT NULL CHECK (length(hash) = 32),
+                log_id INTEGER NOT NULL REFERENCES prov_logs(id),
+                PRIMARY KEY (log_id, hash_index)
+            ) STRICT, WITHOUT ROWID;
+            CREATE TABLE prov_log_checkpoints (
+                tree_size INTEGER NOT NULL CHECK (tree_size > 0),
+                note TEXT NOT NULL CHECK (note <> ''),
+                log_id INTEGER NOT NULL REFERENCES prov_logs(id),
+                PRIMARY KEY (log_id, tree_size)
+            ) STRICT, WITHOUT ROWID;
+            CREATE TABLE prov_log_subjects (
+                id INTEGER NOT NULL PRIMARY KEY CHECK (id > 0),
+                subject TEXT CHECK (subject <> '') CHECK (instr(subject, char(0)) = 0),
+                subject_key BLOB NOT NULL CHECK (length(subject_key) = 32),
+                salt BLOB CHECK (length(salt) = 32),
+                log_id INTEGER NOT NULL REFERENCES prov_logs(id),
+                analysis_id TEXT AS (CASE WHEN substr(subject, 1, 9) = 'analysis:' THEN substr(subject, 10) END) STORED
+                    REFERENCES analyses(id) DEFERRABLE INITIALLY DEFERRED,
+                UNIQUE (log_id, subject),
+                UNIQUE (log_id, subject_key),
+                CHECK ((subject IS NULL) = (salt IS NULL))
+            ) STRICT, WITHOUT ROWID;
+            CREATE INDEX idx_prov_log_subjects_analysis ON prov_log_subjects(analysis_id);
+            CREATE TABLE prov_log_payloads (
+                id INTEGER NOT NULL PRIMARY KEY CHECK (id > 0),
+                leaf_index INTEGER NOT NULL CHECK (leaf_index >= 0),
+                event TEXT CHECK (event <> ''),
+                part INTEGER CHECK (part > 0),
+                parts INTEGER,
+                nonce BLOB NOT NULL CHECK (length(nonce) = 32),
+                envelope TEXT NOT NULL CHECK (envelope <> ''),
+                log_id INTEGER NOT NULL,
+                subject_id INTEGER NOT NULL,
+                UNIQUE (log_id, leaf_index),
+                UNIQUE (subject_id, event, part),
+                CHECK ((event IS NULL) = (part IS NULL) AND (event IS NULL) = (parts IS NULL)),
+                CHECK (part <= parts)
+            ) STRICT;
+            CREATE TABLE prov_log_documents (
+                sha256 TEXT NOT NULL CHECK (length(sha256) = 64 AND sha256 NOT GLOB '*[^0-9a-f]*')
+                    CHECK (length(sha256) = length(CAST(sha256 AS BLOB))),
+                document TEXT NOT NULL CHECK (document <> ''),
+                analysis_id TEXT NOT NULL PRIMARY KEY REFERENCES analyses(id) ON DELETE CASCADE
+            ) STRICT;
+
+            CREATE TRIGGER trg_prov_logs_insert BEFORE INSERT ON prov_logs BEGIN
+                SELECT RAISE(ABORT, 'prov_logs.id is not the next one')
+                    WHERE NEW.id IS NOT (SELECT coalesce(max(id), 0) + 1 FROM prov_logs);
+                SELECT RAISE(ABORT, 'prov_logs.origin is in the table already')
+                    WHERE EXISTS (SELECT 1 FROM prov_logs WHERE origin = NEW.origin);
+            END;
+            CREATE TRIGGER trg_prov_log_leaves_insert BEFORE INSERT ON prov_log_leaves BEGIN
+                SELECT RAISE(ABORT, 'prov_log_leaves.log_id is a closed log') WHERE EXISTS (SELECT 1 FROM prov_logs WHERE id > NEW.log_id);
+                SELECT RAISE(ABORT, 'prov_log_leaves.leaf_index is not the next one of its log')
+                    WHERE NEW.leaf_index IS NOT (SELECT coalesce(max(leaf_index), -1) + 1 FROM prov_log_leaves WHERE log_id = NEW.log_id);
+                SELECT RAISE(ABORT, 'prov_log_leaves.subject_seq is not the next one of its subject')
+                    WHERE NEW.subject_seq IS NOT (
+                        SELECT coalesce(max(subject_seq), -1) + 1 FROM prov_log_leaves WHERE log_id = NEW.log_id AND subject_key = NEW.subject_key
+                    );
+                SELECT RAISE(ABORT, 'prov_log_leaves.prev_leaf_index is not the leaf before it, or that leaf is a redact')
+                    WHERE NEW.prev_leaf_index IS NOT coalesce((
+                        SELECT leaf_index FROM prov_log_leaves
+                        WHERE log_id = NEW.log_id AND subject_key = NEW.subject_key AND subject_seq = NEW.subject_seq - 1 AND kind <> 'redact'
+                    ), -1);
+                SELECT RAISE(ABORT, 'prov_log_leaves.kind is a redact in the first leaf of its subject') WHERE NEW.kind = 'redact' AND NEW.subject_seq = 0;
+            END;
+            CREATE TRIGGER trg_prov_log_hashes_insert BEFORE INSERT ON prov_log_hashes BEGIN
+                SELECT RAISE(ABORT, 'prov_log_hashes.log_id is a closed log') WHERE EXISTS (SELECT 1 FROM prov_logs WHERE id > NEW.log_id);
+                SELECT RAISE(ABORT, 'prov_log_hashes.hash_index is not the next one of its log')
+                    WHERE NEW.hash_index IS NOT (SELECT coalesce(max(hash_index), -1) + 1 FROM prov_log_hashes WHERE log_id = NEW.log_id);
+            END;
+            CREATE TRIGGER trg_prov_log_checkpoints_insert BEFORE INSERT ON prov_log_checkpoints BEGIN
+                SELECT RAISE(ABORT, 'prov_log_checkpoints.log_id is a closed log') WHERE EXISTS (SELECT 1 FROM prov_logs WHERE id > NEW.log_id);
+                SELECT RAISE(ABORT, 'prov_log_checkpoints.tree_size is not the size of its log')
+                    WHERE NEW.tree_size IS NOT (SELECT coalesce(max(leaf_index), -1) + 1 FROM prov_log_leaves WHERE log_id = NEW.log_id);
+                SELECT RAISE(ABORT, 'prov_log_checkpoints.tree_size is in the log already')
+                    WHERE EXISTS (SELECT 1 FROM prov_log_checkpoints WHERE log_id = NEW.log_id AND tree_size = NEW.tree_size);
+                SELECT RAISE(ABORT, 'prov_log_checkpoints.note does not start with the origin of its log and its tree_size')
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM prov_logs WHERE id = NEW.log_id AND instr(NEW.note, origin || char(10) || NEW.tree_size || char(10)) = 1
+                    );
+                SELECT RAISE(ABORT, 'prov_log_checkpoints.tree_size does not have each of its tree hashes, and no more')
+                    WHERE (SELECT coalesce(max(hash_index), -1) + 1 FROM prov_log_hashes WHERE log_id = NEW.log_id) IS NOT (
+                        SELECT sum(NEW.tree_size >> value) FROM json_each('[${Array.from({ length: 53 }, (_, level) => level).join()}]')
+                    );
+                SELECT RAISE(ABORT, 'prov_log_checkpoints.tree_size has a leaf with no entry')
+                    WHERE EXISTS (
+                        SELECT 1 FROM prov_log_leaves l WHERE l.log_id = NEW.log_id
+                        AND l.leaf_index >= (SELECT coalesce(max(tree_size), 0) FROM prov_log_checkpoints WHERE log_id = NEW.log_id)
+                        AND NOT EXISTS (SELECT 1 FROM prov_log_payloads p WHERE p.log_id = l.log_id AND p.leaf_index = l.leaf_index)
+                    );
+                SELECT RAISE(ABORT, 'prov_log_checkpoints.tree_size has a redact whose subject is not empty')
+                    WHERE EXISTS (
+                        SELECT 1 FROM prov_log_leaves l CROSS JOIN prov_log_subjects s ON s.log_id = l.log_id AND s.subject_key = l.subject_key
+                        WHERE l.log_id = NEW.log_id AND l.kind = 'redact' AND s.subject IS NOT NULL
+                        AND l.leaf_index >= (SELECT coalesce(max(tree_size), 0) FROM prov_log_checkpoints WHERE log_id = NEW.log_id)
+                    );
+            END;
+            CREATE TRIGGER trg_prov_log_subjects_insert BEFORE INSERT ON prov_log_subjects BEGIN
+                SELECT RAISE(ABORT, 'prov_log_subjects.log_id is a closed log') WHERE EXISTS (SELECT 1 FROM prov_logs WHERE id > NEW.log_id);
+                SELECT RAISE(ABORT, 'prov_log_subjects.id is not the next one')
+                    WHERE NEW.id IS NOT (SELECT coalesce(max(id), 0) + 1 FROM prov_log_subjects);
+                SELECT RAISE(ABORT, 'prov_log_subjects.subject is empty in a new row') WHERE NEW.subject IS NULL;
+                SELECT RAISE(ABORT, 'prov_log_subjects.subject is in the log already')
+                    WHERE EXISTS (SELECT 1 FROM prov_log_subjects WHERE log_id = NEW.log_id AND subject = NEW.subject);
+                SELECT RAISE(ABORT, 'prov_log_subjects.subject_key is in the log already')
+                    WHERE EXISTS (SELECT 1 FROM prov_log_subjects WHERE log_id = NEW.log_id AND subject_key = NEW.subject_key);
+            END;
+            CREATE TRIGGER trg_prov_log_payloads_insert BEFORE INSERT ON prov_log_payloads BEGIN
+                SELECT RAISE(ABORT, 'prov_log_payloads.id is not the next one')
+                    WHERE NEW.id IS NOT (SELECT coalesce(max(id), 0) + 1 FROM prov_log_payloads);
+                SELECT RAISE(ABORT, 'prov_log_payloads.leaf_index has an entry already')
+                    WHERE EXISTS (SELECT 1 FROM prov_log_payloads WHERE log_id = NEW.log_id AND leaf_index = NEW.leaf_index);
+                SELECT RAISE(ABORT, 'prov_log_payloads.part of its event is in the table already')
+                    WHERE EXISTS (SELECT 1 FROM prov_log_payloads WHERE subject_id = NEW.subject_id AND event = NEW.event AND part = NEW.part);
+                SELECT RAISE(ABORT, 'prov_log_payloads.parts is not the one of its event')
+                    WHERE NEW.parts <> (SELECT parts FROM prov_log_payloads WHERE subject_id = NEW.subject_id AND event = NEW.event LIMIT 1);
+                SELECT RAISE(ABORT, 'prov_log_payloads.subject_id is not the subject of its leaf, or that subject is empty')
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM prov_log_leaves l CROSS JOIN prov_log_subjects s ON s.id = NEW.subject_id
+                        WHERE l.log_id = NEW.log_id AND l.leaf_index = NEW.leaf_index AND s.log_id = l.log_id AND s.subject_key = l.subject_key
+                        AND s.subject IS NOT NULL
+                    );
+            END;
+
+            CREATE TRIGGER trg_prov_logs_update BEFORE UPDATE ON prov_logs
+                BEGIN SELECT RAISE(ABORT, 'prov_logs never changes a row'); END;
+            CREATE TRIGGER trg_prov_log_leaves_update BEFORE UPDATE ON prov_log_leaves
+                BEGIN SELECT RAISE(ABORT, 'prov_log_leaves never changes a row'); END;
+            CREATE TRIGGER trg_prov_log_hashes_update BEFORE UPDATE ON prov_log_hashes
+                BEGIN SELECT RAISE(ABORT, 'prov_log_hashes never changes a row'); END;
+            CREATE TRIGGER trg_prov_log_checkpoints_update BEFORE UPDATE ON prov_log_checkpoints
+                BEGIN SELECT RAISE(ABORT, 'prov_log_checkpoints never changes a row'); END;
+            CREATE TRIGGER trg_prov_log_subjects_update BEFORE UPDATE ON prov_log_subjects BEGIN
+                SELECT RAISE(ABORT, 'prov_log_subjects changes a row only when it empties the subject')
+                    WHERE NEW.subject IS NOT NULL OR (NEW.id, NEW.subject_key, NEW.log_id) IS NOT (OLD.id, OLD.subject_key, OLD.log_id);
+                SELECT RAISE(ABORT, 'prov_log_subjects empties a subject only after a redact in the open log and the delete of each other entry')
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM (
+                            SELECT l.kind, l.log_id, l.leaf_index
+                            FROM prov_log_subjects s CROSS JOIN prov_log_leaves l ON l.log_id = s.log_id AND l.subject_key = s.subject_key
+                            WHERE s.log_id = (SELECT max(id) FROM prov_logs) AND s.subject = OLD.subject AND s.analysis_id IS NOT NULL
+                            ORDER BY l.subject_seq DESC LIMIT 1
+                        ) head
+                        WHERE head.kind = 'redact' AND NOT EXISTS (
+                            SELECT 1 FROM prov_log_payloads WHERE subject_id = OLD.id AND (log_id, leaf_index) <> (head.log_id, head.leaf_index)
+                        )
+                    );
+                SELECT RAISE(ABORT, 'prov_log_subjects empties a subject in the open log last')
+                    WHERE OLD.log_id = (SELECT max(id) FROM prov_logs) AND EXISTS (
+                        SELECT 1 FROM prov_logs g CROSS JOIN prov_log_subjects s ON s.log_id = g.id AND s.subject = OLD.subject WHERE g.id < OLD.log_id
+                    );
+            END;
+            CREATE TRIGGER trg_prov_log_payloads_update BEFORE UPDATE ON prov_log_payloads
+                BEGIN SELECT RAISE(ABORT, 'prov_log_payloads never changes a row'); END;
+            CREATE TRIGGER trg_prov_logs_delete BEFORE DELETE ON prov_logs
+                BEGIN SELECT RAISE(ABORT, 'prov_logs never deletes a row'); END;
+            CREATE TRIGGER trg_prov_log_leaves_delete BEFORE DELETE ON prov_log_leaves
+                BEGIN SELECT RAISE(ABORT, 'prov_log_leaves never deletes a row'); END;
+            CREATE TRIGGER trg_prov_log_hashes_delete BEFORE DELETE ON prov_log_hashes
+                BEGIN SELECT RAISE(ABORT, 'prov_log_hashes never deletes a row'); END;
+            CREATE TRIGGER trg_prov_log_checkpoints_delete BEFORE DELETE ON prov_log_checkpoints
+                BEGIN SELECT RAISE(ABORT, 'prov_log_checkpoints never deletes a row'); END;
+            CREATE TRIGGER trg_prov_log_subjects_delete BEFORE DELETE ON prov_log_subjects
+                BEGIN SELECT RAISE(ABORT, 'prov_log_subjects never deletes a row'); END;
+            CREATE TRIGGER trg_prov_log_payloads_delete BEFORE DELETE ON prov_log_payloads BEGIN
+                SELECT RAISE(ROLLBACK, 'prov_log_payloads deletes a row only after a redact of its analysis in the open log, and never the redact')
+                    WHERE (
+                        SELECT l.kind = 'redact' AND (l.log_id, l.leaf_index) <> (OLD.log_id, OLD.leaf_index)
+                        FROM prov_log_subjects s CROSS JOIN prov_log_leaves l ON l.log_id = s.log_id AND l.subject_key = s.subject_key
+                        WHERE s.log_id = (SELECT max(id) FROM prov_logs) AND s.subject = (SELECT subject FROM prov_log_subjects WHERE id = OLD.subject_id)
+                        AND s.analysis_id IS NOT NULL ORDER BY l.subject_seq DESC LIMIT 1
+                    ) IS NOT 1;
+            END;
+        `,
+    },
 ];
 
 /** The most skipped inputs that one log line of migration 14 names. The line also gives the count of each one. */
@@ -1223,7 +1478,7 @@ function migrateUnderLock(db: Database, migrations: Migration[], opts: MigrateOp
 
 /**
  * Writes the copy `<file>.pre-14` of the database: `VACUUM INTO` a partial file under a new name, a read of its
- * version, then a rename and a sync of the folder. The partial name is new at each attempt, because `VACUUM INTO`
+ * version, a sync of its content, then a rename and a sync of the folder. The partial name is new at each attempt, because `VACUUM INTO`
  * refuses a target that exists, thus the partial file of a crash does not block the next attempt. A copy at version
  * 14 is no rollback: only a lock that failed open lets another process commit migration 14 before the copy, and then
  * the runner removes the partial file and keeps the earlier copy.
@@ -1249,15 +1504,21 @@ function copyBeforeMigration(db: Database, opts: MigrateOpts): Result<void, DbEr
             copied.close();
         }
         if (copiedVersion < COPY_BEFORE_VERSION) {
-            renameSync(partial, copyPath);
-            // `VACUUM INTO` syncs the content of the copy under `synchronous = NORMAL`, but not the entry of its new
-            // name. Without this sync, a power loss after the commit of migration 14 can leave no `.pre-14` copy.
+            // `VACUUM INTO` syncs the content of the copy only from SQLite 3.40, and macOS 13 has 3.39. A sync on Windows needs write access.
+            const fd = openSync(partial, "r+");
             try {
-                syncFolder(dir);
-            } catch (cause) {
+                fsyncSync(fd);
+            } finally {
+                closeSync(fd);
+            }
+            renameSync(partial, copyPath);
+            // Without this sync, a power loss after the commit of migration 14 can leave no `.pre-14` copy.
+            const synced = syncFolderResult(dir, "sync the folder of the database copy");
+            if (synced.isErr()) {
+                const { cause } = synced.error;
                 return err({
                     type: "migration_failed",
-                    message: `the copy of ${file} is written at ${copyPath}, but the folder ${dir} did not sync, and no migration ran`,
+                    message: `the copy of ${file} is written at ${copyPath}, but the folder ${dir} did not sync, and no migration ran (${messageOf(cause)}). Start inflexa again`,
                     cause,
                 });
             }
@@ -1272,7 +1533,7 @@ function copyBeforeMigration(db: Database, opts: MigrateOpts): Result<void, DbEr
         return err({
             type: "migration_failed",
             message:
-                `the copy of ${file} to ${copyPath} failed, and no migration ran. ` +
+                `the copy of ${file} to ${copyPath} failed, and no migration ran (${messageOf(cause)}). ` +
                 `The copy needs up to ${copyBound(file)} bytes of free space in ${dir} (the size of ${basename(file)} and its WAL). ` +
                 "Free that space, then start inflexa again",
             cause,
