@@ -152,14 +152,15 @@ describe("the workspace root of the harness", () => {
 
     test("scenario: a move of the own analysis that has not ended gives no root, also with no old input tree", async () => {
         const dir = tmp();
-        const mark = await markedAnalysis(dir, "anc", "qc", false);
+        // An id of its own: the move can end after this test, and a read of the same id in the next test waits for it.
+        const mark = await markedAnalysis(dir, "anc", "hung", false);
         const pipe = hungMarker(dir);
         const refusal = (): Promise<string> =>
             Promise.resolve(resolveWorkspaceRootPort(mark.analysisId)).then(
                 () => "a root",
                 (cause: unknown) => messageOf(cause),
             );
-        const text = `waits for the folder ${join(dir, ".inflexa", "analyses", "qc")}, which does not answer`;
+        const text = `waits for the folder ${join(dir, ".inflexa", "analyses", "hung")}, which does not answer`;
         try {
             for (const first of await Promise.all([refusal(), refusal()])) expect(first).toContain(text);
 
