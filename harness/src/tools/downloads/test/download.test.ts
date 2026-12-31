@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 
-import { errAsync, okAsync, type Result } from "neverthrow";
+import { errAsync, okAsync, type Result, ResultAsync } from "neverthrow";
 import type { Pool } from "pg";
 import { z } from "zod";
 
@@ -1142,12 +1142,88 @@ describe("the provenance log", () => {
         });
 
         try {
-            await expect(download(twoFiles, chat, { publish })).rejects.toThrow();
+            await expect(download(twoFiles, chat, { publish })).rejects.toMatchObject({ syscall: "rm" });
         } finally {
             await chmod(locked, 0o700);
         }
 
         expect(await keptFacts(pool, ANALYSIS)).toMatchObject([{ gap: "interrupted" }]);
+    });
+
+    test("removes the partial folder also when the log does not keep the gap", async () => {
+        serveTwoFiles();
+        const record = (): ReturnType<ReturnType<typeof keepingRecorder>["record"]> =>
+            errAsync({ type: "mutation_failed", op: "test.record", cause: new Error("no gap") });
+
+        await expect(download(twoFiles, chat, { publish: publishOne(), provRecorder: { ...keepingRecorder(pool), record } })).rejects.toThrow(
+            "mutation_failed",
+        );
+
+        expect((await readdir(folder)).filter((name) => name.startsWith(".download-"))).toEqual([]);
+    });
+
+    test("has nothing of a download that can make no folder for its first file", async () => {
+        const locked = join(folder, "ftp.ensembl.org");
+        await mkdir(locked);
+        await chmod(locked, 0o500);
+
+        const [item] = await download(urls(x));
+
+        expect(item).toMatchObject({ status: "failed" });
+        expect(await keptFacts(pool, ANALYSIS)).toEqual([]);
+    });
+
+    test.each([
+        ["first", "second", { "a.csv": "a", "b.txt": "another file" }],
+        ["second", "first", { "a.csv": "another file", "b.txt": "b" }],
+    ])("has a gap when an earlier run moved the %s file and the %s one has a conflict", async (_moved, _other, files) => {
+        serveTwoFiles();
+        const set = join(folder, "ftp.ensembl.org/pub/set");
+        await mkdir(set, { recursive: true });
+        for (const [name, content] of Object.entries(files)) await writeFile(join(set, name), content);
+
+        const [item] = await download(twoFiles);
+
+        expect(item).toMatchObject({ status: "failed" });
+        expect(await keptFacts(pool, ANALYSIS)).toMatchObject([{ gap: "interrupted" }]);
+    });
+
+    test.each([
+        ["an error of the disk at the first file and the second one from an earlier run", { "a.csv": "x", "b.txt": "b" }, "a.csv", "EACCES", 1],
+        ["an error of the disk at the second file and the first one from an earlier run", { "a.csv": "a", "b.txt": "x" }, "b.txt", "EACCES", 1],
+        ["an error of the disk at the first file and no second one", { "a.csv": "a" }, "a.csv", "EACCES", 1],
+        ["an error of the disk at the second file and no first one", { "b.txt": "b" }, "b.txt", "EACCES", 1],
+        ["an error of the disk and then a conflict", { "a.csv": "a", "b.txt": "another file" }, "a.csv", "EACCES", 1],
+        ["a conflict and then an error of the disk", { "a.csv": "another file", "b.txt": "b" }, "b.txt", "another file at ftp.ensembl.org/pub/set/a.csv", 1],
+        ["two conflicts", { "a.csv": "another file", "b.txt": "another file" }, undefined, "another file at ftp.ensembl.org/pub/set/a.csv", 0],
+    ])("gives the first failure, and has a gap when a file from an earlier run can be in the project: %s", async (_name, files, unreadable, error, gaps) => {
+        serveTwoFiles();
+        const set = join(folder, "ftp.ensembl.org/pub/set");
+        await mkdir(set, { recursive: true });
+        for (const [name, content] of Object.entries(files)) await writeFile(join(set, name), content);
+        if (unreadable !== undefined) await chmod(join(set, unreadable), 0o000);
+
+        const [item] = await download(twoFiles);
+
+        expect(item?.status).toBe("failed");
+        expect(item?.error).toContain(error);
+        expect((await keptFacts(pool, ANALYSIS)).map(({ gap }) => gap)).toEqual(Array.from({ length: gaps }, () => "interrupted"));
+    });
+
+    test("has the gap of a file with no answer before the entry of the other one, thus a stop between them loses nothing", async () => {
+        serveTwoFiles();
+        const port = portWith();
+        const filesComplete: ProjectDownloads["filesComplete"] = (...args) => port.filesComplete(...args).map((places) => places.slice(0, 1));
+        const recorder = keepingRecorder(pool);
+        const before: unknown[] = [];
+        const recordIn: typeof recorder.recordIn = (client, facts) =>
+            ResultAsync.fromSafePromise(keptFacts(pool, ANALYSIS))
+                .map((kept) => before.push(...kept.map(({ gap }) => gap)))
+                .andThen(() => recorder.recordIn(client, facts));
+
+        await download(twoFiles, chat, { options: { port: { ...port, filesComplete } }, provRecorder: { ...recorder, recordIn } });
+
+        expect(before).toEqual(["interrupted"]);
     });
 
     test("has a gap when the host gives no answer for the files in the folder", async () => {

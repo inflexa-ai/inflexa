@@ -784,7 +784,7 @@ function buildRunScriptTool(
             const writesByIndex: Array<readonly ScratchFile[] | undefined> = [];
             const pendingFinishes = new Map<string, () => Promise<void>>();
             const inFlightFinishes = new Set<Promise<void>>();
-            const startedWrites: Promise<unknown>[] = [];
+            const startedWrites = new Set<Promise<unknown>>();
             const compact = <T>(entries: readonly (T | undefined)[]): T[] => {
                 const out: T[] = [];
                 for (const entry of entries) if (entry !== undefined) out.push(entry);
@@ -838,7 +838,11 @@ function buildRunScriptTool(
                     return promise;
                 },
                 trackWrite: (write) => {
-                    startedWrites.push(write);
+                    startedWrites.add(write);
+                    const cleanup = (): void => {
+                        startedWrites.delete(write);
+                    };
+                    void write.then(cleanup, cleanup);
                 },
                 finalizePending: async () => {
                     closing = true;

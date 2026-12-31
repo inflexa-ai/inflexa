@@ -10,6 +10,7 @@ import { keepingRecorder, keptFacts } from "../../__tests__/setup/prov-facts.js"
 import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { createThreadStore } from "../../memory/thread-store.js";
 import { callKeyOf } from "../../provenance/event-id.js";
+import { createToolOutputStore } from "../../state/tool-outputs.js";
 import { refuseCommits } from "../../state/test/__fixtures__/act-notes.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { insertCall } from "../call-rows.js";
@@ -155,7 +156,12 @@ describe("a background call that lost its process, for the provenance log", () =
             ctx: { ...makeToolContext().ctx, invocationId: "w1" },
             startsInBackground: true,
             work: () => ending.promise,
-            endOf: () => Promise.resolve({ outcome: "ok", summary: { text: "written" } }),
+            // The end of a long output keeps its text first, as the loop does.
+            endOf: async () => {
+                const kept = { analysisId: ANALYSIS, ref: "long", toolName: tool, toolCallId: "w1", threadId: "t-1", content: "written", totalLength: 7 };
+                (await createToolOutputStore(pool).put(kept))._unsafeUnwrap();
+                return { outcome: "ok", summary: { text: "written", ref: "long" } };
+            },
         });
         expect(settled).toMatchObject({ kind: "backgrounded", callId: "turn-2:w1" });
 
@@ -168,8 +174,11 @@ describe("a background call that lost its process, for the provenance log", () =
     const stateOfLate = async (): Promise<string | undefined> =>
         (await pool.query<{ state: string }>("SELECT state FROM cortex_background_calls WHERE call_id = 'turn-2:w1'")).rows[0]?.state;
 
-    it("gets no end after the drain when it writes files, and the next sweep gives its gap", async () => {
+    const keptText = async (): Promise<string | undefined> => (await createToolOutputStore(pool).get(ANALYSIS, "long"))._unsafeUnwrap()?.content;
+
+    it("gets no end and keeps no text after the drain when it writes files, and the next sweep gives its gap", async () => {
         expect(await endAfterDrain("write_file", keepingRecorder(pool))).toBe("running");
+        expect(await keptText()).toBeUndefined();
         await runner().sweep();
         expect(await stateOfLate()).toBe("interrupted");
         expect((await keptFacts(pool, ANALYSIS)).map(({ eventId }) => eventId)).toContain(`call:${callKeyOf({ turnId: "turn-2", callId: "w1" })}/interrupted`);
@@ -177,6 +186,7 @@ describe("a background call that lost its process, for the provenance log", () =
 
     it("gets its end after the drain when it writes no file, and on a host with no log", async () => {
         expect(await endAfterDrain("lookup", keepingRecorder(pool))).toBe("done");
+        expect(await keptText()).toBe("written");
         await pool.query("DELETE FROM cortex_background_calls");
         expect(await endAfterDrain("write_file", undefined)).toBe("done");
     });
