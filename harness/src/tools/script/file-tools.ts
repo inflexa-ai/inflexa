@@ -21,7 +21,6 @@ import { z } from "zod";
 
 import type { AgentSession } from "../../auth/types.js";
 import type { TableRegionPlace } from "../../contracts/file-regions.js";
-import { computeSha256 } from "../../lib/fs-helpers.js";
 import { DECODE_ANSWER_LIMIT_BYTES, DECODE_DEADLINE_MS, DECODE_SLOT_MIB, ownBuffer, withDecodeSlot, type HostTaskFailure } from "../../lib/host-workers.js";
 import { detectFormat, type Row, type TabularFormat } from "../../report-model/production-resolver.js";
 import { CHART_EXPORT_SIZES, SCATTER_CROWD_ROWS } from "../../report-render/design.js";
@@ -29,30 +28,32 @@ import { loadChartRuntime, plottedPoints, renderChartSvg } from "../../report-re
 import type { RegionCount } from "../../report-render/view-rows.js";
 import { parseUnknownRecord, UnknownArraySchema } from "../../lib/unknown-containers.js";
 import type { WritingTool } from "../../provenance/turn-call.js";
-import { projectFileHash } from "../../provenance/types.js";
-import type { WorkspaceRead, WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
+import { Sha256Schema } from "../../provenance/file-name.js";
+import { ReadOfCallSchema, type WorkspaceReadLineage, workspaceReadOf } from "../../provenance/workspace-reads.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { normalizeEchartSpec } from "../display/normalize-echart-spec.js";
 import type { ArchiveEntryRef, DecodeTask, HostTaskAnswer, TableRefusal, ViewFile } from "../../workspace/decode-tasks.js";
+import { type OnRead, recordingReads } from "../lib/call-reads.js";
 import { ARCHIVE_SCAN_CAP_BYTES, archiveKindOf, gzipEntryName, type ArchiveEntry, type EntryRefusal } from "./archive.js";
 import { recordReadBytes, recordReadRefusal } from "./metrics.js";
 import type { ScratchFile, ScriptRead, ScriptScratch } from "./scratch.js";
-import { unwrapOrThrow } from "../../lib/result.js";
 
 /** The cap of one table read. It matches the cap of the report path, which reads with the same parsers. */
 export const TABLE_READ_CAP_BYTES = 16 * 1024 * 1024;
 
 /** What one call of a file tool did to files. `run_script` reads it from the call record of a nested call. */
 export type ScriptFileEffect = {
-    /** `read` is for the lineage of a step only. */
-    readonly reads?: readonly (ScriptRead & Pick<WorkspaceRead, "read">)[];
+    readonly reads?: readonly ScriptRead[];
     readonly writes?: readonly ScratchFile[];
 };
 
-export const ScriptFileEffectSchema = z.object({
-    reads: z.array(z.object({ path: z.string(), hash: z.string(), size: z.number() })).optional(),
-    writes: z.array(z.object({ path: z.string(), hash: z.string(), size: z.number(), isRepeat: z.boolean().optional() })).optional(),
+const WorkspaceReadSchema = ReadOfCallSchema.extend({ hash: z.string().nullable(), size: z.number().optional() });
+
+/** The files in the call record of each tool that a script can call. A tool that is not of this file can read a part of a file, which has no hash. */
+export const NestedFilesSchema = z.object({
+    reads: z.array(WorkspaceReadSchema).optional(),
+    writes: z.array(z.object({ path: z.string(), hash: Sha256Schema, size: z.number(), isRepeat: z.boolean().optional() })).optional(),
 });
 
 export type ScriptFileToolsDeps = {
@@ -74,14 +75,7 @@ const ARCHIVE_READ_CAP_BYTES = 64 * 1024 * 1024;
  * The bytes of one read: the file on disk, its hash, and the entry inside it that the read names. The decode worker
  * opens the entry, thus the main thread holds only the file.
  */
-type ReadBytes = FileOfRead & { readonly bytes: Buffer; readonly archive: ArchiveEntryRef | undefined };
-
-/** The file on disk that a read opened, with the version that the host gave with its bytes. */
-export type FileOfRead = { readonly hash: string; readonly size: number; readonly version: string };
-
-export function readEffect(path: string, { hash, size, version }: FileOfRead): ScriptFileEffect {
-    return { reads: [{ path, hash, size, read: { version, size } }] };
-}
+type ReadBytes = ScriptRead & { readonly bytes: Buffer; readonly archive: ArchiveEntryRef | undefined };
 
 /** The arguments of one file read of a script tool. */
 type ScriptFileRead = {
@@ -93,6 +87,7 @@ type ScriptFileRead = {
     /** The most bytes of a compressed file on the disk. Absent: {@link ARCHIVE_READ_CAP_BYTES}. */
     readonly archiveMaxBytes?: number;
     readonly tooLarge: string;
+    readonly onRead: OnRead<ScriptRead>;
 };
 
 const entryInput = z
@@ -111,9 +106,9 @@ async function readScriptFile(args: ScriptFileRead): Promise<Result<ReadBytes, s
     const entry = args.entry ?? (kind === "gzip" ? gzipEntryName(path) : undefined);
     if (entry !== undefined && kind === undefined) return err(`${path} is not a compressed file that a script opens (zip, tar, tar.gz, gz)`);
     const cap = kind === undefined ? maxBytes : (args.archiveMaxBytes ?? ARCHIVE_READ_CAP_BYTES);
-    const read = await args.workspaceFs.readFile({ session: args.session, path, maxBytes: cap });
-    if (read.isErr()) return err(`${path} could not be read`);
-    const file = read.value;
+    const outcome = await args.workspaceFs.readFile({ session: args.session, path, maxBytes: cap });
+    if (outcome.isErr()) return err(`${path} could not be read`);
+    const file = outcome.value;
     if (file.kind === "not_found") return err(`${path} does not exist; find the path with workspace_search or list_files`);
     if (file.kind === "out_of_scope") return err(`${path} is outside this analysis`);
     if (file.kind === "changed") return err(`${path} changes while it is read; read it again when its writer ended`);
@@ -124,8 +119,11 @@ async function readScriptFile(args: ScriptFileRead): Promise<Result<ReadBytes, s
         );
     }
     const archive = kind === undefined || entry === undefined ? undefined : { kind, entry, entryCap: maxBytes };
-    const hash = file.target.root.kind === "index_root" ? projectFileHash(file.version) : computeSha256(file.content);
-    return ok({ bytes: file.content, size: file.content.byteLength, hash, version: file.version, archive });
+    const { hash, ...opened } = workspaceReadOf(file, true);
+    if (hash === null) throw new Error("a read of a whole file has no digest");
+    const read = { ...opened, hash, size: file.size };
+    args.onRead(read);
+    return ok({ ...read, bytes: file.content, archive });
 }
 
 /**
@@ -207,7 +205,7 @@ export const TABLE_CELL_BUDGET = 500_000;
  * that held them. A read of an entry names the compressed file, thus its hash is the hash of that file. `note` names
  * the cut of a read that stopped at the cell budget.
  */
-export type TableRows = FileOfRead & {
+export type TableRows = Omit<ScriptRead, "read"> & {
     readonly columns: string[];
     readonly rows: Row[];
     readonly totalRows: number;
@@ -237,6 +235,7 @@ export async function readTableRows(args: {
     readonly offset?: number;
     readonly limit?: number;
     readonly tooLarge: string;
+    readonly onRead: OnRead<ScriptRead>;
     readonly signal?: AbortSignal;
 }): Promise<Result<TableRows, string>> {
     const { path, columns } = args;
@@ -251,6 +250,7 @@ export async function readTableRows(args: {
             entry: args.entry,
             maxBytes: TABLE_READ_CAP_BYTES,
             tooLarge: args.tooLarge,
+            onRead: args.onRead,
         },
         args.signal,
         (bytes, file) => ({
@@ -268,11 +268,18 @@ export async function readTableRows(args: {
     recordReadBytes(file.size);
     if (table.cut) recordReadRefusal("over_budget");
     const note = table.cut ? cutNote(path, args.offset ?? 0, table.rows.length, table.columns, table.totalRows) : undefined;
-    const { hash, size, version } = file;
-    return ok({ hash, size, version, columns: table.columns, rows: table.rows, totalRows: table.totalRows, note });
+    return ok({
+        path: file.path,
+        hash: file.hash,
+        size: file.size,
+        columns: table.columns,
+        rows: table.rows,
+        totalRows: table.totalRows,
+        note,
+    });
 }
 
-/** Count the rows of each region of one table, in the order of the places, with the file that held them. A refusal is a line for the agent. */
+/** Count the rows of each region of one table, in the order of the places. A refusal is a line for the agent. */
 export async function countRegionRows(args: {
     readonly workspaceFs: Pick<WorkspaceFilesystem, "readFile">;
     readonly session: AgentSession;
@@ -280,21 +287,22 @@ export async function countRegionRows(args: {
     readonly places: readonly TableRegionPlace[];
     readonly mostNames: number;
     readonly signal: AbortSignal | undefined;
-}): Promise<Result<{ readonly counts: RegionCount[]; readonly file: FileOfRead }, string>> {
-    const { workspaceFs, session, path, places, mostNames } = args;
+    readonly onRead: OnRead<ScriptRead>;
+}): Promise<Result<RegionCount[], string>> {
+    const { workspaceFs, session, path, places, mostNames, onRead } = args;
     const named = namedTable(path, undefined);
     if (named.isErr()) return err(named.error);
     const { format } = named.value;
     const tooLarge = "a script of a run counts the rows of its regions";
     const decoded = await readAndDecode(
-        { workspaceFs, session, path, entry: undefined, maxBytes: TABLE_READ_CAP_BYTES, tooLarge },
+        { workspaceFs, session, path, entry: undefined, maxBytes: TABLE_READ_CAP_BYTES, tooLarge, onRead },
         args.signal,
         (bytes, { archive }) => ({ kind: "region-count", bytes, path, archive, format, places, mostNames, cellBudget: TABLE_CELL_BUDGET }),
     );
     return decoded.andThen(({ file, answer }) => {
         if (answer.kind !== "counts") return err(tableRefusal({ path, entry: file.archive?.entry, tooLarge }, answer));
         recordReadBytes(file.size);
-        return ok({ counts: answer.counts, file });
+        return ok(answer.counts);
     });
 }
 
@@ -341,6 +349,7 @@ export async function readTableFile(read: {
     readonly path: string;
     readonly maxBytes: number;
     readonly tooLarge: string;
+    readonly onRead: OnRead<ScriptRead>;
 }): Promise<Result<ViewFile, string>> {
     const { path } = read;
     const named = namedTable(path, undefined);
@@ -350,16 +359,6 @@ export async function readTableFile(read: {
         recordReadBytes(size);
         return { path, bytes: ownBuffer(bytes), archive, format: named.value.format };
     });
-}
-
-/**
- * The path that the record of a read names: the path of a file of the own tree relative to its root, or the canonical
- * path of a file of a source or of another analysis.
- */
-async function recordedPath(deps: ReadScriptToolsDeps, session: AgentSession, path: string): Promise<string> {
-    const decided = unwrapOrThrow(await deps.workspaceFs.readAccess.resolve(session, path));
-    if (decided.kind !== "ok") return path;
-    return decided.root.kind === "own" ? decided.relative : decided.canonical;
 }
 
 const readTableInput = z.object({
@@ -386,19 +385,19 @@ export const ReadTableOutputSchema = z.object({
 
 const WrittenOutputSchema = z.object({ path: z.string().describe("The analysis-rooted path of the written file."), bytes: z.number() });
 
-type ReadTableOutput = WithToolCallRecord<
-    {
-        readonly path: string;
-        readonly columns: readonly string[];
-        readonly rowCount: number;
-        readonly totalRows: number;
-        readonly rows: readonly Record<string, string | number>[];
-        readonly note?: string;
-    },
-    ScriptFileEffect
->;
+/** The ok value of a tool that reads a file. */
+export type WithReads<T> = T | WithToolCallRecord<T, ScriptFileEffect>;
 
-function createReadTableTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof readTableInput>, ReadTableOutput> {
+type ReadTableOutput = {
+    readonly path: string;
+    readonly columns: readonly string[];
+    readonly rowCount: number;
+    readonly totalRows: number;
+    readonly rows: readonly Record<string, string | number>[];
+    readonly note?: string;
+};
+
+function createReadTableTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof readTableInput>, WithReads<ReadTableOutput>> {
     const { lineage } = deps;
     return defineTool({
         id: "read_table",
@@ -416,24 +415,25 @@ function createReadTableTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof rea
         describeCall: ({ path, entry }) => (entry === undefined ? path : `${path} : ${entry}`),
         describeResult: (_input, result) => `${String(result.rowCount)} rows`,
         foldCallRecord: lineage === undefined ? undefined : (effect: ScriptFileEffect) => lineage.track(effect.reads ?? []),
-        execute: async ({ path, entry, columns, offset, limit }, ctx): Promise<Result<ReadTableOutput, ToolError>> => {
-            const table = await readTableRows({
-                workspaceFs: deps.workspaceFs,
-                session: ctx.session,
-                path,
-                entry,
-                columns,
-                offset,
-                limit,
-                tooLarge: "an analysis run reads it",
-                signal: ctx.signal,
-            });
-            if (table.isErr()) return refused(table.error);
-            const { rows, totalRows, note } = table.value;
-            const relative = await recordedPath(deps, ctx.session, path);
-            const output = { path: relative, columns: table.value.columns, rowCount: rows.length, totalRows, rows };
-            return ok(withToolCallRecord(note === undefined ? output : { ...output, note }, readEffect(relative, table.value)));
-        },
+        execute: ({ path, entry, columns, offset, limit }, ctx) =>
+            recordingReads(async (onRead): Promise<Result<ReadTableOutput, ToolError>> => {
+                const table = await readTableRows({
+                    workspaceFs: deps.workspaceFs,
+                    session: ctx.session,
+                    path,
+                    entry,
+                    columns,
+                    offset,
+                    limit,
+                    tooLarge: "an analysis run reads it",
+                    onRead,
+                    signal: ctx.signal,
+                });
+                if (table.isErr()) return refused(table.error);
+                const { rows, totalRows, note } = table.value;
+                const output = { path: table.value.path, columns: table.value.columns, rowCount: rows.length, totalRows, rows };
+                return ok(note === undefined ? output : { ...output, note });
+            }),
     });
 }
 
@@ -446,9 +446,9 @@ const ListArchiveOutputSchema = z.object({
     entries: z.array(z.object({ name: z.string(), bytes: z.number() })).readonly(),
 });
 
-type ListArchiveOutput = WithToolCallRecord<{ readonly path: string; readonly entries: readonly ArchiveEntry[] }, ScriptFileEffect>;
+type ListArchiveOutput = { readonly path: string; readonly entries: readonly ArchiveEntry[] };
 
-function createListArchiveTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof listArchiveInput>, ListArchiveOutput> {
+function createListArchiveTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof listArchiveInput>, WithReads<ListArchiveOutput>> {
     const { lineage } = deps;
     return defineTool({
         id: "list_archive",
@@ -462,38 +462,39 @@ function createListArchiveTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof l
         describeCall: ({ path }) => path,
         describeResult: (_input, result) => `${String(result.entries.length)} files`,
         foldCallRecord: lineage === undefined ? undefined : (effect: ScriptFileEffect) => lineage.track(effect.reads ?? []),
-        execute: async ({ path }, ctx): Promise<Result<ListArchiveOutput, ToolError>> => {
-            const kind = archiveKindOf(path);
-            if (kind === undefined) {
-                recordReadRefusal("unsupported_format");
-                return refused(`${path} is not a compressed file that a script opens (zip, tar, tar.gz, gz)`);
-            }
-            const listed = await readAndDecode(
-                {
-                    workspaceFs: deps.workspaceFs,
-                    session: ctx.session,
-                    path,
-                    entry: undefined,
-                    maxBytes: ARCHIVE_READ_CAP_BYTES,
-                    tooLarge: "an analysis run opens it",
-                },
-                ctx.signal,
-                (bytes) => ({ kind: "archive-list", bytes, path, archive: kind }),
-            );
-            if (listed.isErr()) return refused(listed.error);
-            const { file, answer } = listed.value;
-            if (answer.kind === "entry") {
-                const { refusal } = answer;
-                if (refusal.kind === "too_large") {
-                    recordReadRefusal("too_large");
-                    return refused(`${path} decompresses past ${String(ARCHIVE_SCAN_CAP_BYTES / (1024 * 1024))} MiB; an analysis run opens it`);
+        execute: ({ path }, ctx) =>
+            recordingReads(async (onRead): Promise<Result<ListArchiveOutput, ToolError>> => {
+                const kind = archiveKindOf(path);
+                if (kind === undefined) {
+                    recordReadRefusal("unsupported_format");
+                    return refused(`${path} is not a compressed file that a script opens (zip, tar, tar.gz, gz)`);
                 }
-                recordReadRefusal("unparsable");
-                return refused(`${path} did not open${refusal.kind === "unparsable" ? `: ${refusal.detail}` : ""}`);
-            }
-            const relative = await recordedPath(deps, ctx.session, path);
-            return ok(withToolCallRecord({ path: relative, entries: answer.entries }, readEffect(relative, file)));
-        },
+                const listed = await readAndDecode(
+                    {
+                        workspaceFs: deps.workspaceFs,
+                        session: ctx.session,
+                        path,
+                        entry: undefined,
+                        maxBytes: ARCHIVE_READ_CAP_BYTES,
+                        tooLarge: "an analysis run opens it",
+                        onRead,
+                    },
+                    ctx.signal,
+                    (bytes) => ({ kind: "archive-list", bytes, path, archive: kind }),
+                );
+                if (listed.isErr()) return refused(listed.error);
+                const { file, answer } = listed.value;
+                if (answer.kind === "entry") {
+                    const { refusal } = answer;
+                    if (refusal.kind === "too_large") {
+                        recordReadRefusal("too_large");
+                        return refused(`${path} decompresses past ${String(ARCHIVE_SCAN_CAP_BYTES / (1024 * 1024))} MiB; an analysis run opens it`);
+                    }
+                    recordReadRefusal("unparsable");
+                    return refused(`${path} did not open${refusal.kind === "unparsable" ? `: ${refusal.detail}` : ""}`);
+                }
+                return ok({ path: file.path, entries: answer.entries });
+            }),
     });
 }
 
@@ -524,9 +525,9 @@ const ReadPdfOutputSchema = z.object({
     pages: z.array(z.object({ page: z.number(), text: z.string() })).readonly(),
 });
 
-type ReadPdfOutput = WithToolCallRecord<z.infer<typeof ReadPdfOutputSchema>, ScriptFileEffect>;
+type ReadPdfOutput = z.infer<typeof ReadPdfOutputSchema>;
 
-export function createReadPdfTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof readPdfInput>, ReadPdfOutput> {
+export function createReadPdfTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeof readPdfInput>, WithReads<ReadPdfOutput>> {
     const { lineage } = deps;
     return defineTool({
         id: "read_pdf",
@@ -545,43 +546,48 @@ export function createReadPdfTool(deps: ReadScriptToolsDeps): Tool<z.infer<typeo
         describeResult: (_input, result) => `${String(result.pages.length)} of ${String(result.totalPages)} pages`,
         // `run_script` folds the record of a nested call only into a tool that folds records.
         foldCallRecord: lineage === undefined ? undefined : (effect: ScriptFileEffect) => lineage.track(effect.reads ?? []),
-        execute: async ({ path, entry, firstPage, lastPage }, ctx): Promise<Result<ReadPdfOutput, ToolError>> => {
-            const kind = archiveKindOf(path);
-            const name = entry ?? (kind === "gzip" ? gzipEntryName(path) : path);
-            if (!name.toLowerCase().endsWith(".pdf")) {
-                recordReadRefusal("unsupported_format");
-                if (kind !== undefined && kind !== "gzip" && entry === undefined)
-                    return refused(`${path} is a compressed file; list_archive gives its files, and an entry names one`);
-                return refused(`${name} is not a PDF; read_table reads a table, and read_file reads text`);
-            }
-            const first = firstPage ?? 1;
-            const last = Math.min(lastPage ?? first + PDF_PAGES_PER_READ - 1, first + PDF_PAGES_PER_READ - 1);
-            const decoded = await readAndDecode(
-                {
-                    workspaceFs: deps.workspaceFs,
-                    session: ctx.session,
-                    path,
-                    entry,
-                    maxBytes: PDF_READ_CAP_BYTES,
-                    tooLarge: "an analysis run reads it",
-                },
-                ctx.signal,
-                (bytes, file) => ({ kind: "pdf-text", bytes, path, archive: file.archive, first, last }),
-            );
-            if (decoded.isErr()) return refused(decoded.error);
-            const { file, answer } = decoded.value;
-            const { archive } = file;
-            if (answer.kind === "entry")
-                return refused(entryRefusal(path, archive?.entry ?? path, PDF_READ_CAP_BYTES, answer.refusal, "an analysis run reads it"));
-            if (answer.kind === "unreadable") {
-                recordReadRefusal("unparsable");
-                return refused(`${path} did not open as a PDF: a damaged file, or a file with a password`);
-            }
-            const { text } = answer;
-            recordReadBytes(file.size);
-            const relative = await recordedPath(deps, ctx.session, path);
-            return ok(withToolCallRecord({ path: relative, totalPages: text.totalPages, pages: text.pages }, readEffect(relative, file)));
-        },
+        execute: ({ path, entry, firstPage, lastPage }, ctx) =>
+            recordingReads(async (onRead): Promise<Result<ReadPdfOutput, ToolError>> => {
+                const kind = archiveKindOf(path);
+                const name = entry ?? (kind === "gzip" ? gzipEntryName(path) : path);
+                if (!name.toLowerCase().endsWith(".pdf")) {
+                    recordReadRefusal("unsupported_format");
+                    if (kind !== undefined && kind !== "gzip" && entry === undefined)
+                        return refused(`${path} is a compressed file; list_archive gives its files, and an entry names one`);
+                    return refused(`${name} is not a PDF; read_table reads a table, and read_file reads text`);
+                }
+                const first = firstPage ?? 1;
+                const last = Math.min(lastPage ?? first + PDF_PAGES_PER_READ - 1, first + PDF_PAGES_PER_READ - 1);
+                const decoded = await readAndDecode(
+                    {
+                        workspaceFs: deps.workspaceFs,
+                        session: ctx.session,
+                        path,
+                        entry,
+                        maxBytes: PDF_READ_CAP_BYTES,
+                        tooLarge: "an analysis run reads it",
+                        onRead,
+                    },
+                    ctx.signal,
+                    (bytes, file) => ({ kind: "pdf-text", bytes, path, archive: file.archive, first, last }),
+                );
+                if (decoded.isErr()) return refused(decoded.error);
+                const { file, answer } = decoded.value;
+                const { archive } = file;
+                if (answer.kind === "entry")
+                    return refused(entryRefusal(path, archive?.entry ?? path, PDF_READ_CAP_BYTES, answer.refusal, "an analysis run reads it"));
+                if (answer.kind === "unreadable") {
+                    recordReadRefusal("unparsable");
+                    return refused(`${path} did not open as a PDF: a damaged file, or a file with a password`);
+                }
+                const { text } = answer;
+                recordReadBytes(file.size);
+                const spans = text.pages.length === 0 ? [] : [[first, first + text.pages.length - 1] as const];
+                const { hash, size, read } = file;
+                // The pages of an entry are no part of the compressed file.
+                if (archive === undefined) onRead({ path: file.path, hash, size, read: read && { ...read, part: { ranges: { unit: "pages", spans } } } });
+                return ok({ path: file.path, totalPages: text.totalPages, pages: text.pages });
+            }),
     });
 }
 

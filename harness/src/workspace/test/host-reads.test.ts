@@ -10,6 +10,7 @@ import type { AgentSession } from "../../auth/types.js";
 import { errorMessageOf } from "../../lib/thrown.js";
 import type { Querier } from "../../state/db.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
+import { readsOfCall } from "../../tools/lib/call-reads.js";
 import { makeToolContext } from "../../tools/__fixtures__/tool-context.js";
 import { createFileStatTool } from "../../tools/workspace/file-stat.js";
 import { createGrepTool } from "../../tools/workspace/grep.js";
@@ -115,7 +116,16 @@ describe("the read tools", () => {
         const fromDisk = await resultsOver(over(disk));
         expect(fromDisk[6]._unsafeUnwrap()).toMatchObject({ content: "x,1\nlast,2" });
 
-        expect(await resultsOver(over(stored))).toEqual(fromDisk);
+        /** What the agent gets, and the reads for the log. Each host has its own versions. */
+        const comparable = (results: typeof fromDisk) =>
+            results.map((result) => {
+                const output = result._unsafeUnwrap();
+                const reads = readsOfCall(output).map(({ path, read }) => ({ path, size: read?.size, part: read?.part }));
+                return { output: JSON.stringify(output), reads };
+            });
+        const compared = comparable(await resultsOver(over(stored)));
+        expect(compared).toEqual(comparable(fromDisk));
+        expect(compared.map(({ reads }) => reads.length)).toEqual([0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 2, 2]);
         expect(fromDisk.map((result) => result._unsafeUnwrap().status)).toEqual([
             "ok",
             "ok",

@@ -15,7 +15,8 @@ import { ReadSampleSchema, type ReadSample } from "../../contracts/read-sample.j
 import { MAX_VIEW_FILTERS, RowConditionSchema, type RowCondition } from "../../contracts/view.js";
 import { allWithConcurrency } from "../../lib/async-utils.js";
 import type { DataReaderFilter } from "../../workspace/data-reader.js";
-import { defineTool, type Tool, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
+import { defineTool, type Tool, type ToolContext, type ToolError } from "../define-tool.js";
+import { recordingReads } from "../lib/call-reads.js";
 import {
     allParts,
     answerAboutFiles,
@@ -30,13 +31,14 @@ import {
     refusal,
     WRONG_ANSWER,
     type AskFile,
+    type DataReaderCallDeps,
     type DataReaderToolDeps,
     type DataReaderToolOpts,
     type Failure,
     type Refusal,
     type RefusedReads,
 } from "./data-reader-tool.js";
-import type { ScriptFileEffect } from "./file-tools.js";
+import type { WithReads } from "./file-tools.js";
 
 const MAX_MEASURES = 50;
 /** The conditions of a view, and its selection as one more. */
@@ -366,7 +368,7 @@ const notRead = (failure: Failure): Result<CellGroupsCheck, Failure> =>
     failure.type === "unsupported" ? ok({ status: "not_read", detail: REFUSED.unsupported }) : err(failure);
 
 export async function checkCellGroups(
-    deps: DataReaderToolDeps,
+    deps: DataReaderCallDeps,
     ctx: Pick<ToolContext, "session" | "signal">,
     { path, place: { column, values } }: { readonly path: string; readonly place: CellGroupsPlace },
 ): Promise<Result<CellGroupsCheck, ToolError>> {
@@ -406,7 +408,7 @@ export async function checkCellGroups(
 export function createMeasureRowsTool(
     deps: DataReaderToolDeps,
     opts: DataReaderToolOpts = DEFAULT_DATA_READER_TOOL_OPTS,
-): Tool<z.infer<typeof measureRowsInput>, WithToolCallRecord<MeasureRowsOutput, ScriptFileEffect>> {
+): Tool<z.infer<typeof measureRowsInput>, WithReads<MeasureRowsOutput>> {
     return defineTool({
         id: "measure_rows",
         concurrent: true,
@@ -428,12 +430,14 @@ export function createMeasureRowsTool(
         describeResult: (_input, { matching, rows }) => `${matching.toLocaleString("en-US")} of ${rows.toLocaleString("en-US")} rows`,
         execute: ({ path, table, by = null, measures = [], filters = [] }, ctx) => {
             const question: Question = { by, measures: [...new Set(measures)], filters };
-            return answerAboutFiles(deps, opts, ctx, {
-                path,
-                refused: REFUSED,
-                findFiles: () => findRows(deps, ctx.session, path),
-                answerOf: async (ask, files) => (await answerOf(ask, question, table)).map((answer) => ({ ...datasetOf(files), ...answer })),
-            });
+            return recordingReads((onRead) =>
+                answerAboutFiles({ ...deps, onRead }, opts, ctx, {
+                    path,
+                    refused: REFUSED,
+                    findFiles: () => findRows(deps, ctx.session, path),
+                    answerOf: async (ask, files) => (await answerOf(ask, question, table)).map((answer) => ({ ...datasetOf(files), ...answer })),
+                }),
+            );
         },
     });
 }

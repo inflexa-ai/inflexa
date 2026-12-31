@@ -15,6 +15,7 @@ import { createCapturingLogger } from "../../__tests__/setup/logger.js";
 import { forSubAgent } from "../../auth/types.js";
 import { AccessRefused, CredentialRefused, HostOutage } from "../../catalog/sign-in.js";
 import { parseUnknownRecord } from "../../lib/unknown-containers.js";
+import type { TurnFiles } from "../../execution/turn-files.js";
 import { isInterruptedMessage } from "../../memory/ai-sdk-message-storage.js";
 import { NOT_RUN_TOOL_RESULT, STOPPED_TOOL_RESULT } from "../../memory/tool-call-integrity.js";
 import { createAiSdkProvider } from "../../providers/ai-sdk.js";
@@ -1865,4 +1866,44 @@ describe("the call records of a cut reply", () => {
         expect(await run()).toBeInstanceOf(DBOSErrors.DBOSWorkflowCancelledError);
         expect(folded).toEqual([]);
     });
+});
+
+it("a call gives its result after `turnFiles` kept its reads, and a call that starts a workflow asks nothing", async () => {
+    const order: string[] = [];
+    const turnFiles: TurnFiles = {
+        ofCall: async (_ctx, tool, execute) => {
+            const result = await execute();
+            await sleep(5);
+            order.push(`kept ${tool}`);
+            return result;
+        },
+        ofScript: () => Promise.reject(new Error("no script is under test")),
+    };
+    const toolOf = (id: string, startsWorkflow: boolean): Tool =>
+        defineTool({
+            id,
+            description: "A tool of the test.",
+            inputSchema: z.object({}),
+            concurrent: true,
+            startsWorkflow,
+            view: "none",
+            describeCall: "none",
+            execute: () => {
+                order.push(id);
+                return Promise.resolve(ok({}));
+            },
+        });
+    const { provider } = scriptedModel([callTools(toolCall("c1", "reads", {})), callTools(toolCall("c2", "starts", {})), reply([text("done")])]);
+
+    await runLoop(agentWith([toolOf("reads", false), toolOf("starts", true)]), [], makeSession(), {
+        provider,
+        signal: new AbortController().signal,
+        emit: (event) => {
+            if (event.type === "tool-finished") order.push(`end ${event.name}`);
+        },
+        turnInput: [{ role: "user", content: "Go." }],
+        turnFiles,
+    });
+
+    expect(order).toEqual(["reads", "kept reads", "end reads", "starts", "end starts"]);
 });

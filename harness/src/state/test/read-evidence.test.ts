@@ -1,6 +1,6 @@
 /** The evidence of a read: the output that names a file, and whether its step ended before the reader started. */
 
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, setDefaultTimeout, setSystemTime } from "bun:test";
 import type { Pool } from "pg";
 
 import { countingQuerier } from "../../__tests__/setup/counting-querier.js";
@@ -11,7 +11,7 @@ import { SYNTHESIS_STEP_ID } from "../../workspace/paths.js";
 import { seedDataset, seedSessionItem, seedStepItem } from "../__fixtures__/items.js";
 import { ITEM_PAGE_ROWS } from "../file-rows.js";
 import { recordStoredFiles, upsertSynthesisOutput } from "../outputs.js";
-import { queryReadEvidence, type ReadEvidence } from "../read-evidence.js";
+import { type EvidenceReader, queryReadEvidence, queryReadStart, type ReadEvidence } from "../read-evidence.js";
 import { insertRun, queryRun } from "../runs.js";
 import { clearIdleMachine, releaseLease, requestLease, tryGrant } from "../sandbox-leases.js";
 import { insertStepExecution, seedStepExecutions, updateStepExecution, type UpdateStepExecutionInput } from "../step-executions.js";
@@ -90,7 +90,7 @@ async function seedSynthesis(runId: string): Promise<void> {
     (await upsertSynthesisOutput(pool, { kind: "analysis", analysisId: "a1", projectId: "p1" }, output))._unsafeUnwrap();
 }
 
-async function read(places: readonly (readonly [analysisId: string, path: string])[], reader = READER): Promise<ReadEvidence[]> {
+async function read(places: readonly (readonly [analysisId: string, path: string])[], reader: EvidenceReader = READER): Promise<ReadEvidence[]> {
     return (
         await queryReadEvidence(
             pool,
@@ -100,18 +100,31 @@ async function read(places: readonly (readonly [analysisId: string, path: string
     )._unsafeUnwrap();
 }
 
+/** A reader with no row, from a database whose clock stands at {@link START}. */
+async function readerAtStart(): Promise<EvidenceReader> {
+    const stopped = { query: () => pool.query("SELECT $1::text AS start", [START]) };
+    return { startedAt: (await queryReadStart(stopped))._unsafeUnwrap() };
+}
+
 async function outputOf(path: string, analysisId = "a1"): Promise<ReadEvidence["output"]> {
     return presentFirst(await read([[analysisId, path]])).output;
 }
 
 /** `undefined` when no output names the file. */
-async function isLast(path = FILE, analysisId = "a1", reader = READER): Promise<boolean | undefined> {
+async function isLastFor(reader: EvidenceReader, path = FILE, analysisId = "a1"): Promise<boolean | undefined> {
     return presentFirst(await read([[analysisId, path]], reader)).output?.isLast;
 }
 
-describe("the end of the step that wrote an output", () => {
+describe.each<readonly [name: string, readerOf: () => EvidenceReader | Promise<EvidenceReader>]>([
+    ["a step", () => READER],
+    ["a time", readerAtStart],
+])("the end of the step that wrote an output, for a reader that is %s,", (_name, readerOf) => {
+    let reader: EvidenceReader;
+    const isLast = (path?: string, analysisId?: string): Promise<boolean | undefined> => isLastFor(reader, path, analysisId);
+
     beforeEach(async () => {
-        await startStep(READER.runId, READER.stepId, START);
+        reader = await readerOf();
+        if ("stepId" in reader) await startStep(reader.runId, reader.stepId, START);
         await seedStepItem(pool, "a1", FILE);
     });
 
@@ -187,15 +200,11 @@ describe("the end of the step that wrote an output", () => {
         expect(await isLast("runs/r1/synthesis.json")).toBe(true);
     });
 
-    it("needs the row of the step, the row of the reader, and the start of the reader", async () => {
+    it("needs the row of the step", async () => {
         expect(await isLast()).toBe(false);
 
         await endStep("r1", "s1", BEFORE);
-        expect(await isLast(FILE, "a1", { runId: READER.runId, stepId: "s1" })).toBe(false);
-
-        await startRun("r-seeded");
-        (await seedStepExecutions(pool, [{ runId: "r-seeded", stepId: "reader", analysisId: "a1", wave: 0, agentId: "x" }]))._unsafeUnwrap();
-        expect(await isLast(FILE, "a1", { runId: "r-seeded", stepId: "reader" })).toBe(false);
+        expect(await isLast()).toBe(true);
     });
 
     it("is the end of the synthesis for a file of the run folder itself", async () => {
@@ -236,6 +245,110 @@ describe("the end of the step that wrote an output", () => {
             await seedSessionItem(pool, "a1", path, "r1");
             expect([path, await isLast(path)]).toEqual([path, false]);
         }
+    });
+});
+
+describe("the start of a reader", () => {
+    const start = async (): Promise<EvidenceReader> => ({ startedAt: (await queryReadStart(pool))._unsafeUnwrap() });
+    /** The times of the tables have milliseconds, thus two facts of one millisecond have no order. */
+    const nextMillisecond = (): Promise<unknown> => pool.query("SELECT pg_sleep(0.002)");
+
+    async function runStep(status: UpdateStepExecutionInput["status"]): Promise<void> {
+        await startRun("r1");
+        const childWorkflowId = workflowOf("r1", "s1");
+        (await insertStepExecution(pool, { runId: "r1", stepId: "s1", analysisId: "a1", wave: 0, agentId: "x", childWorkflowId }))._unsafeUnwrap();
+        if (status !== "running") (await updateStepExecution(pool, "r1", "s1", { status }))._unsafeUnwrap();
+        await nextMillisecond();
+    }
+
+    beforeEach(async () => {
+        await seedStepItem(pool, "a1", FILE);
+    });
+
+    afterEach(() => {
+        setSystemTime();
+    });
+
+    it("is of the row of a step that started, else no end comes before it", async () => {
+        await endStep("r1", "s1", BEFORE);
+        expect(await isLastFor({ runId: READER.runId, stepId: "s1" })).toBe(false);
+
+        await startRun("r-seeded");
+        (await seedStepExecutions(pool, [{ runId: "r-seeded", stepId: "reader", analysisId: "a1", wave: 0, agentId: "x" }]))._unsafeUnwrap();
+        expect(await isLastFor({ runId: "r-seeded", stepId: "reader" })).toBe(false);
+    });
+
+    it.each([
+        ["with the time of the database", 0],
+        ["ahead of the database", 3_600_000],
+        ["behind the database", -3_600_000],
+    ])("is before the end of a step that ended after the question, with a clock of the host %s", async (_name, skewMs) => {
+        if (skewMs !== 0) setSystemTime(new Date(Date.now() + skewMs));
+        await runStep("running");
+        const during = await start();
+        await nextMillisecond();
+        expect(await isLastFor(during)).toBe(false);
+
+        (await updateStepExecution(pool, "r1", "s1", { status: "completed" }))._unsafeUnwrap();
+        await nextMillisecond();
+        expect(await isLastFor(during)).toBe(false);
+        expect(await isLastFor(await start())).toBe(true);
+    });
+
+    it("is before the release of the lease of a canceled step, also when the release comes before the question for the evidence", async () => {
+        await runStep("canceled");
+        await openLease("l-1", workflowOf("r1", "s1"));
+        (await tryGrant(pool, "l-1", undefined))._unsafeUnwrap();
+        const during = await start();
+        expect(await isLastFor(during)).toBe(false);
+
+        await nextMillisecond();
+        (await releaseLease(pool, "l-1"))._unsafeUnwrap();
+        expect(await isLastFor(during)).toBe(false);
+        await nextMillisecond();
+        expect(await isLastFor(await start())).toBe(true);
+    });
+
+    it("is after the end of a failed step with no lease", async () => {
+        await runStep("failed");
+
+        expect(await isLastFor(await start())).toBe(true);
+    });
+
+    it("has no part of a millisecond, because the end of a step has none", async () => {
+        const { rows } = await pool.query("SELECT $1::timestamptz = date_trunc('milliseconds', $1::timestamptz) AS is_whole", [
+            (await queryReadStart(pool))._unsafeUnwrap(),
+        ]);
+
+        expect(rows).toEqual([{ is_whole: true }]);
+    });
+
+    it("has one form, whatever the settings of the session say", async () => {
+        const client = await pool.connect();
+        try {
+            await client.query("SET DateStyle = 'SQL, DMY'; SET TimeZone = 'Asia/Tokyo'");
+            const startedAt = (await queryReadStart(client))._unsafeUnwrap();
+            const { rows } = await client.query("SELECT clock_timestamp() - $1::timestamptz BETWEEN interval '0' AND interval '1 minute' AS is_now", [
+                startedAt,
+            ]);
+
+            expect(new Date(startedAt).toISOString()).toBe(startedAt);
+            expect(rows).toEqual([{ is_now: true }]);
+        } finally {
+            client.release(true);
+        }
+    });
+
+    it("is no text of the clock of the host", () => {
+        // @ts-expect-error -- a start that did not come from the database does not compile.
+        const reader: EvidenceReader = { startedAt: START };
+        expect(reader).toHaveProperty("startedAt", START);
+    });
+
+    it("is an err after a failure of the driver", async () => {
+        const broken = { query: () => Promise.reject(new Error("down")) };
+
+        expect((await queryReadStart(broken))._unsafeUnwrapErr()).toMatchObject({ type: "query_failed", op: "readEvidence.start" });
     });
 });
 
@@ -338,16 +451,21 @@ describe("the statements of the evidence", () => {
 
         for (const statistics of ["none", "all"]) {
             if (statistics === "all") await pool.query("ANALYZE cortex_step_executions, cortex_outputs, cortex_sandbox_leases");
-            const { querier, statements } = planRecording(pool);
-            const answers = (await queryReadEvidence(querier, READER, places))._unsafeUnwrap();
-            const { plan } = presentFirst(statements);
+            for (const [name, reader, rowsOfReader] of [
+                ["a step", READER, 1],
+                ["a time", await readerAtStart(), 0],
+            ] as const) {
+                const { querier, statements } = planRecording(pool);
+                const answers = (await queryReadEvidence(querier, reader, places))._unsafeUnwrap();
+                const { plan } = presentFirst(statements);
 
-            expect(answers.filter(({ output }) => output?.isLast === true)).toHaveLength(ITEM_PAGE_ROWS);
-            expect([statistics, rowsRead(plan, "cortex_step_executions")]).toEqual([statistics, ITEM_PAGE_ROWS + 1]);
-            expect([statistics, rowsRead(plan, "cortex_outputs")]).toEqual([statistics, ITEM_PAGE_ROWS]);
-            expect([statistics, rowsRead(plan, "cortex_sandbox_leases")]).toEqual([statistics, ITEM_PAGE_ROWS]);
-            // A read of the key takes at most 4 buffers, and a file with an output of its own needs no read of its folders.
-            expect(workOf(statements).buffers).toBeLessThan(12 * ITEM_PAGE_ROWS);
+                expect(answers.filter(({ output }) => output?.isLast === true)).toHaveLength(ITEM_PAGE_ROWS);
+                expect([statistics, name, rowsRead(plan, "cortex_step_executions")]).toEqual([statistics, name, ITEM_PAGE_ROWS + rowsOfReader]);
+                expect([statistics, name, rowsRead(plan, "cortex_outputs")]).toEqual([statistics, name, ITEM_PAGE_ROWS]);
+                expect([statistics, name, rowsRead(plan, "cortex_sandbox_leases")]).toEqual([statistics, name, ITEM_PAGE_ROWS]);
+                // A read of the key takes at most 4 buffers, and a file with an output of its own needs no read of its folders.
+                expect(workOf(statements).buffers).toBeLessThan(12 * ITEM_PAGE_ROWS);
+            }
         }
     });
 

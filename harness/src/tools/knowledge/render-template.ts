@@ -12,6 +12,7 @@ import type { CustomTemplateVersion } from "../../catalog/templates.js";
 import { importRefusalMessage, parseCustomizationItem, type ImportFiles, type ImportGap, type ImportRefusal } from "../../contracts/customization-import.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { defineTool, type Tool, type ToolError } from "../define-tool.js";
+import { recordingReads } from "../lib/call-reads.js";
 import { readWorkspaceItem } from "../lib/workspace-item.js";
 import { viewCode } from "../tool-view.js";
 import type { KnowledgeRejected, RenderResponse } from "./client.js";
@@ -100,10 +101,11 @@ export function createRenderTemplateTool(fs: WorkspaceFilesystem): Tool<z.infer<
         },
         describeCall: (input) => input.path,
         describeResult: (_input, result) => result.status,
-        execute: async ({ path, slots }, ctx): Promise<Result<RenderTemplateOutput, ToolError>> => {
-            const files = await readWorkspaceItem(fs, ctx.session, "template", path);
-            if (files.isErr()) return err(files.error);
-            return ok(outputOf(renderTemplateFiles(files.value, slots ?? {})));
-        },
+        execute: ({ path, slots }, ctx) =>
+            recordingReads(async (onRead): Promise<Result<RenderTemplateOutput, ToolError>> => {
+                const files = await readWorkspaceItem(fs, ctx.session, "template", path, onRead);
+                if (files.isErr()) return err(files.error);
+                return ok(outputOf(renderTemplateFiles(files.value, slots ?? {})));
+            }),
     });
 }

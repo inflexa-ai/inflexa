@@ -2,8 +2,9 @@
  * A host that boots with a provenance log, and shuts down at a byte of stdin. It launches the run `PROV_RUN_ID` of the plan
  * `PROV_PLAN_ID`, when the two are set. It says each entry that its log gets. Its database refuses each fact whose id contains
  * `PROV_REFUSED_FACT`. With `PROV_WORKSPACE`, the agent of a step writes one file below that folder, and the step completes.
- * With `PROV_CHAT`, a person opens one turn after the other, and the chat makes the call of each turn. `PROV_LOG=away`: the log
- * gives no answer, thus each fact stays in the table. `PROV_LOG=none`: the host has no log.
+ * With `PROV_CHAT`, a person opens one turn after the other, and the chat makes the call of each turn. With `PROV_READ`, each agent
+ * outside a step reads that file one time, when its turn has no other call. `PROV_LOG=away`: the log gives no answer, thus each fact
+ * stays in the table. `PROV_LOG=none`: the host has no log.
  */
 
 import { randomUUID } from "node:crypto";
@@ -26,7 +27,9 @@ import { createDbosRunLauncher } from "../../execution/dbos-run-launcher.js";
 import { createNoopArtifactRegistry } from "../../execution/noop-artifact-registry.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
 import { insertProvEvents } from "../../state/prov-events.js";
-import { callTools, reply, scriptedModel, text, toolCall } from "../../testing.js";
+import { callTools, reply, scriptedModel, type ScriptStep, text, toolCall } from "../../testing.js";
+import { diskReads } from "../../workspace/__fixtures__/read-access.js";
+import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import type { ConversationAssemblyDeps, CoreWorkflowDeps } from "../assemble.js";
 import { bootHarness } from "../boot.js";
@@ -34,7 +37,7 @@ import { constructionSandbox, constructionWorkflows, conversationDeps } from "./
 import { QUIET_LOOK } from "../../tasks/__fixtures__/look-ports.js";
 
 const { DB_PG_HOST = "", DB_PG_PORT = "", DB_PG_USER = "", DB_PG_PASSWORD = "", DB_PG_NAME = "" } = process.env;
-const { PROV_ANALYSIS_ID = "", PROV_PLAN_ID, PROV_RUN_ID, PROV_REFUSED_FACT, PROV_WORKSPACE, PROV_CHAT, PROV_LOG } = process.env;
+const { PROV_ANALYSIS_ID = "", PROV_PLAN_ID, PROV_RUN_ID, PROV_REFUSED_FACT, PROV_WORKSPACE, PROV_CHAT, PROV_READ, PROV_LOG } = process.env;
 const pool = new Pool({ host: DB_PG_HOST, port: Number(DB_PG_PORT), user: DB_PG_USER, password: DB_PG_PASSWORD, database: DB_PG_NAME });
 const say = (line: string): void => void process.stdout.write(`${line}\n`);
 if (PROV_REFUSED_FACT !== undefined) {
@@ -93,14 +96,22 @@ const person = {
     auth: makeLocalAuth(),
 } as const;
 
+const done = reply([text("done")]);
+const answer: ScriptStep = ({ prompt }) =>
+    PROV_READ === undefined || JSON.stringify(prompt).includes('"toolCallId":"read"') ? done : callTools(toolCall("read", "read_file", { path: PROV_READ }));
+/** The replies for an agent that no call of `PROV_CHAT` names, and for the turns that no person opened. */
+const spare = Array.from({ length: 20 }, () => answer);
+
 function chatDeps(): Partial<ConversationAssemblyDeps> {
     if (PROV_CHAT === undefined) return {};
-    const done = reply([text("done")]);
-    const script = turns.flatMap(({ call }) => (call === undefined ? [done] : [callTools(toolCall("c1", call.tool, call.input)), done]));
+    const script = turns.flatMap(({ call }) =>
+        call === undefined ? [answer, ...(PROV_READ === undefined ? [] : [answer])] : [callTools(toolCall("c1", call.tool, call.input)), answer],
+    );
+    const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(PROV_WORKSPACE ?? "");
     return {
-        // The spare replies are for a sub-agent, and for the turns that no person opened.
-        provider: scriptedModel([...script, ...Array.from({ length: 20 }, () => done)]).provider,
-        resolveWorkspaceRoot: () => Promise.resolve(PROV_WORKSPACE ?? ""),
+        provider: scriptedModel([...script, ...spare]).provider,
+        resolveWorkspaceRoot,
+        workspaceFs: createWorkspaceFilesystem(diskReads({ resolveWorkspaceRoot, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) })),
     };
 }
 
@@ -115,7 +126,11 @@ const { runtime, shutdown } = await bootHarness({
         workflows: {
             ...workflows,
             sandboxStep: { ...workflows.sandboxStep, pool, ...writesOneFile(PROV_WORKSPACE) },
-            buildExecuteAnalysis: (sandboxStep) => ({ ...workflows.buildExecuteAnalysis(sandboxStep), pool, sandboxStepCallable: sandboxStep }),
+            buildExecuteAnalysis: (sandboxStep) => {
+                const built = workflows.buildExecuteAnalysis(sandboxStep);
+                const provider = PROV_READ === undefined ? built.provider : scriptedModel(spare).provider;
+                return { ...built, provider, pool, sandboxStepCallable: sandboxStep };
+            },
         },
         sandbox: constructionSandbox(),
         catalogs: singleCatalog(createInMemoryCatalog()),

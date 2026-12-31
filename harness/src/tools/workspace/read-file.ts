@@ -13,7 +13,7 @@ import { z } from "zod";
 
 import { defineTool, withToolCallRecord, type Tool, type ToolError, type WithToolCallRecord } from "../define-tool.js";
 import { unwrapOrThrow } from "../../lib/result.js";
-import type { WorkspaceReadLineage, WorkspaceReadRecord } from "../../provenance/workspace-reads.js";
+import { type WorkspaceReadLineage, workspaceReadOf, type WorkspaceReadRecord } from "../../provenance/workspace-reads.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { FromAnalysis } from "../../workspace/read-access.js";
 
@@ -87,16 +87,15 @@ const ReadFileInputSchema = z.object({
 
 type ReadFileToolOutput = ReadFileOutput | WithToolCallRecord<ReadFileOutput, WorkspaceReadRecord>;
 
-/** `lineage` records each read that gave text to the agent in the lineage of a step. */
+/** `lineage` takes each read that gave text to the agent into the lineage of a step. */
 export function createReadFileTool(
     fs: WorkspaceFilesystem,
     workingDir?: string,
     lineage?: WorkspaceReadLineage,
 ): Tool<z.infer<typeof ReadFileInputSchema>, ReadFileToolOutput> {
-    /** The output, with the read of `path` as its call record when a lineage records it. */
-    function withRead(output: ReadFileOutput, file: Parameters<WorkspaceReadLineage["readOf"]>[0], wholeFile: Buffer | null): ReadFileToolOutput {
-        const read = lineage?.readOf(file, wholeFile);
-        return read === undefined ? output : withToolCallRecord(output, { reads: [read] });
+    /** The output, with the read of the file as its call record. */
+    function withRead(output: ReadFileOutput, file: Parameters<typeof workspaceReadOf>[0], isWhole: boolean): ReadFileToolOutput {
+        return withToolCallRecord(output, { reads: [workspaceReadOf(file, isWhole)] });
     }
 
     return defineTool({
@@ -155,7 +154,7 @@ export function createReadFileTool(
                             { status: "ok" as const, path, mode, content: result.content.toString("utf8"), fromAnalysis: result.target.fromAnalysis },
                             result,
                             // A line window is a part of the file, even when the window holds each line.
-                            mode === "full" ? result.content : null,
+                            mode === "full",
                         ),
                     );
                 case "truncated":
@@ -172,7 +171,7 @@ export function createReadFileTool(
                                 fromAnalysis: result.target.fromAnalysis,
                             },
                             result,
-                            null,
+                            false,
                         ),
                     );
                 case "not_found":

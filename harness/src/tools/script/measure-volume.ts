@@ -12,9 +12,11 @@ import type { AgentSession } from "../../auth/types.js";
 import { isSliceName, slicesOf } from "../../contracts/dataset-slices.js";
 import { MAX_REGION_CORNERS, MIN_REGION_CORNERS, RegionPointSchema, VOLUME_PLANES, type RegionPoint } from "../../contracts/file-regions.js";
 import { unwrapOrThrow } from "../../lib/result.js";
+import { readPathOf } from "../../provenance/workspace-reads.js";
 import { MAX_DATA_READER_FILES } from "../../workspace/data-reader.js";
 import type { ReadableFile, ReadAccess } from "../../workspace/read-access.js";
-import { defineTool, type Tool, type WithToolCallRecord } from "../define-tool.js";
+import { defineTool, type Tool } from "../define-tool.js";
+import { recordingReads } from "../lib/call-reads.js";
 import {
     answerAboutFiles,
     answerList,
@@ -22,7 +24,6 @@ import {
     DEFAULT_DATA_READER_TOOL_OPTS,
     filesIn,
     findOneFile,
-    pathOf,
     refusal,
     type AskedFiles,
     type AskFile,
@@ -31,7 +32,7 @@ import {
     type Failure,
     type RefusedReads,
 } from "./data-reader-tool.js";
-import type { ScriptFileEffect } from "./file-tools.js";
+import type { WithReads } from "./file-tools.js";
 
 const MAX_LABELS = 500;
 const MAX_LABEL = 65_535;
@@ -214,7 +215,7 @@ async function answerOf(ask: AskFile, files: AskedFiles, question: Question): Pr
         size,
         voxelMm: voxel,
         unit,
-        mask: marks === undefined ? null : { path: pathOf(marks), version: marks.version, voxelMm: maskVoxel, isSameGrid },
+        mask: marks === undefined ? null : { path: readPathOf(marks.target), version: marks.version, voxelMm: maskVoxel, isSameGrid },
         found: hasPart ? found : null,
         parts: parts.map(({ label, volume, box, middle, ...one }) => ({
             label: mask === undefined ? null : label,
@@ -239,7 +240,7 @@ const REFUSED: RefusedReads = {
 export function createMeasureVolumeTool(
     deps: DataReaderToolDeps,
     opts: DataReaderToolOpts = DEFAULT_DATA_READER_TOOL_OPTS,
-): Tool<z.input<typeof measureVolumeInput>, WithToolCallRecord<MeasureVolumeOutput, ScriptFileEffect>> {
+): Tool<z.input<typeof measureVolumeInput>, WithReads<MeasureVolumeOutput>> {
     return defineTool({
         id: "measure_volume",
         concurrent: true,
@@ -260,17 +261,19 @@ export function createMeasureVolumeTool(
         execute: async ({ path, ...question }, ctx) => {
             if (question.mask !== undefined && question.region !== undefined)
                 return err({ error: `${path}: give a \`mask\` or a \`region\`, and not both`, retryable: false });
-            return answerAboutFiles(deps, opts, ctx, {
-                path,
-                refused: REFUSED,
-                findFiles: () => filesOfScan(deps, ctx.session, path, question.mask),
-                answerOf: async (ask, files) => {
-                    const answer = await answerOf(ask, files, question);
-                    if (answer.isErr() || answer.value.size[2] > 1) return answer;
-                    const folder = await isPartOfSeries(deps, ctx.session, files[0]);
-                    return folder === undefined ? answer : err(refusal(`this is one slice of a series; give the folder of the series, ${folder}`));
-                },
-            });
+            return recordingReads((onRead) =>
+                answerAboutFiles({ ...deps, onRead }, opts, ctx, {
+                    path,
+                    refused: REFUSED,
+                    findFiles: () => filesOfScan(deps, ctx.session, path, question.mask),
+                    answerOf: async (ask, files) => {
+                        const answer = await answerOf(ask, files, question);
+                        if (answer.isErr() || answer.value.size[2] > 1) return answer;
+                        const folder = await isPartOfSeries(deps, ctx.session, files[0]);
+                        return folder === undefined ? answer : err(refusal(`this is one slice of a series; give the folder of the series, ${folder}`));
+                    },
+                }),
+            );
         },
     });
 }

@@ -17,8 +17,10 @@
 import { ResultAsync } from "neverthrow";
 
 import type { AgentSession } from "../auth/types.js";
+import { computeSha256 } from "../lib/fs-helpers.js";
 import type { FsError } from "../lib/fs-result.js";
 import { splitLines } from "../lib/text.js";
+import type { ReadPart } from "../provenance/workspace-reads.js";
 import {
     createReadAccess,
     type ListOptions,
@@ -41,11 +43,27 @@ type NoBytes =
 
 /**
  * `target` names the root of the read, its canonical path, and the marker of a file of another analysis. `version` is the version of the read bytes.
- * `size` is the size of the whole file, also when `content` is a window of its lines.
+ * `size` is the size of the whole file, also when `content` is a window of its lines. `part` says which bytes of the disk `content` comes
+ * from: the text of a window has other line ends.
  */
 export type ReadFileResult =
-    | { readonly kind: "ok"; readonly content: Buffer; readonly truncated: false; readonly target: ReadTarget; readonly version: string; readonly size: number }
-    | { readonly kind: "truncated"; readonly content: Buffer; readonly size: number; readonly target: ReadTarget; readonly version: string }
+    | {
+          readonly kind: "ok";
+          readonly content: Buffer;
+          readonly truncated: false;
+          readonly target: ReadTarget;
+          readonly version: string;
+          readonly size: number;
+          readonly part: ReadPart;
+      }
+    | {
+          readonly kind: "truncated";
+          readonly content: Buffer;
+          readonly size: number;
+          readonly target: ReadTarget;
+          readonly version: string;
+          readonly part: ReadPart;
+      }
     | NoBytes;
 
 /** `target` is absent for `/project`. */
@@ -111,8 +129,8 @@ export function createWorkspaceFilesystem(deps: ReadAccessDeps): WorkspaceFilesy
 // ── Helpers ───────────────────────────────────────────────────────────────
 
 type FileContent =
-    | { readonly kind: "ok"; readonly content: Buffer; readonly truncated: false; readonly size: number }
-    | { readonly kind: "truncated"; readonly content: Buffer; readonly size: number };
+    | { readonly kind: "ok"; readonly content: Buffer; readonly truncated: false; readonly size: number; readonly part: ReadPart }
+    | { readonly kind: "truncated"; readonly content: Buffer; readonly size: number; readonly part: ReadPart };
 
 type LineWindow = { readonly maxBytes?: number; readonly headLines?: number; readonly tailLines?: number };
 
@@ -125,8 +143,29 @@ async function contentOf(open: OpenFile, { maxBytes, headLines, tailLines }: Lin
     const { size } = open.file;
     if (headLines !== undefined) return headOf(open, headLines, Math.min(size, maxBytes ?? size));
     if (tailLines !== undefined) return tailOf(open, tailLines, Math.min(size, maxBytes ?? size));
-    if (maxBytes !== undefined && size > maxBytes) return { kind: "truncated", content: await open.bytes(0, maxBytes), size };
-    return { kind: "ok", content: await open.bytes(0, size), truncated: false, size };
+    if (maxBytes !== undefined && size > maxBytes) {
+        const content = await open.bytes(0, maxBytes);
+        return { kind: "truncated", content, size, part: readPartOf(content, 0, size) };
+    }
+    const content = await open.bytes(0, size);
+    return { kind: "ok", content, truncated: false, size, part: readPartOf(content, 0, size) };
+}
+
+/** What a read of `bytes` from the offset `from` of a file of `size` bytes got. A read of no byte of a file has no range. */
+export function readPartOf(bytes: Buffer, from: number, size: number): ReadPart {
+    if (bytes.length === size) return { digest: computeSha256(bytes) };
+    return bytes.length === 0 ? {} : { ranges: { unit: "bytes", spans: [[from, from + bytes.length - 1]] }, digest: computeSha256(bytes) };
+}
+
+/** The offset after the line end number `count`, or the length when the bytes hold fewer. */
+function endOfLine(bytes: Buffer, count: number): number {
+    let end = 0;
+    for (let line = 0; line < count; line++) {
+        const at = bytes.indexOf(NEWLINE, end);
+        if (at < 0) return bytes.length;
+        end = at + 1;
+    }
+    return end;
 }
 
 function countNewlines(bytes: Uint8Array): number {
@@ -147,12 +186,14 @@ async function headOf(open: OpenFile, headLines: number, cap: number): Promise<F
         read += part.length;
         ends += countNewlines(part);
     }
-    const lines = splitLines(Buffer.concat(parts).toString("utf8"));
+    const bytes = Buffer.concat(parts);
+    const lines = splitLines(bytes.toString("utf8"));
     const whole = ends < headLines && read === size;
     // The text after the last line end is a line only at the end of the file.
     const complete = whole && lines.at(-1) !== "" ? lines : lines.slice(0, -1);
     const content = Buffer.from(complete.slice(0, headLines).join("\n"));
-    return ends >= headLines || whole ? { kind: "ok", content, truncated: false, size } : { kind: "truncated", content, size };
+    const part = readPartOf(whole ? bytes : bytes.subarray(0, endOfLine(bytes, Math.min(headLines, ends))), 0, size);
+    return ends >= headLines || whole ? { kind: "ok", content, truncated: false, size, part } : { kind: "truncated", content, size, part };
 }
 
 /** The last lines, from at most `cap` bytes at the end. */
@@ -171,5 +212,9 @@ async function tailOf(open: OpenFile, tailLines: number, cap: number): Promise<F
     const complete = bytes.length < size ? lines.slice(1) : lines;
     const sliced = complete.length > tailLines ? complete.slice(-tailLines) : complete;
     const content = Buffer.from(sliced.join("\n"));
-    return sliced.length >= tailLines || bytes.length === size ? { kind: "ok", content, truncated: false, size } : { kind: "truncated", content, size };
+    const start = endOfLine(bytes, text.length - (text.at(-1) === "" ? 1 : 0) - sliced.length);
+    const part = readPartOf(bytes.subarray(start), size - bytes.length + start, size);
+    return sliced.length >= tailLines || bytes.length === size
+        ? { kind: "ok", content, truncated: false, size, part }
+        : { kind: "truncated", content, size, part };
 }

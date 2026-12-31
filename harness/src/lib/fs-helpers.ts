@@ -22,7 +22,7 @@ export function computeSha256(content: Buffer | Uint8Array): `sha256:${string}` 
  * Compute SHA-256 hash of a file on disk.
  * Returns `sha256:<hex>` format.
  */
-export async function computeSha256File(filePath: string): Promise<string> {
+export async function computeSha256File(filePath: string): Promise<`sha256:${string}`> {
     return new Promise((resolve, reject) => {
         const hash = createHash("sha256");
         const stream = createReadStream(filePath);

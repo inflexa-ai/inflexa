@@ -46,6 +46,7 @@ import type { ReferenceResolver, ReportResolverScope } from "../report-model/ref
 import type { ReportVersionStore } from "../state/report-versions.js";
 import type { ReportSessionStateGateway } from "../tools/report-authoring/authoring-tools.js";
 import { createReportAuthoringTools } from "../tools/report-authoring/authoring-tools.js";
+import type { ProvFactKeeper } from "../provenance/recorder.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
 import type { NameSessionFiles, SyncSessionFile } from "../workspace/session-files.js";
 import { createListPinnedArtifactsTool, createLookAtBlockTool, createPreviewReportTool, createRecordVersionTool } from "../tools/report-session/index.js";
@@ -117,6 +118,8 @@ export type ReportSessionAgentDeps = {
      * the report, and record a version each emit through the session member. An unbound member emits nothing.
      */
     readonly provenance?: ProvenanceSeam;
+    /** Absent on a host with no provenance log. */
+    readonly provRecorder?: Pick<ProvFactKeeper, "record">;
     /** The notice of each file that the session writes: the item in the assembled runtime, and the host copy. See `withSessionItems`. */
     readonly syncSessionFile?: SyncSessionFile;
     /** The store of the line that says what a script does, for the script and the files that it made. */
@@ -183,6 +186,7 @@ export function createReportSessionAgent(deps: ReportSessionAgentDeps): TurnAgen
         resolveWorkspaceRoot,
         sessionDir: reportSessionDir,
         provenance,
+        provRecorder: deps.provRecorder,
         syncSessionFile,
         nameSessionFiles: deps.nameSessionFiles,
         logger,

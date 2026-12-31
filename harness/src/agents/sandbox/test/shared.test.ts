@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { errAsync, okAsync } from "neverthrow";
 
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -544,19 +544,22 @@ describe("createSandboxAgent — the lineage of the workspace reads", () => {
         writeFileSync(join(root, "data/inputs/f1/paper.pdf"), buildPdf(1));
         writeFileSync(join(root, "data/inputs/f1/all.zip"), zipSync({ "counts.csv": Buffer.from(COUNTS) }));
         const calls = [
-            ...[{ headLines: 1 }, { tailLines: 1 }, {}].map((input) => ({ id: "read_file", path: "data/inputs/f1/meta.csv", input })),
+            ...[{ headLines: 1 }, { tailLines: 1 }].map((input) => ({ id: "read_file", path: "data/inputs/f1/meta.csv", input, isPart: true })),
+            { id: "read_file", path: "data/inputs/f1/meta.csv" },
             { id: "grep", path: "data/inputs/f1/counts.csv", input: { pattern: "TP53" } },
             { id: "read_table", path: "data/inputs/f1/counts.csv" },
-            { id: "read_pdf", path: "data/inputs/f1/paper.pdf" },
+            // The pages of a PDF are the part that the agent got.
+            { id: "read_pdf", path: "data/inputs/f1/paper.pdf", isPart: true },
             { id: "list_archive", path: "data/inputs/f1/all.zip" },
         ];
         const scriptTools = def.scriptTools ?? [];
         for (const { id, path, input } of calls) await call({ ...def, tools: [...def.tools, ...scriptTools] }, id, { path: `/analysis-001/${path}`, ...input });
 
         expect(collector.getActs()).toEqual(
-            calls.map(({ path }) => {
+            calls.map(({ path, isPart }) => {
                 const stats = statSync(join(root, path), { bigint: true });
-                return { kind: "tool_read", path, version: diskVersionOf(stats), size: Number(stats.size) };
+                const digest = isPart === true ? null : computeSha256(readFileSync(join(root, path)));
+                return { kind: "tool_read", path, version: diskVersionOf(stats), size: Number(stats.size), digest };
             }),
         );
     });
@@ -660,7 +663,7 @@ describe("createSandboxAgent — the lineage of the workspace reads", () => {
         expect(inputs(collector)).toEqual([{ path: "/analysis-001/data/inputs/f1/paper.pdf", hash: computeSha256(Buffer.from("%PDF-1.4")), source: "input" }]);
     });
 
-    it("an agent with no collector attaches no read record", async () => {
+    it("an agent with no collector has the read record too, because the log takes it from the call", async () => {
         const base = makeFakeSandboxAgentDeps({ allowedWritePrefix: join(root, "runs/run-001/step-001") });
         const def = createSandboxAgent(
             {
@@ -678,6 +681,6 @@ describe("createSandboxAgent — the lineage of the workspace reads", () => {
 
         const result = await call(def, "read_file", { path: "/analysis-001/data/inputs/f1/counts.csv" });
 
-        expect(readToolCallRecord(result)).toBeUndefined();
+        expect(readToolCallRecord(result)).toMatchObject({ reads: [{ path: "data/inputs/f1/counts.csv" }] });
     });
 });

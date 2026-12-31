@@ -15,11 +15,13 @@ import { createSlotQueue } from "../../lib/host-workers.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { isUnknownArray } from "../../lib/unknown-array.js";
 import { projectFileHash } from "../../provenance/types.js";
+import { readPathOf } from "../../provenance/workspace-reads.js";
 import type { AskDataReader, DataReaderFault, DataReaderFile, DataReaderRead } from "../../workspace/data-reader.js";
 import type { FindOutcome, ReadableFile, ReadAccess } from "../../workspace/read-access.js";
-import { withToolCallRecord, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
+import type { ToolContext, ToolError } from "../define-tool.js";
 import { isSlidePhoto, SLIDE_PHOTO } from "../lib/slide-photo.js";
-import type { ScriptFileEffect } from "./file-tools.js";
+import type { OnRead } from "../lib/call-reads.js";
+import type { ScriptRead } from "./scratch.js";
 import { cutText } from "../../lib/text.js";
 
 /** The reads of all agents of one process at the same time. A person who opens a file waits for the same reader, thus the agents leave it room. */
@@ -47,6 +49,9 @@ export type DataReaderToolDeps = {
     readonly readAccess: Pick<ReadAccess, "find" | "findEach" | "list">;
     readonly askDataReader: AskDataReader;
 };
+
+/** A question of one call. `onRead` takes each file of an answer. */
+export type DataReaderCallDeps = DataReaderToolDeps & { readonly onRead: OnRead<ScriptRead> };
 
 /** A question that this file cannot answer, as the line for the agent. */
 export type Refusal = { readonly type: "refused"; readonly message: string };
@@ -281,25 +286,23 @@ export async function findImage(deps: DataReaderToolDeps, session: AgentSession,
     return (await isSlidePhoto(deps.readAccess, session, found.value[0].target.canonical)) ? err(refusal(SLIDE_PHOTO)) : ok(found.value);
 }
 
-/** The path of a file as an agent names it. */
-export function pathOf({ target: { root, relative, canonical } }: ReadableFile): string {
-    return root.kind === "own" ? relative : canonical;
-}
-
 /** The path and the version of one file, or of the dataset of some files: its folder, and a version that changes with each file. */
 export function datasetOf(files: AskedFiles): { readonly path: string; readonly version: string } {
     const [first, ...others] = files;
-    if (others.length === 0) return { path: pathOf(first), version: first.version };
+    if (others.length === 0) return { path: readPathOf(first.target), version: first.version };
     const versions = files.map((file) => `${file.target.canonical}\n${file.version}\n`).join("");
-    return { path: pathOf(first).slice(0, pathOf(first).lastIndexOf("/")), version: `sha256:${createHash("sha256").update(versions).digest("hex")}` };
+    return {
+        path: readPathOf(first.target).slice(0, readPathOf(first.target).lastIndexOf("/")),
+        version: `sha256:${createHash("sha256").update(versions).digest("hex")}`,
+    };
 }
 
 /**
- * The answer of `answerOf` about the files that `findFiles` gives, with the path and the version of the first one, and each read in the
- * call record. `path` is what the caller asked for.
+ * The answer of `answerOf` about the files that `findFiles` gives, with the path and the version of the first one. A failure gives its
+ * reads too, because its reason can name a part of a file. `path` is what the caller asked for.
  */
 export async function answerAboutFiles<A extends object>(
-    deps: DataReaderToolDeps,
+    deps: DataReaderCallDeps,
     opts: DataReaderToolOpts,
     { session, signal }: Pick<ToolContext, "session" | "signal">,
     {
@@ -313,25 +316,37 @@ export async function answerAboutFiles<A extends object>(
         readonly findFiles?: () => Promise<Result<AskedFiles, Failure>>;
         readonly answerOf: (ask: AskFile, files: AskedFiles) => Promise<Result<A, Failure>>;
     },
-): Promise<Result<WithToolCallRecord<{ path: string; version: string } & A, ScriptFileEffect>, ToolError>> {
+): Promise<Result<{ path: string; version: string } & A, ToolError>> {
     const until = Date.now() + opts.busyLimitMs;
     const limit = AbortSignal.timeout(opts.callLimitMs);
     let failure: Failure = { type: "changed" };
+    let reads: readonly ScriptRead[] = [];
     // A new version of a file starts the question again one time, because the parts of two versions do not add up.
     for (let tries = 0; tries < 2 && failure.type === "changed"; tries += 1) {
         const found = await findFiles();
         if (found.isErr()) return err(toolError(path, found.error, refused));
         const files = found.value;
-        const answer = await answerOf(askerOf(deps, { session, files, signal, limit, until, retryMs: opts.retryMs }), files);
+        const askFiles = askerOf(deps, { session, files, signal, limit, until, retryMs: opts.retryMs });
+        const seen = { isRead: false };
+        const answer = await answerOf(
+            async (read, form) =>
+                (await askFiles(read, form)).map((given) => {
+                    seen.isRead = true;
+                    return given;
+                }),
+            files,
+        );
+        // The bytes never reach the host, thus no checksum exists, and the version names them.
+        reads = seen.isRead
+            ? files.map(({ version, size, ...file }) => ({ path: readPathOf(file.target), hash: projectFileHash(version), size, read: { version, size } }))
+            : [];
         if (answer.isErr()) {
             failure = answer.error;
             continue;
         }
-        // The bytes never reach the host, thus no checksum exists, and the version names them.
-        const effect: ScriptFileEffect = {
-            reads: files.map((file) => ({ path: pathOf(file), hash: projectFileHash(file.version), size: file.size })),
-        };
-        return ok(withToolCallRecord({ path: pathOf(files[0]), version: files[0].version, ...answer.value }, effect));
+        for (const read of reads) deps.onRead(read);
+        return ok({ path: readPathOf(files[0].target), version: files[0].version, ...answer.value });
     }
+    for (const read of reads) deps.onRead(read);
     return err(toolError(path, failure, refused));
 }

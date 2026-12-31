@@ -44,6 +44,7 @@ import { loadPlan, loadPlanRecord, upsertAnalysis } from "../../../state/index.j
 import { upsertListedFiles } from "../../../state/listed-files.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptedModel, type ScriptStep } from "../../../testing.js";
 import type { Tool, ToolContext } from "../../define-tool.js";
+import { unlistedToolsOf } from "../../__fixtures__/reads.js";
 import { fakeKnowledgeClient, SNAPSHOT } from "../../knowledge/__fixtures__/fake-client.js";
 import {
     buildPlannerSearchTools,
@@ -1702,6 +1703,7 @@ describe("plannerAgentOf", () => {
             pool,
             services: TEST_SERVICES,
             workspace: { workspaceFs: makeFakeWorkspaceFs(), pool },
+            knowledge: fakeKnowledgeClient().client,
         };
         const setup = await plannerSetupOf(deps.services, catalogOf(deps.services, { kind: "analysis", analysisId: "analysis-1" }, testCatalogSession()));
         const agent = plannerAgentOf(deps, setup, buildPlannerSearchTools(deps, setup.equipment), plannerTerminalTools(createNoopLogger(), setup));
@@ -1710,6 +1712,7 @@ describe("plannerAgentOf", () => {
         for (const id of ["read_file", "list_files", "file_stat", "grep", "inspect_data_profile"]) expect(tools).toContain(id);
         expect(tools).not.toContain("write_file");
         expect((agent.scriptTools ?? []).map((tool) => tool.id)).toEqual(["read_table", "read_pdf", "list_archive"]);
+        expect(unlistedToolsOf(agent)).toEqual([]);
     });
 });
 

@@ -60,8 +60,8 @@ describe("measure_genome", () => {
         expect(asked.at(-1)?.files.map(({ path }) => path)).toEqual([BAM, `${BAM}.bai`]);
         expect(readToolCallRecord(value)).toEqual({
             reads: [
-                { path: BAM, hash: "version:v-bam", size: 10 },
-                { path: `${BAM}.bai`, hash: "version:v-bai", size: 10 },
+                { path: BAM, hash: "version:v-bam", size: 10, read: { version: "v-bam", size: 10 } },
+                { path: `${BAM}.bai`, hash: "version:v-bai", size: 10, read: { version: "v-bai", size: 10 } },
             ],
         });
     });

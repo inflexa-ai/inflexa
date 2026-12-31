@@ -32,18 +32,22 @@ type InStep = InRun & { readonly stepId: string };
 /** The turn of a chat, of a report session, of a sub-agent, or of a run agent. */
 type InTurn = {
     readonly analysisId: string;
-    /** The thread in the scope of the session. A sub-agent has the one of the chat that asked. */
-    readonly threadId: string;
     /** The workflow of the loop. For a sub-agent, it is the own workflow of the sub-agent. */
     readonly turnId: string;
-    /** The run of a run agent, during the run only, else `null`. The start of the turn decides it, thus a call that runs again has the same scope. */
-    readonly runId: string | null;
     readonly stepId?: undefined;
-};
+} & TurnScope;
+
+/**
+ * `runId`: the run of a run agent, during the run only, else `null`. The start of the turn decides it, thus a call that runs again has the same scope.
+ * `threadId`: the thread in the scope of the session. A sub-agent has the one of the chat that asked. A run that no chat started has none.
+ */
+type TurnScope = { readonly runId: null; readonly threadId: string } | { readonly runId: string; readonly threadId?: string };
 
 /** What each tool call has. `atMs` is the start of the call. */
 type Call = AnsweredBy & { readonly callId: string; readonly atMs: number };
 export type TurnCall = InTurn & Call & { readonly userId: string };
+/** A call of a report session, which always has its thread. */
+type ReportCall = TurnCall & { readonly threadId: string };
 export type StepCall = InStep & Call;
 
 /** One fact of the harness. Each id of a person is opaque. Each model is an id with no vendor. */
@@ -98,7 +102,13 @@ export type ProvFact =
       } & InStep)
     | ({ readonly type: "step_file_read"; readonly file: FileRead } & InStep)
     | ({ readonly type: "turn_file_written"; readonly tool: WritingTool; readonly file: WrittenFile; readonly template?: TemplateRender } & TurnCall)
-    | ({ readonly type: "turn_file_read"; readonly tool: string; readonly file: FileRead } & TurnCall)
+    | ({
+          readonly type: "turn_file_read";
+          readonly tool: string;
+          readonly file: FileRead;
+          /** The position of the version, when the file changed during the call and the call read more than one. Absent: the first one. */
+          readonly position?: number;
+      } & TurnCall)
     | ({
           readonly type: "script_run";
           readonly script?: WrittenFile;
@@ -124,17 +134,17 @@ export type ProvFact =
           readonly by?: AnsweredBy;
           readonly atMs: number;
       }
-    | ({ readonly type: "report_block"; readonly act: keyof typeof BLOCK_EVENTS; readonly blockId: string; readonly blockKind: string } & TurnCall)
-    | ({ readonly type: "report_title_set"; readonly title: ProvText } & TurnCall)
+    | ({ readonly type: "report_block"; readonly act: keyof typeof BLOCK_EVENTS; readonly blockId: string; readonly blockKind: string } & ReportCall)
+    | ({ readonly type: "report_title_set"; readonly title: ProvText } & ReportCall)
     | ({
           readonly type: "report_derivation_run";
           readonly outputPath: string;
           readonly outputHash: string;
           readonly scriptHash: string;
           readonly sources: readonly { readonly path: string; readonly hash: string }[];
-      } & TurnCall)
-    | ({ readonly type: "report_previewed"; readonly documentHash: string } & TurnCall)
-    | ({ readonly type: "report_version_recorded"; readonly versionId: string; readonly replaced: boolean } & TurnCall)
+      } & ReportCall)
+    | ({ readonly type: "report_previewed"; readonly documentHash: string } & ReportCall)
+    | ({ readonly type: "report_version_recorded"; readonly versionId: string; readonly replaced: boolean } & ReportCall)
     /** A call can have files that no fact names: it lost its process, or it failed after it had them. */
     | ({ readonly type: "call_interrupted"; readonly callId: string } & (InTurn | InStep));
 
@@ -325,10 +335,12 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
             };
         }
         case "turn_file_read": {
-            const { file, tool } = fact;
+            const { file, tool, position = 0 } = fact;
             const call = { ...callRefOf(fact), tool };
+            const place = [file.identity.analysisId ?? null, file.path];
             return {
-                ...ofCall(fact, `read:${hashOf(file.identity.analysisId ?? null, file.path)}`),
+                // A call that runs again after a crash can read another version of the file, thus the name has no version.
+                ...ofCall(fact, `read:${position === 0 ? hashOf(...place) : hashOf(...place, String(position))}`),
                 event: () => ({ type: "file_read", ...byCall(fact), call, input: readOf(file) }),
             };
         }
@@ -411,8 +423,8 @@ function scopeOfRun(runId: string): string {
     return `run:${idText(runId)}`;
 }
 
-function scopeOfTurn({ runId, threadId }: Pick<InTurn, "runId" | "threadId">): string {
-    return runId === null ? `chat:${idText(threadId)}` : scopeOfRun(runId);
+function scopeOfTurn(scope: TurnScope): string {
+    return scope.runId === null ? `chat:${idText(scope.threadId)}` : scopeOfRun(scope.runId);
 }
 
 function ofRun({ runId }: InRun, fact: string): Name {

@@ -90,7 +90,7 @@ export type InsertStepExecutionInput = {
  * The ISO 8601 shape of each time text of the table, the shape of `Date.toISOString()`, from the database clock. The
  * cut to milliseconds makes a time earlier, never later.
  */
-const DB_CLOCK_ISO = `to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
+export const DB_CLOCK_ISO = `to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')`;
 
 /**
  * Mark a step `running`. A row that has an end stays, because a cancel can end the step before it writes its start. A run

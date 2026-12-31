@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { computeSha256 } from "../../lib/fs-helpers.js";
 import { makeSession } from "../../providers/__fixtures__/session.js";
 import { CONFINEMENT_RULE } from "../confined-open.js";
 import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../filesystem.js";
@@ -295,6 +296,53 @@ describe("createWorkspaceFilesystem", () => {
             const lines = r.content.toString("utf8").split("\n");
             expect(lines).toEqual(["row9997", "row9998", "row9999"]);
         }
+    });
+
+    describe("the part of a read", () => {
+        const text = Array.from({ length: 30 }, (_, index) => `s${String(index)},é\r\n`).join("");
+        const file = (): string => join(sessions, ANALYSIS, "data", "inputs", "crlf.csv");
+        const partOf = async (window: { headLines?: number; tailLines?: number; maxBytes?: number }) => {
+            const read = (await fs.readFile({ session, path: "data/inputs/crlf.csv", ...window }))._unsafeUnwrap();
+            return read.kind === "ok" || read.kind === "truncated" ? read.part : undefined;
+        };
+        const bytesOf = (program: string, ...args: string[]): Buffer => execFileSync(program, [...args, file()]);
+
+        it.each([
+            ["head", "-n", 10, "headLines"],
+            ["tail", "-n", 5, "tailLines"],
+            ["head", "-c", 20, "maxBytes"],
+        ])("is the bytes that `%s %s %d` gives, with their place", async (program, option, count, window) => {
+            await writeFile(file(), text);
+            const bytes = bytesOf(program, option, String(count));
+            const first = program === "tail" ? Buffer.byteLength(text) - bytes.length : 0;
+
+            expect(await partOf({ [window]: count })).toEqual({
+                ranges: { unit: "bytes", spans: [[first, first + bytes.length - 1]] },
+                digest: computeSha256(bytes),
+            });
+        });
+
+        it("ends at the last whole line when the bytes end first", async () => {
+            await writeFile(file(), text);
+            const line = Buffer.byteLength("s0,é\r\n");
+
+            expect(await partOf({ headLines: 10, maxBytes: line + 3 })).toEqual({
+                ranges: { unit: "bytes", spans: [[0, line - 1]] },
+                digest: computeSha256(Buffer.from("s0,é\r\n")),
+            });
+            expect(await partOf({ headLines: 10, maxBytes: 3 })).toEqual({});
+        });
+
+        it.each([{}, { headLines: 100 }, { headLines: 30 }, { tailLines: 100 }, { tailLines: 30 }])(
+            "is the whole file with no range for %p",
+            async (window) => {
+                await writeFile(file(), text);
+                expect(await partOf(window)).toEqual({ digest: computeSha256(Buffer.from(text)) });
+
+                await writeFile(file(), text.trimEnd());
+                expect(await partOf(window)).toEqual({ digest: computeSha256(Buffer.from(text.trimEnd())) });
+            },
+        );
     });
 
     it("headLines on a small file returns the whole file when fewer lines exist", async () => {

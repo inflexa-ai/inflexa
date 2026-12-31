@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { okAsync, type ResultAsync } from "neverthrow";
+import { errAsync, okAsync, type ResultAsync } from "neverthrow";
 
 import type { DbError } from "../../../lib/db-result.js";
 import { computeSha256 } from "../../../lib/fs-helpers.js";
@@ -15,7 +15,7 @@ import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { reportSessionDerivedDir } from "../../../workspace/paths.js";
 import type { SessionFileWrite, SyncSessionFile } from "../../../workspace/session-files.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
-import type { Tool, ToolContext } from "../../define-tool.js";
+import { readToolCallRecord, type Tool, type ToolContext } from "../../define-tool.js";
 import type { ReportSessionStateGateway, SessionStateLoad } from "../../report-authoring/authoring-tools.js";
 import { createRunScriptTool, type RunScriptOutput } from "../../script/run-script.js";
 import { createReportScriptTools } from "../script-tools.js";
@@ -54,7 +54,7 @@ function gateway(): ReportSessionStateGateway {
     };
 }
 
-function tools(syncSessionFile?: SyncSessionFile): Tool[] {
+function tools(syncSessionFile?: SyncSessionFile, append?: () => ResultAsync<AppendDerivationOutcome, DbError>): Tool[] {
     const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(root);
     return createReportScriptTools({
         gateway: gateway(),
@@ -62,6 +62,7 @@ function tools(syncSessionFile?: SyncSessionFile): Tool[] {
         resolveWorkspaceRoot,
         derivations: {
             appendDerivation(_threadId: string, record: DerivationRecord): ResultAsync<AppendDerivationOutcome, DbError> {
+                if (append !== undefined) return append();
                 if (records.some((held) => held.outputPath === record.outputPath)) return okAsync("duplicate");
                 records.push(record);
                 return okAsync("appended");
@@ -170,6 +171,47 @@ describe("the script tools of a report session", () => {
 
         expect(again).toMatchObject({ ok: true, value: { path: `${reportSessionDerivedDir(THREAD)}/by_group.csv` } });
         expect(notices).toEqual([]);
+    });
+
+    test("a rerun of the call whose rows differ names the recorded file with its own size", async () => {
+        await run(derive);
+        const [recorded] = records;
+        const write = tools().find(({ id }) => id === "write_derived");
+        const input = { name: "by_group.csv", rows: [{ group: "a longer name", n: 1 }], inputs: [PINNED] };
+
+        const again = (await write?.execute(input, { ...ctx("toolu_1:2"), script: { code: derive, description: "A script." } }))?._unsafeUnwrap();
+
+        const writes = [{ path: recorded?.outputPath, hash: recorded?.outputHash, size: Buffer.byteLength("group,n\na,5\nb,5\n") }];
+        expect(readToolCallRecord(again)).toEqual({ writes });
+    });
+
+    test.each<[string, () => ResultAsync<AppendDerivationOutcome, DbError>]>([
+        ["another turn recorded the path first", () => okAsync("duplicate")],
+        ["the session has no state", () => okAsync("absent")],
+        ["the database is away", () => errAsync({ type: "mutation_failed", op: "test.append", cause: new Error("away") })],
+    ])("a call that fails after its table landed says the table that it wrote: %s", async (_why, append) => {
+        const write = tools(undefined, append).find(({ id }) => id === "write_derived");
+        const input = { name: "x.csv", rows: [{ a: 1 }], inputs: [PINNED] };
+
+        if (write === undefined) throw new Error("no write_derived");
+        const refusal = (await write.execute(input, { ...ctx(), script: { code: derive, description: "A script." } }))._unsafeUnwrapErr();
+
+        const path = `${reportSessionDerivedDir(THREAD)}/x.csv`;
+        const bytes = readFileSync(join(root, path));
+        expect(readToolCallRecord(refusal)).toEqual({ writes: [{ path, hash: computeSha256(bytes), size: bytes.length }] });
+    });
+
+    test("read_table says the pinned file that it read, also when it does not have the column", async () => {
+        const read = tools().find(({ id }) => id === "read_table");
+        if (read === undefined) throw new Error("no read_table");
+        const table = await read.execute({ path: PINNED }, ctx());
+        const refusal = await read.execute({ path: PINNED, columns: ["pvalue"] }, ctx());
+        const absent = await read.execute({ path: "runs/r1/s1/output/other.csv" }, ctx());
+
+        const reads = [{ path: PINNED, read: { size: TABLE.length, part: { digest: computeSha256(Buffer.from(TABLE)) } } }];
+        expect(readToolCallRecord(table._unsafeUnwrap())).toMatchObject({ reads });
+        expect(readToolCallRecord(refusal._unsafeUnwrapErr())).toMatchObject({ reads });
+        expect(readToolCallRecord(absent._unsafeUnwrapErr())).toBeUndefined();
     });
 
     test("the record keeps the description of the call as the name of the script", async () => {

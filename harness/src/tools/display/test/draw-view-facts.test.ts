@@ -17,7 +17,7 @@ import { resolveReportAssetFromInstallation } from "../../../report-render/asset
 import { createDrawView, type DrawView } from "../../../report-render/picture.js";
 import type { ViewFacts } from "../../../report-render/view-facts.js";
 import type { HostTaskAnswer, ViewCardTask } from "../../../workspace/decode-tasks.js";
-import { readToolResultImages } from "../../define-tool.js";
+import { readToolCallRecord, readToolResultImages, withToolCallRecord } from "../../define-tool.js";
 import { CalledViewSchema } from "../called-view.js";
 import { drawView } from "../draw-view.js";
 import { FIGURE_CASES } from "../__fixtures__/figures.js";
@@ -300,10 +300,11 @@ describe("a view that does not draw", () => {
 
         const result = await tools().draw(viewOf("over.csv", VOLCANO));
 
-        expect(result).toEqual({
+        const refusal = {
             shown: false,
             reason: "/analysis-a/over.csv has 200000 rows with 600000 cells in the used columns, over the limit of 500000 cells; nothing was drawn, and you did not see a picture; make a smaller table with a run, or name fewer columns",
-        });
+        };
+        expect(result).toEqual(withToolCallRecord(refusal, readToolCallRecord(result)));
         expect(readToolResultImages(result)).toEqual([]);
     });
 
@@ -384,6 +385,7 @@ describe("a view that does not draw", () => {
             ...tools().files,
             draw: createDrawView(resolveReportAssetFromInstallation, { drawMs: 1 }),
             signal: undefined,
+            onRead: () => undefined,
         });
 
         expect(drawn._unsafeUnwrapErr()).toEqual({ kind: "no_picture", reason: `the chart has more marks than a picture can hold; ${LESS}` });
@@ -402,6 +404,7 @@ describe("a view that does not draw", () => {
             ...tools().files,
             draw: createDrawView(resolveReportAssetFromInstallation),
             signal: undefined,
+            onRead: () => undefined,
         });
         expect(ampDrawn.isOk()).toBe(true);
     });
@@ -412,7 +415,7 @@ describe("a view that does not draw", () => {
         const good = { kind: "card", card: JSON.stringify({ markup: "<svg/>" }), png, facts };
         const errorOf = async (answer: unknown, path = "genes.csv"): Promise<string> => {
             const draw: DrawView = () => Promise.resolve(ok(AnyAnswer.parse(answer)));
-            const drawn = await drawView(tableView(viewOf(path, VOLCANO)), undefined, { ...tools().files, draw, signal: undefined });
+            const drawn = await drawView(tableView(viewOf(path, VOLCANO)), undefined, { ...tools().files, draw, signal: undefined, onRead: () => undefined });
             return drawn.isErr() ? drawn.error.reason : "drawn";
         };
 
@@ -494,6 +497,7 @@ describe("a view that does not draw", () => {
             ...tools().files,
             draw: createDrawView(resolveReportAssetFromInstallation),
             signal: undefined,
+            onRead: () => undefined,
         });
 
         expect(drawn._unsafeUnwrapErr().reason).toStartWith("the view names no chart");

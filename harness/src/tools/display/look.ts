@@ -8,11 +8,13 @@ import type { FileView } from "../../contracts/view.js";
 import type { ResolveReportAsset } from "../../report-render/assets.js";
 import { createDrawForModel, createDrawView } from "../../report-render/picture.js";
 import type { Querier } from "../../state/db.js";
+import type { WorkspaceRead } from "../../provenance/workspace-reads.js";
 import type { AskDataReader } from "../../workspace/data-reader.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { ReadableFile } from "../../workspace/read-access.js";
 import { defineTool, withToolResultImage, type Tool, type ToolError } from "../define-tool.js";
 import type { DataReaderToolOpts } from "../script/data-reader-tool.js";
+import { type OnRead, recordingReads } from "../lib/call-reads.js";
 import { isSlidePhoto, SLIDE_PHOTO } from "../lib/slide-photo.js";
 import { hasRegions } from "../workspace/file-regions.js";
 import { askAlterations } from "./ask-alterations.js";
@@ -76,58 +78,62 @@ export function createLookTool({
         view: "none",
         describeCall: ({ view }) => view.path,
         describeResult: (_input, { outcome }) => outcome,
-        execute: async (input, ctx): Promise<Result<LookOutput, ToolError>> => {
-            const refused = (reason: string): Result<LookOutput, ToolError> => ok({ outcome: "refused", reason });
-            const { readAccess } = workspaceFs;
-            const { session, signal } = ctx;
-            const called = await calledView(input.view, { readAccess, session, open: await readOpenViews(readAccess, ctx) });
-            if (called.isErr()) return refused(called.error);
-            const { view } = called.value;
-            // A refusal of a draw can hold a text of the file too, for example the names of its columns.
-            const answer = async (
-                drawn: Result<{ readonly output: Extract<LookOutput, { outcome: "looked" }>; readonly png: Uint8Array }, string>,
-                files?: readonly ReadableFile[],
-            ): Promise<Result<LookOutput, ToolError>> => {
-                const lacksRegions =
-                    drawn.isOk() &&
-                    !("hideRegions" in view && view.hideRegions === true) &&
-                    (await hasRegions({ readAccess, pool }, session, view.source.path));
-                // Nothing waits between this check and the answer.
-                const lost = await lostRight([view], { readAccess, session }, files);
-                if (lost !== undefined) return refused(lost);
-                if (drawn.isErr()) return refused(drawn.error);
-                const { output, png } = drawn.value;
-                return ok(seen(lacksRegions ? { ...output, leftOut: [...(output.leftOut ?? []), "saved regions"] } : output, png));
-            };
-            if (view.kind === "table") {
-                const ask = askDataReader && askAlterations({ readAccess, askDataReader }, ctx, readerOpts);
-                const table = askDataReader && askTable({ readAccess, askDataReader }, ctx, readerOpts);
-                const drawn = await drawView(view, undefined, { workspaceFs, session, draw, signal, ask, askTable: table });
-                return answer(
-                    drawn.map(({ facts, png }) => ({ output: { outcome: "looked" as const, facts }, png })).mapErr(({ reason }) => reason),
-                    drawn.unwrapOr(undefined)?.counted,
-                );
-            }
-            if (view.kind === "file" && isPicturePath(view.source.path)) {
-                if (await isSlidePhoto(readAccess, session, view.source.path)) return refused(`${input.view.path}: ${SLIDE_PHOTO}`);
-                const drawn = await drawPicture(view.source.path, { workspaceFs, session, draw: drawForModel, signal });
-                return answer(drawn.map(({ pixels, png }) => ({ output: { outcome: "looked" as const, pixels }, png })));
-            }
-            const { path } = input.view;
-            if (view.kind === "image" && isPicturePath(view.source.path))
-                return refused(`give ${path} the kind \`file\`: \`image\` is for a file with channels`);
-            if (askDataReader !== undefined && (view.kind === "cells" || view.kind === "image" || view.kind === "volume")) {
-                const { drawn, files } = await drawReaderFile(view, path, { readAccess, askDataReader, draw, opts: readerOpts }, ctx);
-                return answer(
-                    drawn
-                        .map(({ png, told, leftOut }) => ({ output: { outcome: "looked" as const, ...told, leftOut }, png }))
-                        .mapErr((reason) => `you did not see the file, thus do not say what it shows. ${reason}. The person can open it with \`show\``),
-                    files,
-                );
-            }
-            const what = ONLY_THE_APP[view.kind] ?? "this file";
-            return refused(`you did not see ${path}, thus do not say what it shows: only the app draws ${what}. The person sees it with \`show\``);
-        },
+        execute: (input, ctx) =>
+            recordingReads(async (onRead): Promise<Result<LookOutput, ToolError>> => {
+                const refused = (reason: string): Result<LookOutput, ToolError> => ok({ outcome: "refused", reason });
+                const { readAccess } = workspaceFs;
+                const { session, signal } = ctx;
+                const read: WorkspaceRead[] = [];
+                const noteRead: OnRead = (one) => read.push(one);
+                const called = await calledView(input.view, { readAccess, session, open: await readOpenViews(readAccess, ctx) });
+                if (called.isErr()) return refused(called.error);
+                const { view } = called.value;
+                // A refusal of a draw can hold a text of the file too, for example the names of its columns.
+                const answer = async (
+                    drawn: Result<{ readonly output: Extract<LookOutput, { outcome: "looked" }>; readonly png: Uint8Array }, string>,
+                    files?: readonly ReadableFile[],
+                ): Promise<Result<LookOutput, ToolError>> => {
+                    const lacksRegions =
+                        drawn.isOk() &&
+                        !("hideRegions" in view && view.hideRegions === true) &&
+                        (await hasRegions({ readAccess, pool }, session, view.source.path));
+                    // Nothing waits between this check and the answer.
+                    const lost = await lostRight([view], { readAccess, session }, files);
+                    if (lost !== undefined) return refused(lost);
+                    for (const one of read) onRead(one);
+                    if (drawn.isErr()) return refused(drawn.error);
+                    const { output, png } = drawn.value;
+                    return ok(seen(lacksRegions ? { ...output, leftOut: [...(output.leftOut ?? []), "saved regions"] } : output, png));
+                };
+                if (view.kind === "table") {
+                    const ask = askDataReader && askAlterations({ readAccess, askDataReader, onRead: noteRead }, ctx, readerOpts);
+                    const table = askDataReader && askTable({ readAccess, askDataReader, onRead: noteRead }, ctx, readerOpts);
+                    const drawn = await drawView(view, undefined, { workspaceFs, session, draw, signal, ask, askTable: table, onRead: noteRead });
+                    return answer(
+                        drawn.map(({ facts, png }) => ({ output: { outcome: "looked" as const, facts }, png })).mapErr(({ reason }) => reason),
+                        drawn.unwrapOr(undefined)?.counted,
+                    );
+                }
+                if (view.kind === "file" && isPicturePath(view.source.path)) {
+                    if (await isSlidePhoto(readAccess, session, view.source.path)) return refused(`${input.view.path}: ${SLIDE_PHOTO}`);
+                    const drawn = await drawPicture(view.source.path, { workspaceFs, session, draw: drawForModel, signal, onRead: noteRead });
+                    return answer(drawn.map(({ pixels, png }) => ({ output: { outcome: "looked" as const, pixels }, png })));
+                }
+                const { path } = input.view;
+                if (view.kind === "image" && isPicturePath(view.source.path))
+                    return refused(`give ${path} the kind \`file\`: \`image\` is for a file with channels`);
+                if (askDataReader !== undefined && (view.kind === "cells" || view.kind === "image" || view.kind === "volume")) {
+                    const { drawn, files } = await drawReaderFile(view, path, { readAccess, askDataReader, draw, opts: readerOpts, onRead: noteRead }, ctx);
+                    return answer(
+                        drawn
+                            .map(({ png, told, leftOut }) => ({ output: { outcome: "looked" as const, ...told, leftOut }, png }))
+                            .mapErr((reason) => `you did not see the file, thus do not say what it shows. ${reason}. The person can open it with \`show\``),
+                        files,
+                    );
+                }
+                const what = ONLY_THE_APP[view.kind] ?? "this file";
+                return refused(`you did not see ${path}, thus do not say what it shows: only the app draws ${what}. The person sees it with \`show\``);
+            }),
     });
 }
 

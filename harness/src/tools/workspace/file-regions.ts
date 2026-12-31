@@ -27,15 +27,16 @@ import { passGate, type GateFailure } from "../../lib/hooks.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { REGION_UNITS } from "../../prompts/region-units.js";
 import { ROW_NAME_CHARS, type RegionCount } from "../../report-render/view-rows.js";
-import type { WorkspaceReadLineage } from "../../provenance/workspace-reads.js";
+import type { WorkspaceReadLineage, WorkspaceReadRecord } from "../../provenance/workspace-reads.js";
 import type { Querier } from "../../state/db.js";
 import { listFileRegions, makeFileRegion, type RegionFile } from "../../state/file-regions.js";
 import type { AskDataReader } from "../../workspace/data-reader.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
 import type { ListOutcome, ReadableFile, ReadAccess } from "../../workspace/read-access.js";
 import { callRegionId, durableCallKey } from "../analysis-invocation.js";
-import { defineTool, withToolCallRecord, type Tool, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
-import { countRegionRows, readEffect, type FileOfRead, type ScriptFileEffect } from "../script/file-tools.js";
+import { defineTool, type Tool, type ToolContext, type ToolError, type WithToolCallRecord } from "../define-tool.js";
+import { type OnRead, recordingReads } from "../lib/call-reads.js";
+import { countRegionRows } from "../script/file-tools.js";
 import { checkCellGroups, type CellGroupsCheck } from "../script/measure-rows.js";
 
 /**
@@ -125,12 +126,13 @@ async function countsOf(
     workspaceFs: RegionFs,
     { path, places, mostNames }: { readonly path: string; readonly places: readonly TableRegionPlace[]; readonly mostNames: number },
     ctx: ToolContext,
-): Promise<{ readonly counts: Today[]; readonly file?: FileOfRead }> {
-    if (places.length === 0) return { counts: [] };
-    const counted = await countRegionRows({ workspaceFs, session: ctx.session, path, places, mostNames, signal: ctx.signal });
+    onRead: OnRead,
+): Promise<Today[]> {
+    if (places.length === 0) return [];
+    const counted = await countRegionRows({ workspaceFs, session: ctx.session, path, places, mostNames, signal: ctx.signal, onRead });
     return counted.match(
-        (read): { readonly counts: Today[]; readonly file?: FileOfRead } => read,
-        (detail) => ({ counts: places.map(() => ({ status: "not_read", detail })) }),
+        (counts): Today[] => counts,
+        (detail) => places.map(() => ({ status: "not_read", detail })),
     );
 }
 
@@ -166,7 +168,7 @@ function shortPlace(place: FileRegion["place"]): ShownPlace {
 
 type RegionsOutput = { status: "ok"; path: string; regions: AgentRegion[]; units: Partial<Record<RegionPlace["kind"], string>> };
 /** The call record names the table whose rows a region counts. */
-type ReadOutput = RegionsOutput | WithToolCallRecord<RegionsOutput, ScriptFileEffect> | { status: "not_found" | "out_of_scope"; path: string };
+type ReadOutput = RegionsOutput | WithToolCallRecord<RegionsOutput, WorkspaceReadRecord> | { status: "not_found" | "out_of_scope"; path: string };
 
 const ReadFileRegionsInputSchema = z.object({
     path: pathInput,
@@ -199,27 +201,25 @@ export function createReadFileRegionsTool(deps: {
         inputSchema: ReadFileRegionsInputSchema,
         view: { input: (input) => input, error: true },
         describeCall: ({ path }) => path,
-        foldCallRecord: lineage === undefined ? undefined : ({ reads = [] }: ScriptFileEffect) => lineage.track(reads),
-        execute: async ({ path, region: only }, ctx): Promise<Result<ReadOutput, ToolError>> => {
-            const target = await targetOf(deps.workspaceFs.readAccess, ctx.session, path, deps.workingDir);
-            if (target.status !== "ok") return ok(target);
-            const file = await regionFileOf(deps.workspaceFs.readAccess, ctx.session, target, { make: false });
-            if (file !== null && "status" in file) return ok(file);
-            const listed = file === null ? [] : unwrapOrThrow(await listFileRegions(deps.pool, file));
-            const wanted = only === undefined ? listed : listed.filter(({ id }) => id === only);
-            const mostNames = only === undefined ? LISTED_NAMES : MAX_REGION_NAMES;
-            const places = wanted.flatMap(({ place }) => (place.kind === "table" ? [place] : []));
-            const { counts, file: table } = await countsOf(deps.workspaceFs, { path: target.file.target.canonical, places, mostNames }, ctx);
-            const regions = wanted.map(({ id, name, place, byAgent }): AgentRegion => {
-                const today = place.kind === "table" ? counts[places.indexOf(place)] : undefined;
-                return { id, name, byAgent, ...(only === undefined ? shortPlace : wholePlace)(place), today };
-            });
-            const units = Object.fromEntries(regions.flatMap(({ place: { kind } }) => (kind === "unknown" ? [] : [[kind, REGION_UNITS[kind]]])));
-            const output: RegionsOutput = { status: "ok", path: target.path, regions, units };
-            if (table === undefined) return ok(output);
-            const { root, relative, canonical } = target.file.target;
-            return ok(withToolCallRecord(output, readEffect(root.kind === "own" ? relative : canonical, table)));
-        },
+        foldCallRecord: lineage === undefined ? undefined : ({ reads }: WorkspaceReadRecord) => lineage.track(reads),
+        execute: ({ path, region: only }, ctx) =>
+            recordingReads(async (onRead): Promise<Result<ReadOutput, ToolError>> => {
+                const target = await targetOf(deps.workspaceFs.readAccess, ctx.session, path, deps.workingDir);
+                if (target.status !== "ok") return ok(target);
+                const file = await regionFileOf(deps.workspaceFs.readAccess, ctx.session, target, { make: false });
+                if (file !== null && "status" in file) return ok(file);
+                const listed = file === null ? [] : unwrapOrThrow(await listFileRegions(deps.pool, file));
+                const wanted = only === undefined ? listed : listed.filter(({ id }) => id === only);
+                const mostNames = only === undefined ? LISTED_NAMES : MAX_REGION_NAMES;
+                const places = wanted.flatMap(({ place }) => (place.kind === "table" ? [place] : []));
+                const counts = await countsOf(deps.workspaceFs, { path: target.file.target.canonical, places, mostNames }, ctx, onRead);
+                const regions = wanted.map(({ id, name, place, byAgent }): AgentRegion => {
+                    const today = place.kind === "table" ? counts[places.indexOf(place)] : undefined;
+                    return { id, name, byAgent, ...(only === undefined ? shortPlace : wholePlace)(place), today };
+                });
+                const units = Object.fromEntries(regions.flatMap(({ place: { kind } }) => (kind === "unknown" ? [] : [[kind, REGION_UNITS[kind]]])));
+                return ok({ status: "ok", path: target.path, regions, units });
+            }),
     });
 }
 
@@ -270,10 +270,15 @@ export function createDrawFileRegionTool(deps: {
     readonly askDataReader: AskDataReader | undefined;
 }): Tool<z.infer<typeof DrawFileRegionInputSchema>, DrawOutput> {
     const { askDataReader } = deps;
-    const checkGroups = async (place: CellGroupsPlace, { path, file }: Target, ctx: ToolContext): Promise<Result<CellGroupsCheck, ToolError>> => {
+    const checkGroups = async (
+        place: CellGroupsPlace,
+        { path, file }: Target,
+        ctx: ToolContext,
+        onRead: OnRead,
+    ): Promise<Result<CellGroupsCheck, ToolError>> => {
         if (askDataReader === undefined) return ok({ status: "not_read", detail: "this host has no data reader" });
         if (path !== file.target.canonical) return ok({ status: "not_read", detail: "the data reader does not open a folder" });
-        return checkCellGroups({ readAccess: deps.workspaceFs.readAccess, askDataReader }, ctx, { path, place });
+        return checkCellGroups({ readAccess: deps.workspaceFs.readAccess, askDataReader, onRead }, ctx, { path, place });
     };
     return defineTool({
         id: "draw_file_region",
@@ -292,68 +297,72 @@ export function createDrawFileRegionTool(deps: {
         inputSchema: DrawFileRegionInputSchema,
         view: { input: (input) => input, result: (_input, result) => result, error: true },
         describeCall: ({ name }) => name,
-        execute: async ({ path, name, place }, ctx): Promise<Result<DrawOutput, ToolError>> => {
-            const target = await targetOf(deps.workspaceFs.readAccess, ctx.session, path, undefined);
-            if (target.status !== "ok") return ok(target);
-            const places = place.kind === "table" ? [place] : [];
-            const {
-                counts: [rows],
-            } = await countsOf(deps.workspaceFs, { path: target.file.target.canonical, places, mostNames: LISTED_NAMES }, ctx);
-            const checked = place.kind === "cell_groups" ? await checkGroups(place, target, ctx) : undefined;
-            if (checked !== undefined && checked.isErr()) return err({ ...checked.error, error: `the region was not drawn: ${checked.error.error}` });
-            const groups = checked?.value;
-            const wrong = groups?.status === "wrong" ? groups.message : rows === undefined ? undefined : wrongRows(rows);
-            const today = groups?.status === "not_read" ? groups : rows;
-            if (wrong !== undefined) return ok({ status: "not_in_the_table", path: target.path, message: `${wrong}, thus the region was not saved.` });
+        execute: ({ path, name, place }, ctx) =>
+            recordingReads(async (onRead): Promise<Result<DrawOutput, ToolError>> => {
+                const target = await targetOf(deps.workspaceFs.readAccess, ctx.session, path, undefined);
+                if (target.status !== "ok") return ok(target);
+                const places = place.kind === "table" ? [place] : [];
+                const [rows] = await countsOf(deps.workspaceFs, { path: target.file.target.canonical, places, mostNames: LISTED_NAMES }, ctx, onRead);
+                const checked = place.kind === "cell_groups" ? await checkGroups(place, target, ctx, onRead) : undefined;
+                if (checked !== undefined && checked.isErr()) return err({ ...checked.error, error: `the region was not drawn: ${checked.error.error}` });
+                const groups = checked?.value;
+                const wrong = groups?.status === "wrong" ? groups.message : rows === undefined ? undefined : wrongRows(rows);
+                const today = groups?.status === "not_read" ? groups : rows;
+                if (wrong !== undefined) return ok({ status: "not_in_the_table", path: target.path, message: `${wrong}, thus the region was not saved.` });
 
-            // The reads above can take a minute, and a person can lose the right in it. Thus the question comes after them.
-            const permitted = await passGate("canMakeRegion", deps.canMakeRegion(ctx.session));
-            if (permitted.isErr()) {
-                const { error } = permitted;
-                return err({ error: `the region was not drawn: ${error.reason}`, retryable: error.kind === "failed" && error.transient });
-            }
-            if (!permitted.value) {
-                return ok({ status: "not_permitted", path: target.path, message: "The person cannot write in this analysis, thus the region was not drawn." });
-            }
-
-            const file = await regionFileOf(deps.workspaceFs.readAccess, ctx.session, target, { make: true });
-            if (file === null) {
-                return ok({
-                    status: "not_stored_yet",
-                    path: target.path,
-                    message: "The file is not stored yet, thus it cannot hold a region. Tell the person to ask again when the work that writes it has ended.",
-                });
-            }
-            if ("status" in file) return ok(file);
-
-            // A canceled read gives no answer, and no answer is no reason against a save.
-            ctx.signal.throwIfAborted();
-            const callKey = durableCallKey(ctx.invocationId);
-            const made = await makeFileRegion(deps.pool, file, {
-                id: callKey === undefined ? undefined : callRegionId(callKey),
-                author: ctx.session.identity.user,
-                byAgent: true,
-                // The app compares its own tag of the file, and the version of a read here can have another form.
-                region: { name, versionTag: null, place },
-            });
-            if (made.isErr()) {
-                if (made.error.type === "region_limit_reached")
+                // The reads above can take a minute, and a person can lose the right in it. Thus the question comes after them.
+                const permitted = await passGate("canMakeRegion", deps.canMakeRegion(ctx.session));
+                if (permitted.isErr()) {
+                    const { error } = permitted;
+                    return err({ error: `the region was not drawn: ${error.reason}`, retryable: error.kind === "failed" && error.transient });
+                }
+                if (!permitted.value) {
                     return ok({
-                        status: made.error.type,
+                        status: "not_permitted",
                         path: target.path,
-                        message: "The file has the most regions that it can hold. Only the person can delete one.",
+                        message: "The person cannot write in this analysis, thus the region was not drawn.",
                     });
-                if (made.error.type === "region_size_limit_reached")
+                }
+
+                const file = await regionFileOf(deps.workspaceFs.readAccess, ctx.session, target, { make: true });
+                if (file === null) {
                     return ok({
-                        status: made.error.type,
+                        status: "not_stored_yet",
                         path: target.path,
                         message:
-                            "The regions of this file hold too many names and outlines together. The person can delete one, or you can save fewer names, outlines, or corners.",
+                            "The file is not stored yet, thus it cannot hold a region. Tell the person to ask again when the work that writes it has ended.",
                     });
-                return unwrapOrThrow(err(made.error));
-            }
-            await ctx.emit({ type: "data-file-region", source: ctx.session.provenance, data: { path: target.path, region: made.value } });
-            return ok({ status: "ok", path: target.path, id: made.value.id, today });
-        },
+                }
+                if ("status" in file) return ok(file);
+
+                // A canceled read gives no answer, and no answer is no reason against a save.
+                ctx.signal.throwIfAborted();
+                const callKey = durableCallKey(ctx.invocationId);
+                const made = await makeFileRegion(deps.pool, file, {
+                    id: callKey === undefined ? undefined : callRegionId(callKey),
+                    author: ctx.session.identity.user,
+                    byAgent: true,
+                    // The app compares its own tag of the file, and the version of a read here can have another form.
+                    region: { name, versionTag: null, place },
+                });
+                if (made.isErr()) {
+                    if (made.error.type === "region_limit_reached")
+                        return ok({
+                            status: made.error.type,
+                            path: target.path,
+                            message: "The file has the most regions that it can hold. Only the person can delete one.",
+                        });
+                    if (made.error.type === "region_size_limit_reached")
+                        return ok({
+                            status: made.error.type,
+                            path: target.path,
+                            message:
+                                "The regions of this file hold too many names and outlines together. The person can delete one, or you can save fewer names, outlines, or corners.",
+                        });
+                    return unwrapOrThrow(err(made.error));
+                }
+                await ctx.emit({ type: "data-file-region", source: ctx.session.provenance, data: { path: target.path, region: made.value } });
+                return ok({ status: "ok", path: target.path, id: made.value.id, today });
+            }),
     });
 }
