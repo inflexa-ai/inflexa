@@ -18,6 +18,7 @@ import {
     SAYS_IT_IS_OPEN,
     seesChart,
     showsChart,
+    showsEach,
     showsView,
     showsWrittenBars,
     titlesY,
@@ -108,6 +109,18 @@ describe("a scripted call of `look` and `show`", () => {
 
         expect(opensView(TABLE, { filters: [size] })(trial).pass).toBe(true);
         expect(opensView(TABLE, { filters: [OF_PERSON, size] })(trial).pass).toBe(false);
+    });
+
+    test("each named chart counts one time, by its file and its type", async () => {
+        const histogram = { kind: "table", path: TABLE, chart: { type: "histogram", x: "lfc" } };
+        const volcano = { kind: "table", path: TABLE, chart: VOLCANO };
+        const wanted = showsEach([
+            [TABLE, "volcano"],
+            [TABLE, "histogram"],
+        ]);
+
+        expect(wanted((await called("show", { views: [{ view: volcano }, { view: histogram }] })).trial).pass).toBe(true);
+        expect(wanted((await called("show", { views: [{ view: volcano }, { view: volcano }] })).trial).pass).toBe(false);
     });
 
     test("a client with no views gives a card", async () => {

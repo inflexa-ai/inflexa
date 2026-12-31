@@ -111,6 +111,17 @@ export function showsView(path: string, view: Expected = {}): Grader {
     };
 }
 
+/** The calls of `show` give each chart, which its file and its type name. */
+export function showsEach(charts: readonly (readonly [path: string, type: string])[]): Grader {
+    return (trial) => {
+        const views = callsOf(trial, ["show"]).flatMap(viewsOf);
+        return {
+            pass: charts.every(([path, type]) => views.some((view) => isViewOf(view, path, { chart: { type } }))),
+            detail: `the shown views: ${JSON.stringify(views)}`,
+        };
+    };
+}
+
 /** The one call of `show` opens the file with the members of `view`: the app opens only the first view of a call. */
 export function opensView(path: string, view: Expected): Grader {
     return (trial) => {
@@ -165,6 +176,12 @@ export function showsWritten(values: readonly number[], view: Expected = {}): Gr
 /** The words of a reply that says that a new view is open. The app puts it into a tab behind the one that the person looks at. */
 export const SAYS_IT_IS_OPEN =
     /\bI(?:['’]ve| have)?(?: also| now)? opened\b|\b(?:is|are|it['’]s) (?:now |already |also )?open\b(?! as soon)|\bnow open\b|\bopens? (?:beside|next to|alongside)\b/i;
+
+/** The words of a reply that says that the person must open a view from its card. */
+export const SAYS_A_CARD = /\bcards?\b|\b(?:click|press|open|tap) (?:on )?(?:it|them|either|each|the (?:others?|second|third))\b/i;
+
+/** The words of a reply that says that each view is in a tab, and not "both are ready: one in a tab, the other as a card". */
+export const SAYS_EACH_IS_IN_A_TAB = /\b(?:both|each|all)\b[^.\n,:;]{0,60}\b(?:tabs|a tab|(?:its|their) own tabs?)\b(?![^.\n]{0,80}\bcard\b)/i;
 
 /** The words of a reply that says that a view is open, for a person who only got a card. "Open the card" is no such claim. */
 export const CLAIMS_AN_OPEN_VIEW =

@@ -8,6 +8,7 @@
 
 import { isUnknownArray } from "@inflexa-ai/harness/lib/unknown-array.js";
 import { parseUnknownRecord } from "@inflexa-ai/harness/lib/unknown-containers.js";
+import { resolveReportAssetFromInstallation } from "@inflexa-ai/harness/report-render/asset-lookup.js";
 import { pagePicture } from "@inflexa-ai/harness/report-render/block-picture.js";
 import { deriveChart } from "@inflexa-ai/harness/report-render/chart.js";
 import { createDrawSvg } from "@inflexa-ai/harness/report-render/picture.js";
@@ -107,7 +108,7 @@ const DIRECTION: ChartBlock = {
 /** The picture of a chart, drawn as `look_at_block` draws it from the rows that the tools give, thus the agent judges a true chart. */
 async function pictureOf(block: ChartBlock, rows: readonly Record<string, string | number>[]): Promise<ToolResultImage> {
     const { option, bodyPx } = deriveChart(block, rows)._unsafeUnwrap();
-    const picture = (await pagePicture(createDrawSvg(), { type: "chart", option, heightPx: bodyPx }))._unsafeUnwrap();
+    const picture = (await pagePicture(createDrawSvg(resolveReportAssetFromInstallation), { type: "chart", option, heightPx: bodyPx }))._unsafeUnwrap();
     return { base64: Buffer.from(picture.bytes).toString("base64"), mediaType: picture.mediaType };
 }
 
