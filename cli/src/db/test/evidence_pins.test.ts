@@ -233,7 +233,7 @@ describe("the pins and their analysis", () => {
         added(p1, "a1", "out.csv", "file");
         const stays = added(p1, "a2", "f1");
 
-        expect(deleteAnalysis("a1")._unsafeUnwrap()).toBe(1);
+        expect(deleteAnalysis("a1", "any")._unsafeUnwrap()).toBe("deleted");
 
         expect(conn.query("SELECT id FROM evidence_pins").all()).toEqual([{ id: stays.id }]);
     });

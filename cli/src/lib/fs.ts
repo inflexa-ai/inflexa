@@ -289,6 +289,26 @@ export function mkdirNewAsync(path: string, op: string): ResultAsync<boolean, Fs
         .orElse((cause) => (errnoCode(cause) === "EEXIST" ? ok(false) : err<never, FsError>({ type: "io_failed", op, cause })));
 }
 
+/** `path`, or the first one of `<path>-2`, `<path>-3`, and so on, where nothing is, also no link. */
+export function freePathAsync(path: string, op: string): ResultAsync<string, FsError> {
+    return ResultAsync.fromPromise(
+        (async () => {
+            for (let count = 1; ; count++) {
+                const candidate = count === 1 ? path : `${path}-${String(count)}`;
+                const isTaken = await lstat(candidate).then(
+                    () => true,
+                    (cause: unknown) => {
+                        if (isAbsence(cause)) return false;
+                        throw cause;
+                    },
+                );
+                if (!isTaken) return candidate;
+            }
+        })(),
+        (cause): FsError => ({ type: "io_failed", op, cause }),
+    );
+}
+
 /** Remove the folder `path` only when it is empty. An absent folder, and one that holds something, is a success. */
 export function rmdirIfEmptyAsync(path: string, op: string): ResultAsync<void, FsError> {
     return ResultAsync.fromPromise(rmdir(path), (cause) => cause).orElse((cause) => {

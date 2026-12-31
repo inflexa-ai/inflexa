@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 
 import type { DeadAnchorView, PruneAnchorsResponse } from "../../../api/anchors.ts";
 import { fakeClient } from "../../../test_support/fake_client.ts";
+import type { ClientOpts } from "../../api.ts";
 import { anchorPrune } from "../anchors.ts";
 
 const lines: string[] = [];
@@ -47,7 +48,7 @@ async function pruneWith(
         questions.push(question);
         return Promise.resolve(true);
     };
-    await anchorPrune(opts, { interactive: () => interactive, confirm });
+    await anchorPrune(opts, { interactive: () => interactive, confirm, slowAfterMs: 60_000 });
     return { questions, bodies: requests.map((r) => r.body) };
 }
 
@@ -110,6 +111,37 @@ describe("inflexa prune", () => {
             "  Kept anchor D4  /work/d: the server cannot read /work/d.",
         ]);
         expect(questions).toEqual([]);
+    });
+
+    test("the outcome names the folder of the histories one time, and each history with a gap (scenario: A prune keeps the history)", async () => {
+        const histories = [
+            { analysisId: "A1", path: "/data/deleted-analyses/alpha-A1", hasGaps: false },
+            { analysisId: "A2", path: "/data/deleted-analyses/beta-A2", hasGaps: true },
+        ];
+        await pruneWith({ dead: [clear] }, { pruned: ["D1"], purged: 2, histories });
+        expect(lines.slice(-4)).toEqual([
+            "Pruned 1 anchor(s).",
+            "  Reclaimed 2 analysis(es) from Postgres.",
+            "  Their signed provenance stays in /data/deleted-analyses.",
+            "  The provenance of analysis A2 is possibly not complete. The file gaps.txt has the reason: /data/deleted-analyses/beta-A2",
+        ]);
+    });
+
+    test("a slow prune says one time that it still works", async () => {
+        const { opts, requests } = fakeClient(() => ({ status: 200, body: { ...nothing, dead: requests.length === 1 ? [clear] : [], pruned: ["D1"] } }));
+        const stillWorking = Promise.withResolvers<undefined>();
+        const log = spyOn(console, "log").mockImplementation((line: string) => {
+            lines.push(line);
+            if (line.startsWith("Still working.")) stillWorking.resolve(undefined);
+        });
+        // The answer of the prune comes only after the line.
+        const fetch: ClientOpts["fetch"] = async (...args) => {
+            if (requests.length === 1) await stillWorking.promise;
+            return opts.fetch(...args);
+        };
+        await anchorPrune({ ...opts, fetch }, { interactive: () => true, confirm: () => Promise.resolve(true), slowAfterMs: 1 });
+        log.mockRestore();
+        expect(lines.slice(-2)).toEqual(["Still working.", "Pruned 1 anchor(s)."]);
     });
 
     test("when no person sees the list, no warning is accepted, and the command names what it kept (scenario: A prune with no terminal)", async () => {

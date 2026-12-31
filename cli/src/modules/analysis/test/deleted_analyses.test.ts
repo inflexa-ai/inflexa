@@ -38,7 +38,7 @@ afterEach(resetDb);
 describe("the old text of the deleted analyses", () => {
     test("the first cleanup is due with no delete, and it removes the text of a delete (scenario: The first start after the update)", () => {
         expect(due()).toEqual(["before-this-table"]);
-        deleteAnalysis("a1")._unsafeUnwrap();
+        deleteAnalysis("a1", "any")._unsafeUnwrap();
         expect([nameIsOnDisk(), due()]).toEqual([true, ["before-this-table", "a1"]]);
 
         clearDeletedAnalyses();
@@ -60,7 +60,7 @@ describe("the old text of the deleted analyses", () => {
     });
 
     test("a cleanup that cannot run stays due, and the next one does it (scenario: The cleanup fails)", async () => {
-        deleteAnalysis("a1")._unsafeUnwrap();
+        deleteAnalysis("a1", "any")._unsafeUnwrap();
         conn.run("PRAGMA busy_timeout = 0");
         const other = new Database(env.dbPath);
         other.run("BEGIN");
@@ -80,7 +80,7 @@ describe("the old text of the deleted analyses", () => {
     });
 
     test("a full disk leaves the cleanup due, and the log names the space that is necessary", async () => {
-        deleteAnalysis("a1")._unsafeUnwrap();
+        deleteAnalysis("a1", "any")._unsafeUnwrap();
         const disk = spyOn(fs, "statfsSync").mockReturnValue(Object.assign(statfsSync(dirname(env.dbPath)), { bavail: 0 }));
         const log = captureLog();
 
@@ -96,13 +96,13 @@ describe("the old text of the deleted analyses", () => {
     });
 
     test("an analysis that comes back and goes again during a cleanup stays due", () => {
-        deleteAnalysis("a1")._unsafeUnwrap();
+        deleteAnalysis("a1", "any")._unsafeUnwrap();
         const { wipeDeletedText } = util;
         // The place of the write of another process: after the `VACUUM`, and before the rows go.
         const wipe = spyOn(util, "wipeDeletedText").mockImplementation((op) =>
             wipeDeletedText(op).map(() => {
                 insertTestAnalysis(buildAnalysis({ id: "a1", name: asStr256(NAME) }));
-                deleteAnalysis("a1")._unsafeUnwrap();
+                deleteAnalysis("a1", "any")._unsafeUnwrap();
             }),
         );
 

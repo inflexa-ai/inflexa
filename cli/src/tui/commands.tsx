@@ -77,6 +77,7 @@ import { fetchAgents, fetchMe, fetchModels, fetchSettings, updateAgent } from ".
 import { createTransfer } from "../client/store.ts";
 import { contractHome, pinnedFolder } from "../lib/paths.ts";
 import { writeClipboard } from "../lib/clipboard.ts";
+import { withinDeadline } from "../lib/timer.ts";
 import { useDialogBindings } from "./components/dialog/dialog_host.tsx";
 import { formatTokenFigure } from "../lib/usage_format.ts";
 import type { Analysis } from "../types/analysis.ts";
@@ -1527,6 +1528,7 @@ export function DeleteAnalysisFilesDialog(props: { analysis: Analysis; onDecided
                     title: "Delete the files permanently",
                     description:
                         "Remove the workspace directory and everything in it, along with the conversations and run history. This cannot be undone. " +
+                        "It also removes each provenance export of this analysis that an earlier try to delete it put into the data folder of Inflexa. " +
                         "If an earlier version of Inflexa copied input files, the copies in .inflexa/legacy-inputs/ stay",
                 },
             ]}
@@ -1545,7 +1547,7 @@ const DELETE_NEEDS_HARNESS =
 
 /** What the delete of an analysis drives in the client. Tests replace each one, thus the flow runs offline. */
 export type AnalysisDeleteOpts = {
-    /** `DELETE {A}`: the server runs the ordered delete. A kept folder gets a signed PROV-JSON export first, and a lost one a file elsewhere. */
+    /** `DELETE {A}`: the server runs the ordered delete. With the files kept, the signed provenance goes to the disk first. */
     readonly deleteAnalysis: (analysisId: string, workspace: WorkspaceDisposalMode, folder?: "lost") => ResultAsync<DeleteAnalysisResponse, ClientError>;
     /** The newest analysis that is left, to land on, or `null` when none is left or the read fails. */
     readonly nextAnalysis: () => Promise<Analysis | null>;
@@ -1553,12 +1555,13 @@ export type AnalysisDeleteOpts = {
     readonly openAnalysis: (ws: Workspace, a: Analysis) => Promise<void>;
     /** Raise a transient toast. Real: {@link notify}. Injected so every outcome is observable. */
     readonly notify: (notice: Notice) => void;
+    /** How long the delete is silent before one notice says that it still works. */
+    readonly slowAfterMs: number;
 };
 
 /** The production {@link AnalysisDeleteOpts}. */
 export const DEFAULT_ANALYSIS_DELETE_OPTS: AnalysisDeleteOpts = {
-    deleteAnalysis: (analysisId, workspace, folder) =>
-        deleteAnalysis(analysisId, { workspace, export: workspace === "keep" || folder === "lost" ? "prov-json" : "none", folder }),
+    deleteAnalysis: (analysisId, workspace, folder) => deleteAnalysis(analysisId, { workspace, export: workspace === "keep" ? "prov-json" : "none", folder }),
     nextAnalysis: async () =>
         (await fetchAnalyses({ page: 0, perPage: 1 })).match(
             (list) => (list.analyses[0] === undefined ? null : toAnalysis(list.analyses[0])),
@@ -1566,19 +1569,21 @@ export const DEFAULT_ANALYSIS_DELETE_OPTS: AnalysisDeleteOpts = {
         ),
     openAnalysis: (ws, a) => openAnalysis(ws, a),
     notify,
+    slowAfterMs: 3_000,
 };
 
 /** What the notice of a delete says about the files. */
 function folderFate(workspace: WorkspaceDisposalView, exportPath: string | undefined): string {
+    const provenance = exportPath === undefined ? "" : `, and its provenance is at ${exportPath}`;
     switch (workspace.kind) {
         case "archived":
             return `files kept at ${workspace.path}`;
         case "deleted":
             return "files deleted";
         case "absent":
-            return "it had no files on disk";
+            return `it had no files on disk${provenance}`;
         case "left":
-            return exportPath === undefined ? "its folder was not touched" : `its folder was not touched, and its provenance is at ${exportPath}`;
+            return `its folder was not touched${provenance}`;
         default: {
             const exhaustive: never = workspace;
             throw new Error(`unhandled workspace disposal: ${JSON.stringify(exhaustive)}`);
@@ -1593,8 +1598,8 @@ function folderFate(workspace: WorkspaceDisposalView, exportPath: string | undef
  * then the row. A failed disposal or purge leaves the analysis in place, and its message says so.
  *
  * A damaged signing key refuses each delete of an analysis with entries in the provenance log. A delete that keeps the files
- * refuses when its export fails. A delete of the files goes on, and that fact rides the outcome notice of the delete, because
- * the toast channel replaces what is showing with the next arrival.
+ * refuses when its export fails. A history with gaps rides the outcome notice of the delete, because the toast channel replaces
+ * what is showing with the next arrival.
  *
  * A folder that cannot be reached refuses the delete. Then a second question offers the delete without the folder, for a
  * drive that is lost: `folder` is the answer to it.
@@ -1606,7 +1611,14 @@ export async function deleteAnalysisWith(
     opts: AnalysisDeleteOpts = DEFAULT_ANALYSIS_DELETE_OPTS,
     folder?: "lost",
 ): Promise<void> {
-    const deleted = await opts.deleteAnalysis(a.id, disposal === "archive" ? "keep" : "delete", folder);
+    const deleting = opts.deleteAnalysis(a.id, disposal === "archive" ? "keep" : "delete", folder);
+    // A timer needs a promise, and the one of the answer goes on after it.
+    const settled = deleting.match(
+        () => undefined,
+        () => undefined,
+    );
+    if ((await withinDeadline(settled, opts.slowAfterMs)).kind === "timeout") opts.notify({ kind: "info", text: `Still deleting "${a.name}".` });
+    const deleted = await deleting;
     if (deleted.isErr()) {
         const e = deleted.error;
         if (folder === undefined && isFolderUnreachable(e)) {
@@ -1634,12 +1646,7 @@ export async function deleteAnalysisWith(
     }
     const { workspace, export: exported, exportPath } = deleted.value;
     const fate = folderFate(workspace, exportPath);
-    const provenanceNote =
-        exported === "failed"
-            ? ", but its provenance could not be exported"
-            : exported === "written_unflushed"
-              ? ", though its provenance export may be missing this session's last activity"
-              : "";
+    const provenanceNote = exported === "written_with_gaps" ? ", but its provenance is possibly not complete: the file gaps.txt in it has the reason" : "";
     opts.notify({ kind: provenanceNote ? "warn" : "info", text: `Deleted analysis "${a.name}" — ${fate}${provenanceNote}` });
     const next = await opts.nextAnalysis();
     if (next !== null) void opts.openAnalysis(ctx, next);

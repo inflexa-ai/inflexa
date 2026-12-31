@@ -3,7 +3,17 @@ import { err, errAsync, ok, okAsync, ResultAsync, type Result } from "neverthrow
 import type { Analysis } from "../../types/analysis.ts";
 import type { DbError } from "../../db/errors.ts";
 import { getAnalysis } from "../../db/primary_query.ts";
-import { isDirWritable, lookAtPath, mkdirResultAsync, pathExistsAsync, renameResultAsync, rmResultAsync, type FsError, type PathLook } from "../../lib/fs.ts";
+import {
+    freePathAsync,
+    isDirWritable,
+    lookAtPath,
+    mkdirResultAsync,
+    pathExistsAsync,
+    renameResultAsync,
+    rmResultAsync,
+    type FsError,
+    type PathLook,
+} from "../../lib/fs.ts";
 import { withinDeadline } from "../../lib/timer.ts";
 import { MARKER_READ_LIMIT_MS, resolveAnchor } from "../anchor/anchor.ts";
 import { missingDriveAt } from "../anchor/missing_drive.ts";
@@ -254,16 +264,6 @@ export type WorkspaceDisposal =
     /** There was no tree to dispose of — never created, already removed, or the disk says that its folder is gone. */
     | { kind: "absent" };
 
-/** First unused `.inflexa/analyses_archived/<slug>` name, so archiving the same slug twice never clobbers. */
-async function freeArchivePath(anchorPath: string, slug: string): Promise<string> {
-    const base = join(anchorPath, archivedOutputSubdir(slug));
-    if (!(await pathExistsAsync(base))) return base;
-    for (let i = 2; ; i++) {
-        const candidate = `${base}-${i}`;
-        if (!(await pathExistsAsync(candidate))) return candidate;
-    }
-}
-
 /**
  * Retire a deleted analysis's workspace tree.
  *
@@ -292,12 +292,14 @@ export function disposeWorkspace(
             .map((): WorkspaceDisposal => ({ kind: "deleted", path: root }))
             .mapErr(failed);
 
-    return ResultAsync.fromSafePromise(freeArchivePath(home, analysis.slug)).andThen((dest) =>
-        mkdirResultAsync(dirname(dest), "disposeWorkspace:mkdir")
-            .andThen(() => renameResultAsync(root, dest, "disposeWorkspace:archive"))
-            .map((): WorkspaceDisposal => ({ kind: "archived", path: dest }))
-            .mapErr(failed),
-    );
+    // A free name, thus an archive of the same slug never takes the place of an older one.
+    return freePathAsync(join(home, archivedOutputSubdir(analysis.slug)), "disposeWorkspace:name")
+        .andThen((dest) =>
+            mkdirResultAsync(dirname(dest), "disposeWorkspace:mkdir")
+                .andThen(() => renameResultAsync(root, dest, "disposeWorkspace:archive"))
+                .map((): WorkspaceDisposal => ({ kind: "archived", path: dest })),
+        )
+        .mapErr(failed);
 }
 
 /**

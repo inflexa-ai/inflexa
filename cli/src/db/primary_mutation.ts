@@ -1,4 +1,5 @@
 import type { Database, SQLQueryBindings } from "bun:sqlite";
+import type { LeafKind } from "@inflexa-ai/prov-kernel";
 import { randomUUIDv7 } from "bun";
 import { err, ok, Result } from "neverthrow";
 import { tryMutation, walPathOf, withTransaction } from "./util.ts";
@@ -320,19 +321,39 @@ export function recordAnalysisActivity(id: string, atMs: number): Result<number,
     });
 }
 
-/** Deletes a single analysis by id. Its child rows (the run marks, the legacy mark, the recent files, the evidence pins) cascade via their FKs. Returns rows deleted from analyses — `0` when no such row exists. An analysis with entries in the provenance log is a `constraint_violation` (`foreign_key`): {@link appendProvLog} deletes it with its `redact`. In another transaction the answer is an `ok`, and the commit of that transaction gives the violation. */
-export function deleteAnalysis(id: string): Result<number, DbError> {
-    return withTransaction("deleteAnalysis", () => tryMutation("deleteAnalysis", (conn) => deleteAnalysisRow(conn, id)));
+/**
+ * Which document from before the log the caller of a delete knows, for example a `ProvenanceVersion` from before an export. A row with
+ * another chain hash has a document that the caller did not see. `any`: the person deletes the history too.
+ */
+export type ExpectedProvenance = { readonly chainHash: string | null } | "any";
+
+/**
+ * Deletes a single analysis by id. Its child rows (the run marks, the legacy mark, the recent files, the evidence pins) cascade via
+ * their FKs. `absent`: the database has no row of it. `changed`: its row is not the `expected` one, and nothing is written.
+ *
+ * An analysis with entries in the provenance log is a `constraint_violation` (`foreign_key`): {@link appendProvLog} deletes it with its
+ * `redact`. In another transaction the answer is an `ok`, and the commit of that transaction gives the violation.
+ */
+export function deleteAnalysis(id: string, expected: ExpectedProvenance): Result<"deleted" | "absent" | "changed", DbError> {
+    return withTransaction("deleteAnalysis", () => tryMutation("deleteAnalysis", (conn) => deleteAnalysisRow(conn, id, expected)));
 }
 
 /**
  * The delete of one analysis, for {@link deleteAnalysis} and for the erase in {@link appendProvLog}. The caller has a transaction:
  * the delete writes the row of `deleted_analyses` with it, thus the removal of the old bytes is not lost.
  */
-function deleteAnalysisRow(conn: Database, id: string): number {
-    const deleted = countDeleted(conn, "DELETE FROM analyses WHERE id = ? RETURNING id", id);
-    if (deleted > 0) insertDeletedAnalysis(conn, id);
-    return deleted;
+function deleteAnalysisRow(conn: Database, id: string, expected: ExpectedProvenance): "deleted" | "absent" | "changed" {
+    const isAny = expected === "any";
+    const deleted = countDeleted(
+        conn,
+        "DELETE FROM analyses WHERE id = ?1 AND (?2 OR provenance_chain_hash IS ?3) RETURNING id",
+        id,
+        isAny,
+        isAny ? null : expected.chainHash,
+    );
+    if (deleted === 0) return conn.query("SELECT 1 FROM analyses WHERE id = ?").get(id) === null ? "absent" : "changed";
+    insertDeletedAnalysis(conn, id);
+    return "deleted";
 }
 
 /**
@@ -2064,7 +2085,7 @@ export function openProvLog(origin: string): Result<ProvLog, DbError> {
 }
 
 /** A leaf that {@link appendProvLog} writes, with its entry. */
-export type NewProvLogLeaf = ProvLogLeafRow & {
+export type NewProvLogLeaf = Omit<ProvLogLeafRow, "kind"> & {
     /** `<kind> <eventId>`, or `null` with `part` and `parts` for a kind with no event: `key`, `redact`, and `operator`. */
     readonly event: string | null;
     readonly part: number | null;
@@ -2072,7 +2093,14 @@ export type NewProvLogLeaf = ProvLogLeafRow & {
     /** The exact entry. */
     readonly envelope: string;
     readonly nonce: Uint8Array;
-};
+} & (
+        | { readonly kind: Exclude<LeafKind, "redact"> }
+        | {
+              readonly kind: "redact";
+              /** On the leaf, because each erase has this leaf: no `redact` compiles without it, and no other append has it. */
+              readonly expected: ExpectedProvenance;
+          }
+    );
 
 /** One append: new leaves of one subject, and the tree after them. */
 export type ProvLogAppend = {
@@ -2112,7 +2140,7 @@ export const EMPTY_PROV_LOG_SUBJECT_SQL = "UPDATE prov_log_subjects SET subject 
  * error, because no flush proves a leaf in it.
  *
  * Each other answer writes nothing. `moved`: the size of the log is not `size`. `no-analysis`: the subject is an analysis with no
- * row, and no leaf is a `redact`.
+ * row, and no leaf is a `redact`. `changed`: the analysis of a `redact` has a row that is not the `expected` one.
  *
  * A `redact` leaf erases its analysis: in each log each other entry, the text of the subject, and its salt, and then the document and
  * the row of the analysis with its child rows. It also erases an analysis whose row is gone already. A `redact` of a subject that is no
@@ -2124,7 +2152,7 @@ export const EMPTY_PROV_LOG_SUBJECT_SQL = "UPDATE prov_log_subjects SET subject 
  *
  * A trial gives the answer that the append has now, and rolls back.
  */
-export function appendProvLog(append: ProvLogAppend, opts: { isTrial?: boolean } = {}): Result<"appended" | "moved" | "no-analysis", DbError> {
+export function appendProvLog(append: ProvLogAppend, opts: { isTrial?: boolean } = {}): Result<"appended" | "moved" | "no-analysis" | "changed", DbError> {
     return tryMutation("appendProvLog", refuseOpenTransaction).andThen(() => withTransaction("appendProvLog", () => appendIn(append), opts));
 }
 
@@ -2138,15 +2166,16 @@ function refuseOpenTransaction(conn: Database): void {
 }
 
 /** The body of {@link appendProvLog}, in its transaction. */
-function appendIn({ size, salt, leaves, hashes, note, logId, subject }: ProvLogAppend): Result<"appended" | "moved" | "no-analysis", DbError> {
+function appendIn({ size, salt, leaves, hashes, note, logId, subject }: ProvLogAppend): Result<"appended" | "moved" | "no-analysis" | "changed", DbError> {
     return getProvLogCheckpoint(logId).andThen((newest) =>
         tryMutation("appendProvLog", (conn) => {
             // Its throw rolls the transaction back when the database has no WAL.
             walPathOf(conn);
-            const redact = leaves.find(({ kind }) => kind === "redact");
+            const redact = leaves.find((leaf) => leaf.kind === "redact");
             // The foreign key tests the row only when the subject is new. The prefix is the one of `prov_log_subjects.analysis_id`.
             const analysisId = subject.startsWith("analysis:") ? subject.slice("analysis:".length) : null;
             if (redact === undefined && analysisId !== null && conn.query("SELECT 1 FROM analyses WHERE id = ?").get(analysisId) === null) return "no-analysis";
+            if (redact !== undefined && analysisId !== null && hasOtherProvenance(conn, analysisId, redact.expected)) return "changed";
             if ((newest?.treeSize ?? 0) !== size) return "moved";
 
             const known = conn.query<{ id: number }, [number, string]>("SELECT id FROM prov_log_subjects WHERE log_id = ? AND subject = ?").get(logId, subject);
@@ -2185,7 +2214,8 @@ function appendIn({ size, salt, leaves, hashes, note, logId, subject }: ProvLogA
                 // The cascade does not run for an analysis whose row is gone already.
                 conn.query("DELETE FROM prov_log_documents WHERE analysis_id = ?").run(erasedId);
                 // Also with no row, the erase took entries and a document, and their text stays in the free pages.
-                if (deleteAnalysisRow(conn, erasedId) === 0) insertDeletedAnalysis(conn, erasedId);
+                // `any`: the look before the first write compared the row, and the transaction holds the write lock.
+                if (deleteAnalysisRow(conn, erasedId, "any") === "absent") insertDeletedAnalysis(conn, erasedId);
             }
 
             // One statement for each hash, because a list of blobs has no parameter: slices of one blob would hide a hash
@@ -2196,6 +2226,12 @@ function appendIn({ size, salt, leaves, hashes, note, logId, subject }: ProvLogA
             return "appended";
         }),
     );
+}
+
+/** Whether the analysis has a row, and that row is not the `expected` one. */
+function hasOtherProvenance(conn: Database, analysisId: string, expected: ExpectedProvenance): boolean {
+    if (expected === "any") return false;
+    return conn.query("SELECT 1 FROM analyses WHERE id = ? AND provenance_chain_hash IS NOT ?").get(analysisId, expected.chainHash) !== null;
 }
 
 /** Inserts a subject with the next id, and gives the id. */

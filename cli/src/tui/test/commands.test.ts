@@ -3,7 +3,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUIDv7 } from "bun";
-import { err, errAsync, ok, okAsync } from "neverthrow";
+import { err, errAsync, ok, okAsync, ResultAsync } from "neverthrow";
 import { z } from "zod";
 
 import { __setReleaseTrustJsonForTest } from "../../modules/prov/verify_file.ts";
@@ -428,6 +428,7 @@ describe("analysis delete (client)", () => {
             notify: (n) => {
                 notices.push(n);
             },
+            slowAfterMs: 60_000,
         };
         return { opts, requests, landed, notices };
     }
@@ -497,16 +498,28 @@ describe("analysis delete (client)", () => {
         expect(f.notices.at(-1)?.text).toContain("harness is not running");
     });
 
-    test("a failed or unflushed export rides the outcome notice of the delete", async () => {
-        const failed = flow({ response: { deleted: true, workspace: { kind: "archived", path: ARCHIVE_PATH }, export: "failed" } });
-        await deleteAnalysisWith(scope().ws, ANALYSIS, "archive", failed.opts);
-        expect(failed.notices.at(-1)?.kind).toBe("warn");
-        expect(failed.notices.at(-1)?.text).toContain('Deleted analysis "Alpha"');
-        expect(failed.notices.at(-1)?.text).toContain("provenance could not be exported");
+    test("a history with gaps rides the outcome notice of the delete, with the place of the history", async () => {
+        const f = flow({ response: { deleted: true, workspace: { kind: "absent" }, export: "written_with_gaps", exportPath: "/data/alpha-1" } });
+        await deleteAnalysisWith(scope().ws, ANALYSIS, "archive", f.opts);
+        expect(f.notices).toEqual([
+            {
+                kind: "warn",
+                text: 'Deleted analysis "Alpha" — it had no files on disk, and its provenance is at /data/alpha-1, but its provenance is possibly not complete: the file gaps.txt in it has the reason',
+            },
+        ]);
+    });
 
-        const unflushed = flow({ response: { deleted: true, workspace: { kind: "archived", path: ARCHIVE_PATH }, export: "written_unflushed" } });
-        await deleteAnalysisWith(scope().ws, ANALYSIS, "archive", unflushed.opts);
-        expect(unflushed.notices.at(-1)?.text).toContain("may be missing this session's last activity");
+    test("a slow delete tells one time that it still works", async () => {
+        const f = flow();
+        const answer = Promise.withResolvers<undefined>();
+        const deleteAnalysis: AnalysisDeleteOpts["deleteAnalysis"] = (...args) =>
+            ResultAsync.fromSafePromise(answer.promise).andThen(() => f.opts.deleteAnalysis(...args));
+        const notify = (notice: Notice): void => {
+            f.notices.push(notice);
+            answer.resolve(undefined);
+        };
+        await deleteAnalysisWith(scope().ws, ANALYSIS, "archive", { ...f.opts, deleteAnalysis, notify, slowAfterMs: 1 });
+        expect(f.notices.map(({ text }) => text.slice(0, 22))).toEqual(['Still deleting "Alpha"', 'Deleted analysis "Alph']);
     });
 
     test("an analysis with no folder on disk says so", async () => {

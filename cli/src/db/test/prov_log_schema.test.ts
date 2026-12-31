@@ -5,6 +5,7 @@ import { ok } from "neverthrow";
 
 import { env } from "../../lib/env.ts";
 import { errnoCode } from "../../lib/fs.ts";
+import { sha256Of } from "../../lib/hash.ts";
 import { present } from "../../lib/present.ts";
 import { freshDb, resetDb } from "../../test_support/db.ts";
 import { stringContaining } from "../../test_support/matchers.ts";
@@ -17,14 +18,18 @@ import {
     LIST_PROV_LOG_SUBJECT_IDS_SQL,
     type NewProvLogLeaf,
     type ProvLogAppend,
+    updateAnalysisProvenance,
     writeProvLogDocument,
 } from "../primary_mutation.ts";
 import {
     GET_OPEN_PROV_LOG_SQL,
     GET_PROV_LOG_CHECKPOINT_AT_SQL,
     GET_PROV_LOG_CHECKPOINT_SQL,
+    GET_PROV_LOG_DOCUMENT_SQL,
     GET_PROV_LOG_SUBJECT_SQL,
+    getProvenanceVersion,
     getProvLogCheckpoint,
+    getProvLogDocument,
     getProvLogSubject,
     getProvLogCheckpointAt,
     LIST_PROV_LOG_HASHES_SQL,
@@ -132,6 +137,12 @@ beforeEach(() => {
 });
 
 const rowsOf = (tables: readonly string[]): unknown[] => tables.map((table) => db.query(`SELECT * FROM ${table}`).all());
+
+const tableNames = (): string[] =>
+    db
+        .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name <> '_migrations'")
+        .all()
+        .map(({ name }) => name);
 
 /** The statement fails with exactly `message`, and no row of the log changes. */
 function expectRefused(run: () => void, message: string): void {
@@ -822,10 +833,7 @@ test("the migration changes no other table of a database at the version before i
     db.run("INSERT INTO evidence_pins (id, created_at, kind, evidence_id, analysis_id) VALUES ('e1', 1, 'file', 'f', 'a1')");
     const schema = (): { name: string }[] => db.query<{ name: string }, []>("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name").all();
     const before = schema();
-    const tables = db
-        .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table' AND name <> '_migrations'")
-        .all()
-        .map((t) => t.name);
+    const tables = tableNames();
     const rows = rowsOf(tables);
 
     migrate(db, VERSION);
@@ -864,34 +872,48 @@ describe("the functions of the log", () => {
     afterEach(resetDb);
 
     const hex = (fill: number): string => Buffer.from(bytes(fill)).toString("hex");
+    type RedactLeaf = Extract<NewProvLogLeaf, { kind: "redact" }>;
+    type LeafChange = Partial<Omit<NewProvLogLeaf, "kind">> &
+        (Pick<RedactLeaf, "kind" | "expected"> | { readonly kind?: Exclude<NewProvLogLeaf["kind"], "redact"> });
     /** The second leaf of `analysis:a`. */
-    const leafAt = (leafIndex: number, change: Partial<NewProvLogLeaf> = {}): NewProvLogLeaf => ({
-        leafIndex,
-        kind: "entry",
-        subjectKey: hex(1),
-        subjectSeq: 1,
-        prevLeafIndex: 0,
-        prevLeafHash: hex(8),
-        commitment: hex(9),
-        event: "entry e2",
-        part: 1,
-        parts: 1,
-        envelope: "{}",
-        nonce: bytes(5),
-        ...change,
-    });
-    const REDACT = { kind: "redact", event: null, part: null, parts: null } as const;
-    const appendAt = (size: number, leaves = [leafAt(size)], hashes = [3], change: Partial<ProvLogAppend> = {}): ReturnType<typeof appendProvLog> =>
-        appendProvLog({
-            size,
-            salt: bytes(4),
-            leaves,
-            hashes: new Map(hashes.map((index) => [index, bytes(3)])),
-            note: noteOf("log.example/1", size + leaves.length),
-            logId: 1,
-            subject: "analysis:a",
-            ...change,
-        });
+    const leafAt = (leafIndex: number, change: LeafChange = {}): NewProvLogLeaf => {
+        const leaf = {
+            leafIndex,
+            subjectKey: hex(1),
+            subjectSeq: 1,
+            prevLeafIndex: 0,
+            prevLeafHash: hex(8),
+            commitment: hex(9),
+            event: "entry e2",
+            part: 1,
+            parts: 1,
+            envelope: "{}",
+            nonce: bytes(5),
+        };
+        return change.kind === "redact" ? { ...leaf, ...change } : { ...leaf, kind: "entry", ...change };
+    };
+    const NO_EVENT = { event: null, part: null, parts: null } as const;
+    const REDACT = { ...NO_EVENT, kind: "redact", expected: "any" } as const;
+    const appendAt = (
+        size: number,
+        leaves = [leafAt(size)],
+        hashes = [3],
+        change: Partial<ProvLogAppend> = {},
+        opts?: { isTrial: boolean },
+    ): ReturnType<typeof appendProvLog> =>
+        appendProvLog(
+            {
+                size,
+                salt: bytes(4),
+                leaves,
+                hashes: new Map(hashes.map((index) => [index, bytes(3)])),
+                note: noteOf("log.example/1", size + leaves.length),
+                logId: 1,
+                subject: "analysis:a",
+                ...change,
+            },
+            opts,
+        );
 
     test("the size of a log is the one of its newest checkpoint, and a log with no checkpoint gives null", () => {
         expect(getProvLogCheckpoint(1)._unsafeUnwrap()).toEqual({ treeSize: 2, note: noteOf("log.example/1", 2) });
@@ -950,7 +972,7 @@ describe("the functions of the log", () => {
         expect(rowsOf(LOG_TABLES)).toEqual(before);
     });
 
-    const rowsOfAll = (): unknown[] => rowsOf([...LOG_TABLES, "analyses", "prov_log_documents", "deleted_analyses"]);
+    const rowsOfAll = (): unknown[] => rowsOf(tableNames());
     const deletedIds = (): { id: string }[] => db.query<{ id: string }, []>("SELECT id FROM deleted_analyses ORDER BY created_at").all();
     const FOREIGN_KEY = { type: "constraint_violation", constraint: "foreign_key" };
     const FIRST_REDACT = "prov_log_leaves.kind is a redact in the first leaf of its subject";
@@ -970,7 +992,7 @@ describe("the functions of the log", () => {
         const other = getProvLogSubject(1, "analysis:b")._unsafeUnwrap();
         const others = ["analyses WHERE id <> 'a'", "prov_log_documents WHERE analysis_id <> 'a'"];
         const before = rowsOf(others);
-        expect(deleteAnalysis("a")._unsafeUnwrapErr()).toMatchObject(FOREIGN_KEY);
+        expect(deleteAnalysis("a", "any")._unsafeUnwrapErr()).toMatchObject(FOREIGN_KEY);
 
         expect(appendAt(2, [leafAt(2, REDACT)])._unsafeUnwrap()).toBe("appended");
 
@@ -984,6 +1006,44 @@ describe("the functions of the log", () => {
         expect(rowsOf(["analyses WHERE id = 'a'", "prov_log_documents WHERE analysis_id = 'a'"])).toEqual([[], []]);
         expect(rowsOf(others)).toEqual(before);
         expect(deletedIds()).toEqual([{ id: "before-this-table" }, { id: "a" }]);
+    });
+
+    test.each([
+        ["no document", null],
+        ["a document", "chain-1"],
+    ])("a redact that knows %s writes nothing after a newer document, and its trial has the same answer", (_name, chainHash) => {
+        insertDocument("a");
+        if (chainHash !== null) updateAnalysisProvenance("a", "old", chainHash, "s")._unsafeUnwrap();
+        const known = present(getProvenanceVersion("a")._unsafeUnwrap());
+        updateAnalysisProvenance("a", "newer", "chain-2", "s")._unsafeUnwrap();
+        const before = rowsOfAll();
+
+        for (const isTrial of [true, false]) {
+            // Also after another append: a new plan cannot change the answer.
+            for (const size of [2, 1])
+                expect(appendAt(size, [leafAt(size, { ...REDACT, expected: known })], [3], {}, { isTrial })._unsafeUnwrap()).toBe("changed");
+            expect(rowsOfAll()).toEqual(before);
+        }
+
+        const newest = present(getProvenanceVersion("a")._unsafeUnwrap());
+        expect(appendAt(2, [leafAt(2, { ...REDACT, expected: newest })])._unsafeUnwrap()).toBe("appended");
+        expect(rowsOf(["analyses WHERE id = 'a'"])).toEqual([[]]);
+    });
+
+    test("a redact that takes any document erases an analysis that has one", () => {
+        updateAnalysisProvenance("a", "old", "chain-1", "s")._unsafeUnwrap();
+
+        expect(appendAt(2, [leafAt(2, REDACT)])._unsafeUnwrap()).toBe("appended");
+        expect(rowsOf(["analyses WHERE id = 'a'"])).toEqual([[]]);
+    });
+
+    test("a redact erases an old analysis that has a document and no chain hash", () => {
+        db.run("UPDATE analyses SET provenance = 'old' WHERE id = 'a'");
+        const known = present(getProvenanceVersion("a")._unsafeUnwrap());
+
+        expect(known).toEqual({ isStored: true, chainHash: null });
+        expect(appendAt(2, [leafAt(2, { ...REDACT, expected: known })])._unsafeUnwrap()).toBe("appended");
+        expect(rowsOf(["analyses WHERE id = 'a'"])).toEqual([[]]);
     });
 
     test("a fault after the erase takes the erase, the delete of the row, and the row of deleted_analyses back", () => {
@@ -1009,6 +1069,18 @@ describe("the functions of the log", () => {
         expect(rowsOfAll()).toEqual(before);
     });
 
+    test("the document of an analysis is the newest one that was written, and only its digest and a limit of its bytes give it", () => {
+        const [first, newest] = ['{"name":"a"}', '{"name":"µ-𝛽-試験"}'];
+        for (const document of [first, newest]) {
+            expect(writeProvLogDocument("a", sha256Of(document), document)._unsafeUnwrap()).toBe("written");
+            expect(getProvLogDocument("a", sha256Of(document), Buffer.byteLength(document))._unsafeUnwrap()).toBe(document);
+        }
+
+        expect(getProvLogDocument("a", sha256Of(newest), Buffer.byteLength(newest) - 1)._unsafeUnwrap()).toBeNull();
+        expect(getProvLogDocument("a", sha256Of(first), 1024)._unsafeUnwrap()).toBeNull();
+        expect(getProvLogDocument("b", sha256Of(newest), 1024)._unsafeUnwrap()).toBeNull();
+    });
+
     describe("an analysis whose row is gone, and not its subject and its document", () => {
         beforeEach(() => {
             for (const id of ["a", "b"]) insertDocument(id);
@@ -1017,8 +1089,8 @@ describe("the functions of the log", () => {
             db.run("PRAGMA foreign_keys = ON");
         });
 
-        test("the append of a redact erases it with its document", () => {
-            expect(appendAt(2, [leafAt(2, REDACT)])._unsafeUnwrap()).toBe("appended");
+        test.each(["any", { chainHash: "chain-1" }] as const)("the append of a redact that knows %j erases it with its document", (expected) => {
+            expect(appendAt(2, [leafAt(2, { ...REDACT, expected })])._unsafeUnwrap()).toBe("appended");
 
             expect(getProvLogSubject(1, "analysis:a")._unsafeUnwrap()).toBeNull();
             expect(db.query("SELECT analysis_id FROM prov_log_documents").all()).toEqual([{ analysis_id: "b" }]);
@@ -1101,7 +1173,7 @@ describe("the functions of the log", () => {
 
     test("an append in another transaction writes nothing, and that transaction stays open and complete (scenario: A write in the transaction of a caller)", () => {
         const subject = "log:log.example/1";
-        const first = leafAt(2, { ...REDACT, kind: "operator", subjectKey: hex(12), subjectSeq: 0, prevLeafIndex: -1, prevLeafHash: hex(0) });
+        const first = leafAt(2, { ...NO_EVENT, kind: "operator", subjectKey: hex(12), subjectSeq: 0, prevLeafIndex: -1, prevLeafHash: hex(0) });
         expect(appendAt(2, [first], [3], { subject })._unsafeUnwrap()).toBe("appended");
         const before = rowsOf(LOG_TABLES);
         // The delete trigger refuses the entries of this `redact`, and its `RAISE(ROLLBACK)` ends each open transaction.
@@ -1131,7 +1203,7 @@ describe("the functions of the log", () => {
 
         const outer = withTransaction("outer", () => {
             insertAnalysis("d");
-            expect(deleteAnalysis("a")._unsafeUnwrap()).toBe(1);
+            expect(deleteAnalysis("a", "any")._unsafeUnwrap()).toBe("deleted");
             return ok(undefined);
         });
 
@@ -1241,7 +1313,7 @@ describe("the functions of the log", () => {
         expect(append(2, leafAt(2, { ...REDACT, ...first }), [3])._unsafeUnwrapErr()).toMatchObject(refused(FIRST_REDACT));
         expect(rowsOfAll()).toEqual(empty);
 
-        expect(append(2, leafAt(2, { ...REDACT, ...first, kind: "operator" }), [3])._unsafeUnwrap()).toBe("appended");
+        expect(append(2, leafAt(2, { ...NO_EVENT, ...first, kind: "operator" }), [3])._unsafeUnwrap()).toBe("appended");
         const before = rowsOfAll();
         const redact = leafAt(3, { ...REDACT, subjectKey: hex(12), prevLeafIndex: 2 });
         expect(append(3, redact, [4, 5, 6])._unsafeUnwrapErr()).toMatchObject(refused(DELETE_REFUSED));
@@ -1296,7 +1368,7 @@ describe("the functions of the log", () => {
         );
         expect(db.query("SELECT log_id, leaf_index FROM prov_log_payloads WHERE subject_id > 1").all()).toEqual([{ log_id: 3, leaf_index: 1 }]);
         expect(rowsOf(["analyses WHERE id = 'b'", "prov_log_documents WHERE analysis_id = 'b'"])).toEqual([[], []]);
-        expect(deleteAnalysis("a")._unsafeUnwrapErr()).toMatchObject(FOREIGN_KEY);
+        expect(deleteAnalysis("a", "any")._unsafeUnwrapErr()).toMatchObject(FOREIGN_KEY);
     });
 
     test("an append to a closed log writes nothing (scenario: A leaf of an older log)", () => {
@@ -1332,7 +1404,7 @@ describe("the functions of the log", () => {
         insertNext("prov_logs", { id: 1, origin: "log.example/1" });
         let size = 0;
         let hashIndex = 0;
-        const append = (id: string, count: number, change: Partial<NewProvLogLeaf> = {}): void => {
+        const append = (id: string, count: number, change: LeafChange = {}): void => {
             const hashes = new Map<number, Uint8Array>();
             const leaves = Array.from({ length: count }, (_, i): NewProvLogLeaf => {
                 const leafIndex = size + i;
@@ -1492,6 +1564,12 @@ describe("the query plans of the log", () => {
                 "SEARCH p USING INDEX sqlite_autoindex_prov_log_payloads_1 (log_id=? AND leaf_index=?) LEFT-JOIN",
                 HEAD,
             ],
+        ],
+        [
+            "the document of an analysis",
+            GET_PROV_LOG_DOCUMENT_SQL,
+            ["a", "b", 1],
+            ["SEARCH prov_log_documents USING INDEX sqlite_autoindex_prov_log_documents_1 (analysis_id=?)"],
         ],
         [
             "the entries that an erase deletes",

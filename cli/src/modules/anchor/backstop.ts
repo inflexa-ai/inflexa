@@ -4,15 +4,18 @@ import { err, ok, Result, ResultAsync } from "neverthrow";
 // carries — the two are different stores with different recoveries, and a prune abort has to name which.
 import type { AnalysisPurgeOutcome, DbError as PgError, ProvLogError } from "@inflexa-ai/harness";
 import type { BusyReason } from "../../api/analyses.ts";
-import type { KeptAnchorView, UnclearPlace } from "../../api/anchors.ts";
+import type { KeptAnchorView, PrunedHistoryView, UnclearPlace } from "../../api/anchors.ts";
 import type { Anchor } from "../../types/anchor.ts";
+import type { Analysis } from "../../types/analysis.ts";
 import type { DbError } from "../../db/errors.ts";
 import { countItemsUnder, getAnchor, listAnchorHomes, listAnchors, type AnchorHome } from "../../db/primary_query.ts";
 import { deletePrunedAnchors, relocateAnchors, relocatePrefixRefusal, type RelocatePrefixRefusal } from "../../db/primary_mutation.ts";
 import type { PathLook } from "../../lib/fs.ts";
+import { present } from "../../lib/present.ts";
 import { canonicalPathAsync } from "../../lib/paths.ts";
 import { withinDeadline } from "../../lib/timer.ts";
-import { eraseReason, type AnalysisEraser } from "../prov/log_store.ts";
+import { discardHistory, type KeepHistoryError, type KeptHistory } from "../prov/bundle.ts";
+import { eraseReason, isNewerThanExport, type AnalysisEraser } from "../prov/log_store.ts";
 import { readMarker, type MarkerError } from "./marker.ts";
 import { classifyMarkerSighting, forgetSearchMisses, pointAnchorAt, resolveAnchor } from "./anchor.ts";
 import { missingDriveAt } from "./missing_drive.ts";
@@ -260,25 +263,33 @@ export async function stillDeadAnchors(
  * Why a prune stopped. The prune is its own recovery: the folders are still gone, so a new run selects
  * the same anchors, and the purge is idempotent, so a second purge of an analysis costs nothing.
  *
- * `erase_refused` comes before each purge: the provenance log cannot erase the entries of the analysis now.
+ * `erase_refused` comes before each purge: the provenance log cannot erase the entries of the analysis now. So does
+ * `history_refused`: the history of the analysis is not on the disk.
  * `purge_failed` and `busy` come before the SQLite stage, thus each anchor and analysis row is still present.
  * `busy` names an analysis that work entered after the check of the caller, and the next run keeps its anchor.
  * `delete_failed` can leave some of the analyses deleted, because each delete is a transaction of its own. `deleted` is their
  * count. Each anchor stays, and the next run purges and deletes the rest.
  * `sqlite_failed` after the deletes leaves each anchor with no analysis, and the next run deletes it.
+ * `histories` names the history of each deleted analysis, because no later run names those analyses. It also names the one of a delete
+ * that failed with no proof that its row stays.
  */
 export type PruneError =
     | { type: "erase_refused"; analysisId: string; cause: ProvLogError }
+    | { type: "history_refused"; analysisId: string; reason: string }
     | { type: "purge_failed"; analysisId: string; cause: PgError }
     | { type: "busy"; analysisId: string; reasons: [BusyReason, ...BusyReason[]] }
-    | { type: "delete_failed"; analysisId: string; reason: string; deleted: number }
-    | { type: "sqlite_failed"; cause: DbError };
+    | { type: "delete_failed"; analysisId: string; reason: string; deleted: number; histories: PrunedHistoryView[] }
+    | { type: "sqlite_failed"; cause: DbError; histories: PrunedHistoryView[] };
 
 /** What a completed prune did: the ids of the deleted anchors, and the count of the purged analyses. */
 export type PruneReclaim = {
     readonly pruned: string[];
     readonly purged: number;
+    readonly histories: PrunedHistoryView[];
 };
+
+/** Put the history of an analysis with no folder on the disk. `absent`: another process deleted the analysis. */
+export type KeepHistoryFn = (analysis: Analysis) => ResultAsync<KeptHistory | "absent", KeepHistoryError>;
 
 /** Reclaim the Postgres footprint of one analysis. The server passes the purge over its own pool. */
 export type PurgeAnalysisFn = (analysisId: string) => ResultAsync<AnalysisPurgeOutcome, PgError>;
@@ -298,7 +309,9 @@ export type PurgeAnalysisFn = (analysisId: string) => ResultAsync<AnalysisPurgeO
  * before its own steps. The caller checks each analysis first, and the check runs again directly before
  * each purge, because a turn, a run, or a profile can start on an analysis while the purges before it run.
  *
- * `provLog` deletes each analysis with its entries in the provenance log. It must take each erase before the first purge.
+ * `provLog` deletes each analysis with its entries in the provenance log. It must take each erase before the first purge, and
+ * `keepHistory` must put each history on the disk: a prune is no decision against the history. A prune that stops removes each
+ * history that it wrote for an analysis that stays, thus a new try makes no second copy.
  *
  * `dead` names the analyses that the caller read under the locks of their projects, and only those go. The folder can
  * come back during the purges: a repair or a relocation then gives the anchor a new path, and a person can make a new
@@ -309,6 +322,7 @@ export async function reclaimDeadAnchors(
     purge: PurgeAnalysisFn,
     busyReasons: (analysisId: string) => Promise<BusyReason[]>,
     provLog: AnalysisEraser,
+    keepHistory: KeepHistoryFn,
 ): Promise<Result<PruneReclaim, PruneError>> {
     for (const { analyses } of dead) {
         for (const { id: analysisId } of analyses) {
@@ -316,34 +330,54 @@ export async function reclaimDeadAnchors(
             if (erasable.isErr()) return err({ type: "erase_refused", analysisId, cause: erasable.error });
         }
     }
-    const purgedIds: string[] = [];
-    // Sequential, and it stops at the first failure: a purge that cannot complete means the rest of this
-    // prune must not proceed, and naming the analysis it stopped on makes the abort actionable.
-    for (const { anchorId, path, analyses } of dead) {
-        for (const { id: analysisId } of analyses) {
-            const [firstReason, ...otherReasons] = await busyReasons(analysisId);
-            const anchor = getAnchor(anchorId);
-            if (anchor.isErr()) return err({ type: "sqlite_failed", cause: anchor.error });
-            if (anchor.value?.cachedPath !== path) break;
-            if (firstReason !== undefined) return err({ type: "busy", analysisId, reasons: [firstReason, ...otherReasons] });
-            const purged = await purge(analysisId);
-            if (purged.isErr()) return err({ type: "purge_failed", analysisId, cause: purged.error });
-            purgedIds.push(analysisId);
+    const kept = new Map<string, KeptHistory>();
+    // An error of a delete is no proof that its row is there, thus the analysis can be one of these.
+    const gone = new Set<string>();
+    const historiesOf = (): PrunedHistoryView[] =>
+        [...gone].flatMap((analysisId) => {
+            const { path, outcome } = present(kept.get(analysisId), "the history of a deleted analysis");
+            return path === undefined ? [] : [{ analysisId, path, hasGaps: outcome === "written_with_gaps" }];
+        });
+    const reclaim = async (): Promise<Result<PruneReclaim, PruneError>> => {
+        for (const analysis of dead.flatMap(({ analyses }) => analyses)) {
+            const history = await keepHistory(analysis);
+            if (history.isErr()) return err({ type: "history_refused", analysisId: analysis.id, reason: history.error.reason });
+            if (history.value !== "absent") kept.set(analysis.id, history.value);
         }
-    }
-    for (const [before, analysisId] of purgedIds.entries()) {
-        const outcome = await provLog.deleteAnalysis(analysisId);
-        if (outcome.isErr()) return err({ type: "delete_failed", analysisId, reason: eraseReason(outcome.error), deleted: before });
-        // A disk that did not take this delete does not take the next one.
-        if (outcome.value !== "deleted" && outcome.value !== "absent") {
-            const reason = `its delete is not on the disk, and a loss of power can bring it back, because ${outcome.value.unflushed}`;
-            return err({ type: "delete_failed", analysisId, reason, deleted: before + 1 });
+        const purgedIds: string[] = [];
+        // Sequential, and it stops at the first failure: a purge that cannot complete means the rest of this
+        // prune must not proceed, and naming the analysis it stopped on makes the abort actionable.
+        for (const { anchorId, path, analyses } of dead) {
+            for (const { id: analysisId } of analyses.filter(({ id }) => kept.has(id))) {
+                const [firstReason, ...otherReasons] = await busyReasons(analysisId);
+                const anchor = getAnchor(anchorId);
+                if (anchor.isErr()) return err({ type: "sqlite_failed", cause: anchor.error, histories: [] });
+                if (anchor.value?.cachedPath !== path) break;
+                if (firstReason !== undefined) return err({ type: "busy", analysisId, reasons: [firstReason, ...otherReasons] });
+                const purged = await purge(analysisId);
+                if (purged.isErr()) return err({ type: "purge_failed", analysisId, cause: purged.error });
+                purgedIds.push(analysisId);
+            }
         }
-    }
-    return deletePrunedAnchors(dead.map(({ anchorId, path }) => ({ id: anchorId, path })))
-        .map((pruned) => {
-            forgetSearchMisses(pruned);
-            return { pruned, purged: purgedIds.length };
-        })
-        .mapErr((cause): PruneError => ({ type: "sqlite_failed", cause }));
+        for (const [before, analysisId] of purgedIds.entries()) {
+            const failed = (reason: string, deleted: number): Result<never, PruneError> =>
+                err({ type: "delete_failed", analysisId, reason, deleted, histories: historiesOf() });
+            const outcome = await provLog.deleteAnalysis(analysisId, present(kept.get(analysisId), "the history of a purged analysis"));
+            if (outcome.isErr() && isNewerThanExport(outcome.error)) return failed(eraseReason(outcome.error), before);
+            gone.add(analysisId);
+            if (outcome.isErr()) return failed(eraseReason(outcome.error), before);
+            // A disk that did not take this delete does not take the next one.
+            if (outcome.value !== "deleted" && outcome.value !== "absent")
+                return failed(`its delete is not on the disk, and a loss of power can bring it back, because ${outcome.value.unflushed}`, before + 1);
+        }
+        return deletePrunedAnchors(dead.map(({ anchorId, path }) => ({ id: anchorId, path })))
+            .map((pruned) => {
+                forgetSearchMisses(pruned);
+                return { pruned, purged: purgedIds.length, histories: historiesOf() };
+            })
+            .mapErr((cause): PruneError => ({ type: "sqlite_failed", cause, histories: historiesOf() }));
+    };
+    const reclaimed = await reclaim();
+    for (const [analysisId, history] of kept) if (!gone.has(analysisId)) await discardHistory(history);
+    return reclaimed;
 }

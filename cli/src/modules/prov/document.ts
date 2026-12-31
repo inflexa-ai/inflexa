@@ -4,7 +4,7 @@ import type { BuiltinProvFormat } from "@inflexa-ai/tsprov";
 import { createProvDocumentModel, PROV_UNIFY_OPTIONS, type ProvDocumentModel, type ProvSubject } from "@inflexa-ai/prov-kernel";
 import type { Analysis } from "../../types/analysis.ts";
 import type { DbError } from "../../db/errors.ts";
-import { getAnalysisProvenance } from "../../db/primary_query.ts";
+import { getAnalysis, getAnalysisProvenance } from "../../db/primary_query.ts";
 
 // The cli's construction of the kernel document model, plus the cli-specific serialization that
 // reads the stored column. The dialect itself — QName derivation, statement builders, unify
@@ -72,6 +72,12 @@ export function convertProvenance(analysis: Analysis, json: string | null, forma
 export function serializeProvenance(analysis: Analysis, format: BuiltinProvFormat): Result<string, SerializeProvenanceError> {
     return getAnalysisProvenance(analysis.id).andThen((json): Result<string, SerializeProvenanceError> => {
         if (format === "json" && json !== null) return ok(json);
-        return convertProvenance(analysis, json, format);
+        if (json !== null) return convertProvenance(analysis, json, format);
+        // Another process can delete the analysis at each moment. A new document in place of the stored one would then get a signature.
+        return getAnalysis(analysis.id).andThen((row): Result<string, SerializeProvenanceError> =>
+            row === null
+                ? err({ type: "query_failed", op: "serializeProvenance", cause: new Error("the database does not have the analysis now") })
+                : convertProvenance(analysis, null, format),
+        );
     });
 }

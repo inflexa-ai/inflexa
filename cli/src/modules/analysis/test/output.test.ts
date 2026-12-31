@@ -226,7 +226,7 @@ describe("workspaceRootForAnalysisId", () => {
         updateAnchorCachedPath(anchorId, home, copy)._unsafeUnwrap();
         expect((await workspaceRootForAnalysisId("ana1"))._unsafeUnwrap()).toBe(join(copy, ".inflexa", "analyses", "myslug"));
 
-        deleteAnalysis("ana1")._unsafeUnwrap();
+        deleteAnalysis("ana1", "any")._unsafeUnwrap();
         expect((await workspaceRootForAnalysisId("ana1"))._unsafeUnwrapErr().type).toBe("workspace_unavailable");
     });
 

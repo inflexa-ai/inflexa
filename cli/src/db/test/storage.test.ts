@@ -428,7 +428,7 @@ describe("the seen state of the runs", () => {
         recordRunSeen("r2", "a1", 5_000)._unsafeUnwrap();
         recordRunSeen("r3", "a2", 5_000)._unsafeUnwrap();
 
-        deleteAnalysis("a1")._unsafeUnwrap();
+        deleteAnalysis("a1", "any")._unsafeUnwrap();
 
         expect(listSeenRunIds(["r1", "r2", "r3"])._unsafeUnwrap()).toEqual(new Set(["r3"]));
     });

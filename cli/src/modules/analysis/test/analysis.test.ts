@@ -188,7 +188,7 @@ describe("delete → recreate does not inherit the previous analysis's artifacts
 
         // The delete command's order: retire the tree, then drop the row.
         (await workspaceToRetire(first).andThen((found) => disposeWorkspace(first, found, "archive")))._unsafeUnwrap();
-        deleteAnalysis(first.id)._unsafeUnwrap();
+        deleteAnalysis(first.id, "any")._unsafeUnwrap();
 
         const second = (await createAnalysis({ cwd: dir, name: str256("Trial")._unsafeUnwrap() }))._unsafeUnwrap().analysis;
         const secondRoot = (await resolveOutputDir(second))._unsafeUnwrap();

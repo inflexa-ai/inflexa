@@ -1,15 +1,24 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { okAsync, ResultAsync } from "neverthrow";
+import { basename, join } from "node:path";
+import { err, errAsync, okAsync, ResultAsync } from "neverthrow";
 import type { AnalysisPurgeOutcome, DbError as PgError } from "@inflexa-ai/harness";
 
 import type { BusyReason } from "../../../api/analyses.ts";
 import type { ServerBootState } from "../../../api/server.ts";
-import { insertAnchor, setDownloadDir, updateAnalysisProject, updateAnchorCachedPath } from "../../../db/primary_mutation.ts";
-import { getAnchor, getProjectDownloads, listAnalysesByAnchor } from "../../../db/primary_query.ts";
+import { db } from "../../../db/primary.ts";
+import {
+    deleteAnalysis,
+    insertAnchor,
+    setDownloadDir,
+    updateAnalysisProject,
+    updateAnalysisProvenance,
+    updateAnchorCachedPath,
+} from "../../../db/primary_mutation.ts";
+import { getAnalysis, getAnchor, getProjectDownloads, listAnalysesByAnchor } from "../../../db/primary_query.ts";
 import { present } from "../../../lib/present.ts";
+import * as fs from "../../../lib/fs.ts";
 import { lookAtPath, type PathLook } from "../../../lib/fs.ts";
 import { asStr256 } from "../../../lib/types.ts";
 import { MARKER_READ_LIMIT_MS } from "../../../modules/anchor/anchor.ts";
@@ -17,6 +26,7 @@ import { repairAnchorAt } from "../../../modules/anchor/backstop.ts";
 import { readMarker, writeMarker } from "../../../modules/anchor/marker.ts";
 import { resolveWorkspaceRootPort } from "../../../modules/project/legacy_inputs.ts";
 import { lockProjectOfAnalysis, lockProjects } from "../../../modules/project/project.ts";
+import { deletedAnalysesDir, keepHistory, type KeptHistory } from "../../../modules/prov/bundle.ts";
 import { provLog } from "../../../modules/prov/log_store.ts";
 import { resetSigningForTests } from "../../../modules/prov/signing.ts";
 import { attachTestSource, freshDb, insertTestAnalysis, itemsOf } from "../../../test_support/db.ts";
@@ -24,6 +34,7 @@ import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker
 import { arrayContaining, stringContaining } from "../../../test_support/matchers.ts";
 import { appendTestEntry } from "../../../test_support/prov_log.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
+import { awaitOk } from "../../../test_support/result.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import { shortenLimit, until } from "../../../test_support/until.ts";
 import type { ServerBoot } from "../../boot.ts";
@@ -61,6 +72,7 @@ function opts(busy: (analysisId: string) => BusyReason[] = () => []): { opts: An
                 return okAsync<AnalysisPurgeOutcome, PgError>(PURGED);
             },
             provLog,
+            keepHistory: DEFAULT_ANCHOR_ROUTE_OPTS.keepHistory,
             planTextCleanup: () => undefined,
             lockProjects,
             lookAt: (path) => lookAtPath(path),
@@ -580,9 +592,204 @@ describe("POST /api/v1/anchors/prune", () => {
         expect(await jsonBody(prune())).toMatchObject({ pruned: ["D1", "D2"], purged: 3 });
     });
 
+    describe("the history of the analyses", () => {
+        const plain = "0190a000-0000-7000-8000-00000000000c";
+        const logged = "0190a000-0000-7000-8000-00000000000d";
+        const OLD_DOCUMENT = JSON.stringify({ prefix: { inflexa: "https://inflexa.ai/prov#" } });
+        const exportsNow = (): string[] => (existsSync(deletedAnalysesDir()) ? readdirSync(deletedAnalysesDir()) : []);
+        /** The folder of the only export of the analysis. Its slug is its id. */
+        const exportOf = (id: string): string => {
+            const [name = "", ...more] = exportsNow().filter((found) => found.startsWith(`${id}-${id}.`));
+            expect(more).toEqual([]);
+            return join(deletedAnalysesDir(), name);
+        };
+
+        beforeEach(() => {
+            resetSigningForTests(join(tmp(), "prov_key.json"));
+            rmSync(deletedAnalysesDir(), { recursive: true, force: true });
+            seedDead("D1", [plain, logged]);
+        });
+        afterEach(() => {
+            resetSigningForTests(null);
+            rmSync(deletedAnalysesDir(), { recursive: true, force: true });
+        });
+
+        test("scenario: A prune keeps the history", async () => {
+            await appendTestEntry(logged);
+            const old = "0190a000-0000-7000-8000-00000000000e";
+            seedDead("D2", [old]);
+            updateAnalysisProvenance(old, OLD_DOCUMENT, "chain", "signature")._unsafeUnwrap();
+            const answer = await jsonBody(post(anchorRoutes(readyBoot, opts().opts), "/prune", {}));
+            const [bundle, document] = [exportOf(logged), exportOf(old)];
+            const histories = [
+                { analysisId: logged, path: bundle, hasGaps: false },
+                { analysisId: old, path: document, hasGaps: false },
+            ];
+            expect(answer).toMatchObject({ pruned: ["D1", "D2"], purged: 3, histories });
+            expect(exportsNow().sort()).toEqual([basename(bundle), basename(document)]);
+            expect(existsSync(join(bundle, "head.intoto.json"))).toBe(true);
+            expect(readFileSync(join(document, "provenance.json"), "utf8")).toBe(OLD_DOCUMENT);
+            expect([plain, logged].map((id) => getAnalysis(id)._unsafeUnwrap())).toEqual([null, null]);
+        });
+
+        test("scenario: A first entry during a prune", async () => {
+            const t = opts();
+            let version = 0;
+            const purgeFor: AnchorRouteOpts<Handle>["purgeFor"] = (handle) => (id) => {
+                if (id === plain && ++version > 1) updateAnalysisProvenance(plain, OLD_DOCUMENT, `version ${String(version)}`, "signature")._unsafeUnwrap();
+                return ResultAsync.fromSafePromise(id === plain && version === 1 ? appendTestEntry(plain) : Promise.resolve()).andThen(() =>
+                    t.opts.purgeFor(handle)(id),
+                );
+            };
+            // The analysis stays for sure, thus no try leaves a history of it, and no message calls it deleted.
+            for (let tried = 0; tried < 3; tried++) {
+                const stopped = await post(anchorRoutes(readyBoot, { ...t.opts, purgeFor }), "/prune", {});
+                expect([stopped.status, (await errorBody(stopped)).message]).toEqual([
+                    500,
+                    `The prune stopped at analysis ${plain}: a record of the analysis came after its export, thus the export does not have it. ` +
+                        "Deleted analyses: 0. Each anchor and each other analysis stays. Run `inflexa prune` again once the cause is fixed.",
+                ]);
+                expect(exportsNow()).toEqual([]);
+            }
+            expect([getAnalysis(plain)._unsafeUnwrap()?.id, getAnchor("D1")._unsafeUnwrap()?.id]).toEqual([plain, "D1"]);
+        });
+
+        test("scenario: A stopped prune and the history of another process", async () => {
+            await appendTestEntry(logged);
+            const analysis = present(getAnalysis(logged)._unsafeUnwrap());
+            const t = opts();
+            const other = Promise.withResolvers<KeptHistory | "absent">();
+            // The other process deletes the exports with the files, stops, and then keeps the files.
+            const purgeFor: AnchorRouteOpts<Handle>["purgeFor"] = () => () => {
+                rmSync(deletedAnalysesDir(), { recursive: true });
+                return ResultAsync.fromSafePromise(awaitOk(keepHistory(analysis, null)))
+                    .andTee(other.resolve)
+                    .andThen(() => errAsync<AnalysisPurgeOutcome, PgError>({ type: "query_failed", op: "test", cause: new Error("the database is down") }));
+            };
+
+            const stopped = await post(anchorRoutes(readyBoot, { ...t.opts, purgeFor }), "/prune", {});
+
+            const kept = await other.promise;
+            if (kept === "absent") throw new Error("no such analysis");
+            expect([stopped.status, await awaitOk(provLog.deleteAnalysis(logged, kept))]).toEqual([500, "deleted"]);
+            expect(exportsNow()).toEqual([basename(kept.path ?? "")]);
+        });
+
+        test("scenario: Another process deletes an analysis during a prune", async () => {
+            await appendTestEntry(logged);
+            const t = opts();
+            const keepHistory: typeof t.opts.keepHistory = (analysis) => {
+                if (analysis.id === plain) deleteAnalysis(plain, "any")._unsafeUnwrap();
+                return t.opts.keepHistory(analysis);
+            };
+            const answer = await jsonBody(post(anchorRoutes(readyBoot, { ...t.opts, keepHistory }), "/prune", {}));
+            expect(answer).toMatchObject({ pruned: ["D1"], purged: 1, histories: [{ analysisId: logged }] });
+        });
+
+        test("a prune that skips an anchor, or that does not delete the anchors, names only the histories of the deleted analyses", async () => {
+            const third = "0190a000-0000-7000-8000-000000000012";
+            seedDead("D3", [third]);
+            for (const id of [logged, third]) await appendTestEntry(id);
+            const conn = db()._unsafeUnwrap();
+            const t = opts();
+            const purgeFor: AnchorRouteOpts<Handle>["purgeFor"] = (handle) => (id) => {
+                if (id === logged) conn.run("UPDATE anchors SET cached_path = '/back' WHERE id = 'D3'");
+                return t.opts.purgeFor(handle)(id);
+            };
+            const answer = await jsonBody(post(anchorRoutes(readyBoot, { ...t.opts, purgeFor }), "/prune", {}));
+            expect(answer).toHaveProperty("histories", [{ analysisId: logged, path: exportOf(logged), hasGaps: false }]);
+
+            conn.run("CREATE TEMP TRIGGER fault BEFORE DELETE ON anchors BEGIN SELECT RAISE(ABORT, 'a fault'); END");
+            const withGaps: typeof t.opts.keepHistory = (analysis) =>
+                t.opts.keepHistory(analysis).map((kept) => (kept === "absent" ? kept : { ...kept, outcome: "written_with_gaps" as const }));
+            const stopped = await errorBody(await post(anchorRoutes(readyBoot, { ...t.opts, keepHistory: withGaps }), "/prune", {}));
+            conn.run("DROP TRIGGER fault");
+            expect(stopped.message).toBe(
+                `The analyses are deleted, but their anchors stay. The signed provenance that this prune wrote is in ${deletedAnalysesDir()}. ` +
+                    `The provenance of these analyses is possibly not complete: ${third}. Run \`inflexa prune\` again once the cause is fixed.`,
+            );
+        });
+
+        test("scenario: A damaged key and an old document", async () => {
+            updateAnalysisProvenance(plain, OLD_DOCUMENT, "chain", "signature")._unsafeUnwrap();
+            const key = join(tmp(), "prov_key.json");
+            writeFileSync(key, "not json");
+            resetSigningForTests(key);
+            const t = opts();
+            const refused = await post(anchorRoutes(readyBoot, t.opts), "/prune", {});
+            expect(refused.status).toBe(409);
+            const { message } = await errorBody(refused);
+            expect(message).toStartWith(`Nothing was pruned, because the provenance of analysis ${plain} could not be exported.`);
+            expect(message).toContain(`${key} is damaged`);
+            expect([t.purged, exportsNow(), getAnchor("D1")._unsafeUnwrap()?.id]).toEqual([[], [], "D1"]);
+        });
+
+        test("scenario: A history of a prune cannot be written (a damaged entry of the second analysis, three tries)", async () => {
+            const damaged = "0190a000-0000-7000-8000-00000000000f";
+            seedDead("D2", [damaged]);
+            await appendTestEntry(logged);
+            await appendTestEntry(damaged);
+            const conn = db()._unsafeUnwrap();
+            for (const { name } of conn
+                .query<{ name: string }, []>("SELECT name FROM sqlite_schema WHERE type = 'trigger' AND tbl_name LIKE 'prov_log%'")
+                .all())
+                conn.run(`DROP TRIGGER ${name}`);
+            conn.run("UPDATE prov_log_payloads SET nonce = zeroblob(32) WHERE leaf_index = 1");
+            const t = opts();
+            for (let tried = 0; tried < 3; tried++) {
+                const refused = await post(anchorRoutes(readyBoot, t.opts), "/prune", {});
+                expect(refused.status).toBe(409);
+                expect((await errorBody(refused)).message).toStartWith(
+                    `Nothing was pruned, because the provenance of analysis ${damaged} could not be exported.`,
+                );
+                expect([t.purged, exportsNow()]).toEqual([[], []]);
+            }
+        });
+
+        test("a prune that stops at a delete, or that skips an anchor, leaves only the histories of the analyses that are gone", async () => {
+            const [second, third] = ["0190a000-0000-7000-8000-000000000011", "0190a000-0000-7000-8000-000000000012"];
+            seedDead("D2", [second]);
+            seedDead("D3", [third]);
+            for (const id of [logged, second, third]) await appendTestEntry(id);
+            const conn = db()._unsafeUnwrap();
+            const t = opts();
+            // A person repairs the third anchor while the purges run. The fault comes here too, because the trial of the erase finds it before.
+            const fault = `CREATE TEMP TRIGGER fault BEFORE DELETE ON analyses WHEN OLD.id = '${second}' BEGIN SELECT RAISE(ABORT, 'a fault'); END`;
+            const purgeFor: AnchorRouteOpts<Handle>["purgeFor"] = (handle) => (id) => {
+                if (id === logged) for (const sql of ["UPDATE anchors SET cached_path = '/back' WHERE id = 'D3'", fault]) conn.run(sql);
+                return t.opts.purgeFor(handle)(id);
+            };
+
+            const stopped = await post(anchorRoutes(readyBoot, { ...t.opts, purgeFor }), "/prune", {});
+
+            expect(stopped.status).toBe(500);
+            const { message } = await errorBody(stopped);
+            expect(message).toStartWith(`The prune stopped at analysis ${second}: `);
+            expect(message).toContain(`The signed provenance that this prune wrote is in ${deletedAnalysesDir()}.`);
+            expect(exportsNow().sort()).toEqual([logged, second].map((id) => basename(exportOf(id))).sort());
+
+            conn.run("DROP TRIGGER fault");
+            const answer = await jsonBody(post(anchorRoutes(readyBoot, t.opts), "/prune", {}));
+            expect(answer).toMatchObject({ pruned: ["D1", "D2", "D3"], histories: [{ analysisId: second }, { analysisId: third }] });
+        });
+
+        test("scenario: A disk that takes no history of a prune", async () => {
+            await appendTestEntry(logged);
+            const sync = spyOn(fs, "syncFolderResult").mockImplementation((_dir, op) => err({ type: "io_failed", op, cause: new Error("the disk is full") }));
+            const t = opts();
+            const refused = await post(anchorRoutes(readyBoot, t.opts), "/prune", {});
+            sync.mockRestore();
+            expect([refused.status, (await errorBody(refused)).message]).toEqual([
+                409,
+                `Nothing was pruned, because the provenance of analysis ${logged} could not be exported. The disk did not take it: the disk is full. If you cannot repair the cause, delete this analysis with its files. Then run \`inflexa prune\` again.`,
+            ]);
+            expect([t.purged, exportsNow(), getAnalysis(plain)._unsafeUnwrap()?.id]).toEqual([[], [], plain]);
+        });
+    });
+
     test("a prune that stops at a delete names the analysis, the reason, and the count of the deleted analyses", async () => {
         seedDead("D1", ["a1", "a2"]);
-        const unflushed = { ...provLog, deleteAnalysis: () => okAsync({ unflushed: "the disk is full" }) };
+        const unflushed = { ...provLog, deleteAnalysis: () => okAsync({ unflushed: "the disk is full." }) };
 
         const response = await post(anchorRoutes(readyBoot, { ...opts().opts, provLog: unflushed }), "/prune", {});
 

@@ -107,6 +107,14 @@ export type SkippedAnchorView = {
     reasons: BusyReason[];
 };
 
+/** The history of a pruned analysis, which stays in the data folder of the CLI. */
+export type PrunedHistoryView = {
+    analysisId: string;
+    path: string;
+    /** The history is possibly not complete. A text file in the folder has the reason. */
+    hasGaps: boolean;
+};
+
 /** The body of a `POST /api/v1/anchors/prune` response. */
 export type PruneAnchorsResponse = {
     dryRun: boolean;
@@ -119,6 +127,8 @@ export type PruneAnchorsResponse = {
     kept?: KeptAnchorView[];
     /** The analyses whose stored conversations and run history the prune erased. */
     purged: number;
+    /** Absent for a dry run. */
+    histories?: PrunedHistoryView[];
 };
 
 /**

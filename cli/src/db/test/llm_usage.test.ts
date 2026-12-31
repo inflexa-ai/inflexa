@@ -603,7 +603,7 @@ describe("usage rows outlive the analysis they attribute to", () => {
         seedAnalysis("ana-doomed", "doomed");
         upsertLlmUsage(entry({ recordKey: "rec-doomed", scopeId: "ana-doomed" }))._unsafeUnwrap();
 
-        expect(deleteAnalysis("ana-doomed")._unsafeUnwrap()).toBe(1);
+        expect(deleteAnalysis("ana-doomed", "any")._unsafeUnwrap()).toBe("deleted");
 
         expect(rowCount()).toBe(1);
         expect(getAnalysisUsageTotals("ana-doomed")._unsafeUnwrap()).toEqual({ calls: 1, inputTokens: 100, outputTokens: 20 });
