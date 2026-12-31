@@ -73,8 +73,9 @@ Requiring the decision rather than defaulting it is deliberate. A positional def
 
 The `ToolContext` passed to `execute` MUST be exactly
 `{ invocationId, by, session, signal, emit, callLock, turnUsage, script }`. `invocationId` MUST be
-the stable AI SDK tool-call id for this dispatch. It is the same when the same
-call is delivered again, and it is different for a new model-issued call.
+the stable AI SDK tool-call id for this dispatch: the id of the provider, or the id that the loop gave
+the call when an earlier call has that id (the tool-rerun-safety capability). It is the same when the same
+call is delivered again, and it is different for a new model-issued call of the turn.
 
 `callLock` is the lock of the series of requests that dispatched the call. The
 loop runs each call that is not concurrent under it. `run_script` gives it to

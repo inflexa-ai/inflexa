@@ -9,20 +9,23 @@
  * recorded again, and the call record of the replayed tool call folds again.
  */
 
-import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, describe, expect, it, spyOn } from "bun:test";
 import { DBOS } from "@dbos-inc/dbos-sdk";
 import { ok, okAsync } from "neverthrow";
 import { z } from "zod";
 
 import { setupDbosForTests, type DbosTestRig } from "../../../../__tests__/setup/dbos.js";
-import { wrapLanguageModel } from "ai";
+import type { LanguageModelV4StreamPart } from "@ai-sdk/provider";
+import { wrapLanguageModel, type LanguageModelMiddleware } from "ai";
+import { convertArrayToReadableStream, convertReadableStreamToArray } from "ai/test";
 import { durableCalls } from "@dbos-inc/vercel-ai";
 import type { AnsweredBy } from "../../../../provenance/answered-by.js";
 import type { LlmUsageRecord, UsageRecorder } from "../../../../billing/usage-recorder.js";
 import { recoverAtCrashPoint } from "../../../../__tests__/setup/dbos-crash.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptEntry } from "../../../../testing.js";
-import { runLoop } from "../../../../loop/run-loop.js";
+import { DISTINCT_CALL_IDS_PATCH, runLoop } from "../../../../loop/run-loop.js";
 import { makeSession } from "../../../../providers/__fixtures__/session.js";
+import type { ChatProvider } from "../../../../providers/types.js";
 import { defineTool, withToolCallRecord } from "../../../../tools/define-tool.js";
 
 if (DBOS.isInitialized()) {
@@ -180,6 +183,104 @@ const legacyWorkflow = DBOS.registerWorkflow(
     { name: "loop-replay-legacy" },
 );
 
+/** Parks a request until the cancel of its workflow aborts it. */
+const parkedRequest = async (abortSignal: AbortSignal | undefined): Promise<ScriptEntry> => {
+    sameIdParked = true;
+    await new Promise<void>((resolve) => abortSignal?.addEventListener("abort", () => resolve(), { once: true }));
+    return { fail: abortSignal?.reason };
+};
+let sameIdParked = false;
+let sameIdModel = scriptedModel([]);
+const sameIdActs: string[] = [];
+const sameIdTool = defineTool({
+    id: "act",
+    description: "Act.",
+    inputSchema: z.object({ value: z.string() }),
+    view: "none",
+    describeCall: "none",
+    execute: ({ value }) => {
+        sameIdActs.push(value);
+        return Promise.resolve(ok({ value }));
+    },
+});
+/** A provider that starts the inputs of the calls of a reply in the reverse of the order in which the calls are complete. */
+function startingTheInputs(provider: ChatProvider): ChatProvider {
+    const withInputs = (parts: readonly LanguageModelV4StreamPart[]): LanguageModelV4StreamPart[] => {
+        const calls = parts.filter((part) => part.type === "tool-call");
+        const starts = [...calls].reverse().flatMap(({ toolCallId: id, toolName, input }): LanguageModelV4StreamPart[] => [
+            { type: "tool-input-start", id, toolName },
+            { type: "tool-input-delta", id, delta: input },
+        ]);
+        return parts.flatMap((part) => {
+            if (part.type !== "tool-call") return [part];
+            return [...(part === calls[0] ? starts : []), { type: "tool-input-end", id: part.toolCallId }, part];
+        });
+    };
+    return {
+        ...provider,
+        bind: (binding) => {
+            const bound = provider.bind(binding);
+            const middleware: LanguageModelMiddleware = {
+                specificationVersion: "v4",
+                wrapStream: async ({ doStream }) => {
+                    const { stream, ...rest } = await doStream();
+                    return { ...rest, stream: convertArrayToReadableStream(withInputs(await convertReadableStreamToArray(stream))) };
+                },
+            };
+            return { ...bound, model: wrapLanguageModel({ model: bound.model, middleware }) };
+        },
+    };
+}
+
+/** A loop whose provider gives one call id in each reply. A failed request waits for nothing, and it runs again. */
+const sameIdWorkflow = DBOS.registerWorkflow(
+    async (live: boolean): Promise<string[]> => {
+        const { messages } = await runLoop(
+            { id: "same-id-agent", systemPrompt: "Test.", model: "scripted-model", tools: [sameIdTool], maxIterations: 6 },
+            [{ role: "user", content: "go" }],
+            makeSession({ agentId: "same-id-agent", callPath: ["same-id-agent"] }),
+            {
+                provider: startingTheInputs(sameIdModel.provider),
+                emit: () => undefined,
+                onText: live ? () => undefined : undefined,
+                signal: new AbortController().signal,
+                pause: () => Promise.resolve("resume"),
+            },
+        );
+        return messages.flatMap(({ role, content }) =>
+            role !== "tool" || typeof content === "string"
+                ? []
+                : content.flatMap((part) =>
+                      part.type === "tool-result" ? [`${part.toolCallId}: ${JSON.stringify(part.output.type === "json" ? part.output.value : "not run")}`] : [],
+                  ),
+        );
+    },
+    { name: "loop-replay-same-id" },
+);
+
+/** Runs the script until its last request parks, recovers the workflow with `last` as that request, and gives the results of its calls. */
+async function recoverSameIds(
+    script: readonly ScriptEntry[],
+    last: ScriptEntry,
+    { live = true, atCrash = () => undefined }: { readonly live?: boolean; readonly atCrash?: () => void } = {},
+): Promise<{ results: string[]; steps: string[] }> {
+    sameIdParked = false;
+    sameIdActs.length = 0;
+    sameIdModel = scriptedModel([...script, (call) => parkedRequest(call.abortSignal)]);
+    const wfId = rig.nextWorkflowId("loop-same-id-");
+    const first = await DBOS.startWorkflow(sameIdWorkflow, { workflowID: wfId })(live);
+    const ended = first
+        .getResult()
+        .catch(() => undefined)
+        .then(() => {
+            sameIdModel = scriptedModel([last]);
+            atCrash();
+        });
+    const handle = await recoverAtCrashPoint<string[]>(wfId, () => sameIdParked, { ended });
+    const results = await handle.getResult();
+    return { results, steps: ((await DBOS.listWorkflowSteps(wfId)) ?? []).map((step) => step.name).filter((name) => name.startsWith("act.")) };
+}
+
 beforeAll(async () => {
     rig = await setupDbosForTests("loop_replay");
 });
@@ -208,7 +309,7 @@ describe("the loop inside a workflow", () => {
         expect(scripted.calls).toHaveLength(2);
         expect(recoveredModel.calls).toHaveLength(1);
         const steps = await DBOS.listWorkflowSteps(wfId);
-        expect(steps?.map((step) => step.name)).toEqual(["replay-agent.model", "echo.c1", "replay-agent.model"]);
+        expect(steps?.map((step) => step.name)).toEqual([`DBOS.patch-${DISTINCT_CALL_IDS_PATCH}`, "replay-agent.model", "echo.c1", "replay-agent.model"]);
         // The first run and the replay each fold the record of the one tool call.
         const originalReply = { provider: "original", model: "served-model", askedModel: "old-model" };
         expect(folded).toEqual([
@@ -235,6 +336,69 @@ describe("the loop inside a workflow", () => {
         ]);
         // The replay folds the record of the first act again, with the same model.
         expect(recordedActs).toEqual([{ model: null }, { model: null }, moved]);
+    });
+
+    it("gives the calls of one id the same names on a replay, and each call its own result", async () => {
+        const { results, steps } = await recoverSameIds(
+            [callTools(toolCall("call_0", "act", { value: "first" })), callTools(toolCall("call_0", "act", { value: "second" }))],
+            reply([text("done")]),
+        );
+
+        expect(sameIdActs).toEqual(["first", "second"]);
+        expect(results).toEqual(['call_0: {"value":"first"}', 'call_1: {"value":"second"}']);
+        expect(steps).toEqual(["act.call_0", "act.call_1"]);
+    });
+
+    it("gives the calls of a reply the same names on a replay when their inputs start in another order", async () => {
+        const { results, steps } = await recoverSameIds(
+            [
+                callTools(toolCall("a", "act", { value: "first" })),
+                callTools(toolCall("a-2", "act", { value: "second" }), toolCall("a", "act", { value: "third" })),
+            ],
+            reply([text("done")]),
+        );
+
+        expect(sameIdActs).toEqual(["first", "second", "third"]);
+        expect(results).toEqual(['a: {"value":"first"}', 'a-2: {"value":"second"}', 'a-3: {"value":"third"}']);
+        expect(steps).toEqual(["act.a", "act.a-2", "act.a-3"]);
+    });
+
+    // A loop with no reader takes the whole reply or none, thus only a live one keeps the call of a cut reply.
+    it.each<{ live: boolean; results: string[]; steps: string[] }>([
+        { live: true, results: ['call_0: {"value":"first"}', 'call_1: "not run"', 'call_2: {"value":"again"}'], steps: ["act.call_0", "act.call_2"] },
+        { live: false, results: ['call_0: {"value":"first"}', 'call_1: {"value":"again"}'], steps: ["act.call_0", "act.call_1"] },
+    ])("gives the call after a cut reply a name of its own, and the same one on a replay (live: $live)", async ({ live, ...expected }) => {
+        const unavailable = Object.assign(new Error("HTTP 503"), { statusCode: 503 });
+        const recovered = await recoverSameIds(
+            [
+                callTools(toolCall("call_0", "act", { value: "first" })),
+                { breakAfter: [toolCall("call_0", "act", { value: "cut" })], error: unavailable },
+                callTools(toolCall("call_0", "act", { value: "again" })),
+            ],
+            reply([text("done")]),
+            { live },
+        );
+
+        expect(sameIdActs).toEqual(["first", "again"]);
+        expect(recovered).toEqual(expected);
+    });
+
+    it("keeps the id of the provider in a workflow from before the change, thus its replay finds its steps", async () => {
+        const realPatch = DBOS.patch.bind(DBOS);
+        // A patch that gives false with no record makes the body run the operations of a workflow from before the upgrade.
+        const patch = spyOn(DBOS, "patch").mockImplementation((name) => (name === DISTINCT_CALL_IDS_PATCH ? Promise.resolve(false) : realPatch(name)));
+        try {
+            const { steps } = await recoverSameIds(
+                [callTools(toolCall("call_0", "act", { value: "first" })), callTools(toolCall("call_0", "act", { value: "second" }))],
+                reply([text("done")]),
+                { atCrash: () => patch.mockRestore() },
+            );
+
+            expect(sameIdActs).toEqual(["first", "second"]);
+            expect(steps).toEqual(["act.call_0", "act.call_0"]);
+        } finally {
+            patch.mockRestore();
+        }
     });
 
     it("reads a stored reply with its answering model and no requested model or provider", async () => {

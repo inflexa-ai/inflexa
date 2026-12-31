@@ -355,10 +355,11 @@ describe("bootHarness", () => {
                     const kept = await ofChat();
                     expect(kept.filter(({ eventId }) => eventId.startsWith("session:"))).toEqual(asKept(sessions));
                     const files = kept.filter(({ eventId }) => eventId.startsWith("call:"));
+                    // The model gives the id `c1` in each turn.
                     const expected = [
                         written(threadId, first, "c1", "a.md", "one"),
-                        written(threadId, second, "c1:1", "b.md", "two"),
-                        ranScript(threadId, second),
+                        written(threadId, second, "c2:1", "b.md", "two"),
+                        { ...ranScript(threadId, second), callId: "c2" },
                     ];
                     expect(idsOf(files)).toEqual(idsOf(asKept(expected)));
                     for (const { delta } of files) for (const id of ["agent-user-u-42", "scripted-model"]) expect(JSON.stringify(delta)).toContain(id);

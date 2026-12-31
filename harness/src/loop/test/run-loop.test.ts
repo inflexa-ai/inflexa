@@ -424,6 +424,20 @@ describe("runLoop — the model of a run", () => {
         expect(promptText(callsOf(FALLBACK)[0])).not.toContain("tool-call");
     });
 
+    it("gives the call after a declined reply another id than the call of the declined reply", async () => {
+        const { providerOf } = modelFamily(
+            {
+                [PRIMARY]: [reply([toolCall("call_0", "echo", { text: "cut" })], "content-filter")],
+                [FALLBACK]: [callTools(toolCall("call_0", "echo", { text: "hi" })), reply([text("done")])],
+            },
+            FALLBACK,
+        );
+
+        const { result } = await run(providerOf(PRIMARY), [echoTool()]);
+
+        expect(result.steps.flatMap((step) => step.calls.map((call) => call.toolCallId))).toEqual(["call_1"]);
+    });
+
     it("sends a declined request to the recommended model of the refusal before the refusal fallback model", async () => {
         const recommended = "claude-opus-4-8";
         const { providerOf, callsOf } = modelFamily(

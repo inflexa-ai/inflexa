@@ -58,6 +58,7 @@ import { conversationView, lastRequestInputTokens, unobservedOf } from "../memor
 import { countTokens } from "../memory/count-tokens.js";
 import { answerUnansweredToolCalls, stoppedResult } from "../memory/tool-call-integrity.js";
 import { aliasedToolName } from "./tool-name-repair.js";
+import { distinctCallIdsMiddleware } from "./distinct-call-ids.js";
 import type { AnsweredBy } from "../provenance/answered-by.js";
 import { fallbackModelOf, isFallbackPart, recommendedModelOf } from "../providers/ai-sdk.js";
 import { extractStatus, findProviderError } from "../providers/errors.js";
@@ -329,6 +330,9 @@ function partialReplyText(partial: readonly LoopMessage[]): string {
 /** The change of the body after which a sub-agent call waits for the message of its child. */
 export const SUB_AGENT_REPLY_PATCH = "sub-agent-reply";
 
+/** The change of the body after which the loop renames a call whose id an earlier call has, thus the names of the steps change. */
+export const DISTINCT_CALL_IDS_PATCH = "distinct-call-ids";
+
 /** Run an agent over `initial` until its reply ends the run. */
 export async function runLoop(agent: AgentDefinition, initial: readonly LoopMessage[], session: AgentSession, opts: LoopOptions): Promise<LoopResult> {
     const conversation = openConversation(agent, initial, session, opts, agent.id);
@@ -571,6 +575,8 @@ type SeriesTarget = {
     readonly textStream?: string;
     /** Each step of the run so far, which a stop condition reads. */
     readonly steps: LoopStep[];
+    /** The ids of the calls of each declined reply. No message holds such a call, but a reader of the events got it. */
+    readonly declinedCallIds: Set<string>;
     readonly stopWhen?: (steps: readonly LoopStep[]) => boolean;
     readonly capWhen?: () => boolean;
 };
@@ -648,6 +654,7 @@ function openConversation(
     const turnRoot = isTurnRoot(opts);
     const usage: AgentRunUsage = {};
     const steps: LoopStep[] = [];
+    const declinedCallIds = new Set<string>();
     const calls = createCallPolicy(opts.policy ?? {});
 
     let passesStopped = false;
@@ -769,6 +776,7 @@ function openConversation(
         onText: opts.onText,
         textStream: opts.chatStream,
         steps,
+        declinedCallIds,
         stopWhen: opts.stopWhen,
         capWhen: opts.capWhen,
     });
@@ -1069,6 +1077,9 @@ async function runSeries(
 
     const promptCache = opts.promptCache ?? DEFAULT_PROMPT_CACHE;
     const source = sourceOf(session, opts.invocationId);
+    // A patch comes before the calls of the first request start, thus its function id does not depend on their timing.
+    const inBody = DBOS.isInWorkflow() && !DBOS.isInStep();
+    const distinctIds = agent.tools.length > 0 && (!inBody || (await DBOS.patch(DISTINCT_CALL_IDS_PATCH)));
     const modelOf = (provider: ChatProvider): { readonly bound: BoundModel; readonly model: LanguageModel } => {
         const bound = provider.bind({
             session,
@@ -1095,6 +1106,7 @@ async function runSeries(
                 rollupMiddleware(target.rollups),
                 readReplyModelsMiddleware((toolCallId, by) => callModels.set(toolCallId, by)),
                 preemptedMiddleware((preempted) => open.preempted.push(...preempted)),
+                ...(distinctIds ? [distinctCallIdsMiddleware(() => messages, target.declinedCallIds)] : []),
                 durableCalls({ name: modelStepName(agent.id), retriesAllowed: false, durableStream: target.textStream }),
                 recordReplyModelsMiddleware(asked, bound.providerSlug, record),
                 accountingMiddleware({
@@ -1135,10 +1147,9 @@ async function runSeries(
         if (fatal === undefined || (canReplace && failureRank(err) > failureRank(fatal))) fatal = err;
         cutTheReply(err);
     };
-    // The patch comes before the calls of the request start, thus its function id does not depend on their timing. Only
-    // an agent with a tool that starts a child workflow takes it.
+    // Only an agent with a tool that starts a child workflow takes this patch.
     const startsChildren = agent.tools.some((tool) => tool.startsWorkflow === true);
-    const childReplies = startsChildren && DBOS.isInWorkflow() && !DBOS.isInStep() && (await DBOS.patch(SUB_AGENT_REPLY_PATCH));
+    const childReplies = startsChildren && inBody && (await DBOS.patch(SUB_AGENT_REPLY_PATCH));
     const tools = adaptTools(agent.tools, {
         session,
         source,
@@ -1359,6 +1370,7 @@ async function runSeries(
                 messages.push(...preempted);
                 if (kept !== undefined) messages.push(kept);
                 declined = { model: retryModel, continued: kept !== undefined, rawFinishReason: loopStep.rawFinishReason };
+                for (const { toolCallId } of loopStep.calls) target.declinedCallIds.add(toolCallId);
                 const declinedStep: LoopStep = { ...loopStep, calls: [] };
                 seriesSteps.push(declinedStep);
                 target.steps.push(declinedStep);

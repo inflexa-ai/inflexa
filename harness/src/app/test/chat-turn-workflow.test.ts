@@ -17,6 +17,7 @@ import { bindSessionEmit } from "../../provenance/seam.js";
 import { z } from "zod";
 
 import { executionLeft, recoverAtCrashPoint } from "../../__tests__/setup/dbos-crash.js";
+import { noDeadRun } from "../../__tests__/setup/run-launcher.js";
 import { SHORT_WAIT_TIMES } from "../../__tests__/setup/wait-times.js";
 import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
 import { makeLocalAuth } from "../../auth/local-auth-context.js";
@@ -29,11 +30,11 @@ import { applyChatFrame } from "../../contracts/chat-frame.js";
 import type { ChatMessage } from "../../contracts/message.js";
 import { withTransaction, type Connectable } from "../../lib/db-result.js";
 import { unwrapOrThrow } from "../../lib/result.js";
-import { insertRun } from "../../state/index.js";
+import { insertRun, upsertAnalysis } from "../../state/index.js";
 import { recordThreadProject } from "../../state/active-turns.js";
 import { parseJsonAs } from "../../lib/parse-json.js";
 import type { CompactionRules } from "../../loop/compaction.js";
-import { CONTINUE_REQUEST, finalText, runLoop } from "../../loop/run-loop.js";
+import { CONTINUE_REQUEST, DISTINCT_CALL_IDS_PATCH, finalText, runLoop } from "../../loop/run-loop.js";
 import { compactionMarkerOf, withRequestInputTokens } from "../../memory/ai-sdk-message-storage.js";
 import { registerSubAgent } from "../../loop/sub-agent.js";
 import { TOOL_RESULT_CAP } from "../../loop/tool-output.js";
@@ -52,10 +53,13 @@ import type { ChatProvider } from "../../providers/types.js";
 import type { ThreadAgentResolver } from "../../runtime/assemble.js";
 import { callTools, reply, scriptedModel, text, toolCall, type ScriptEntry, type ScriptStep } from "../../testing.js";
 import { createAskGateway } from "../../tools/approval/gateway.js";
-import { defineTool, type ToolContext } from "../../tools/define-tool.js";
+import { defineTool, type Tool, type ToolContext } from "../../tools/define-tool.js";
+import { createExecuteAnalysisTool } from "../../tools/execute-analysis.js";
 import { createReadToolOutputTool } from "../../tools/read-tool-output.js";
 import { createToolOutputStore } from "../../state/tool-outputs.js";
 import { queryPausesOfWork } from "../../state/paused-work.js";
+import { createDbosRunLauncher } from "../../execution/dbos-run-launcher.js";
+import type { ExecuteAnalysisInput, ExecuteAnalysisResult } from "../../workflows/execute-analysis.js";
 import { workPause } from "../../workflows/pause.js";
 import { registerChatTurns, TURN_START_REFUSED, type ChatTurnEnd, type ChatTurnStart } from "../chat-turn-workflow.js";
 import { insertCall, shortIdOf, sweepInterrupted } from "../../background/call-rows.js";
@@ -69,8 +73,10 @@ import { createLocalRunAuthorizer } from "../../auth/local-run-authorizer.js";
 import { setAnalysisProject } from "../../state/outputs.js";
 import { AGENT_INSTANCES_PATCH, createAgentInstances, type AgentInstances } from "../../agents/instances.js";
 import { runAgentHandleOf } from "../../agents/run-agent.js";
+import { plannerCatalogOf } from "../../agents/sandbox-catalog.js";
 import { makeFakeWorkspaceFs } from "../../agents/sandbox/__fixtures__/deps.js";
-import { createInMemoryCatalog, testCatalogServices } from "../../catalog/memory.js";
+import { createInMemoryCatalog, TEST_RUN_MODELS, testCatalogServices, testCatalogSession } from "../../catalog/memory.js";
+import { resolveCatalog } from "../../catalog/resolve.js";
 import { ownerOf } from "../../catalog/owner.js";
 import type { CatalogOwner } from "../../catalog/types.js";
 import { createPlannerRole } from "../../tools/research/generate-plan.js";
@@ -561,6 +567,8 @@ function turnPool(): Querier & Connectable {
     };
 }
 
+/** The tools that a test adds to the agent. */
+let extraTools: Tool[] = [];
 /** The compaction rules of the agent of a test that compacts. Absent: the agent never compacts. */
 let compactionRules: CompactionRules | undefined;
 
@@ -572,7 +580,8 @@ const catalogService = { down: false, failures: 0 };
 const agents: ThreadAgentResolver = {
     forThread: (threadType) => {
         if (threadType !== "conversation") return err({ type: "unregistered_thread_type", threadType });
-        const fixed = fixedTurnAgent(compactionRules === undefined ? agent : { ...agent, compaction: compactionRules });
+        const declared = { ...agent, tools: [...agent.tools, ...extraTools] };
+        const fixed = fixedTurnAgent(compactionRules === undefined ? declared : { ...declared, compaction: compactionRules });
         return ok({
             ...fixed,
             forTurn: async (turn) => {
@@ -3368,6 +3377,87 @@ describe("the scenarios of the inbox and the background calls", () => {
     }, 30_000);
 });
 
+/** The run of an ad hoc call. It ends at once. */
+const adHocRun = DBOS.registerWorkflow(
+    (_input: ExecuteAnalysisInput): Promise<ExecuteAnalysisResult> => {
+        const runId = DBOS.workflowID ?? "";
+        return Promise.resolve({ runId, workflowId: runId, status: "completed", completedSteps: [], failedSteps: [], canceledSteps: [] });
+    },
+    { name: "chat-turn-ad-hoc-run" },
+);
+
+describe("the calls of one id in a chat turn workflow", () => {
+    it("starts a run for each ad hoc call, when the provider gives the calls of two turns one id", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        (await upsertAnalysis(rig.pool, ANALYSIS))._unsafeUnwrap();
+        const services = testCatalogServices(createInMemoryCatalog());
+        const catalog = await resolveCatalog(services.catalogs.for({ kind: "analysis", analysisId: ANALYSIS }, testCatalogSession()));
+        extraTools = [
+            createExecuteAnalysisTool(
+                {
+                    pool: rig.pool,
+                    services,
+                    runModels: TEST_RUN_MODELS,
+                    executeAnalysisWorkflow: adHocRun,
+                    runAuthorizer: createLocalRunAuthorizer(),
+                    runLauncher: createDbosRunLauncher({ pool: rig.pool }),
+                    endDeadRun: noDeadRun,
+                },
+                plannerCatalogOf(catalog),
+            ),
+        ];
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        try {
+            for (const title of ["Plot A", "Plot B"]) {
+                const call = toolCall("call_0", "execute_analysis", { mode: "adhoc", title, request: `Do ${title}.` });
+                provider = scriptedModel([callTools(call), reply([text("It runs.")])]).provider;
+                await DBOS.retrieveWorkflow(await startTurn(threadId)).getResult();
+            }
+
+            const { rows } = await rig.pool.query<{ plan: string }>(
+                "SELECT plan::text FROM cortex_runs JOIN cortex_plans USING (plan_id) WHERE cortex_runs.thread_id = $1 ORDER BY cortex_runs.started_at",
+                [threadId],
+            );
+            expect(rows.map(({ plan }) => ["Plot A", "Plot B"].filter((title) => plan.includes(title)))).toEqual([["Plot A"], ["Plot B"]]);
+        } finally {
+            extraTools = [];
+            // The row of a run stays active with no real run workflow, thus the later cases of this file must not meet it.
+            await rig.pool.query("DELETE FROM cortex_runs WHERE thread_id = $1", [threadId]);
+        }
+    });
+
+    it("runs a call one time after its approval, when the ask is from before the change of the ids", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        guardedRuns = 0;
+        provider = scriptedModel([
+            callTools(toolCall("call_0", "echo", { text: "a" })),
+            callTools(toolCall("call_0", "guarded", {})),
+            reply([text("It ran.")]),
+        ]).provider;
+        const threadId = `thread-${rig.nextWorkflowId()}`;
+        const realPatch = DBOS.patch.bind(DBOS);
+        // A patch that gives false with no record makes the body run the operations of a turn from before the upgrade.
+        const patch = spyOn(DBOS, "patch").mockImplementation((name) => (name === DISTINCT_CALL_IDS_PATCH ? Promise.resolve(false) : realPatch(name)));
+        let steps: string[];
+        try {
+            const turnId = await startTurn(threadId);
+            await waitUntilAsync(async () => (await askOf(threadId))?.status === "pending");
+            const ask = await askOf(threadId);
+            const ended = executionLeft(turnId).then(() => patch.mockRestore());
+            const recovered = await recoverAtCrashPoint<ChatTurnEnd>(turnId, () => true, { ended });
+            await turns.answer(ask?.id ?? "", { kind: "once" });
+            await recovered.getResult();
+            steps = ((await DBOS.listWorkflowSteps(turnId)) ?? []).map((step) => step.name).filter((name) => name.includes("call_"));
+        } finally {
+            patch.mockRestore();
+        }
+
+        expect(guardedRuns).toBe(1);
+        expect(steps).toEqual(["echo.call_0", "guarded.call_0"]);
+        expect(await turnRecords(threadId)).toEqual([{ status: "done", reason: null }]);
+    }, 30_000);
+});
+
 describe("the approval of a chat turn workflow", () => {
     it("denies the call when the user rejects it, and stops the turn", async () => {
         guardedRuns = 0;
@@ -3556,6 +3646,28 @@ describe("the sub-agents of a chat turn workflow", () => {
         expect(childFrames.filter((frame) => frame.type === "iteration")).toHaveLength(2);
         expect(childFrames.every((frame) => frame.source?.callPath.join("/") === `conversation-agent/${RESEARCHER}`)).toBe(true);
     }, 30_000);
+
+    it("runs a sub-agent for each call, when the provider gives the calls of two replies one id", async () => {
+        credentialAfterRestart = makeLocalAuth();
+        childProvider = scriptedModel([reply([text("report A")]), reply([text("report B")])]).provider;
+        const root = scriptedModel([
+            callTools(toolCall("call_0", "research", { brief: "a" })),
+            callTools(toolCall("call_0", "research", { brief: "b" })),
+            reply([text("Done.")]),
+        ]);
+        provider = root.provider;
+
+        const frames = await readAll(await startTurn(`thread-${rig.nextWorkflowId()}`));
+
+        expect(textOf(frames)).toBe("Done.");
+        const results = (root.calls[2]?.prompt ?? [])
+            .flatMap((message) => (message.role === "tool" ? message.content : []))
+            .flatMap((part) => (part.type === "tool-result" ? [part.output] : []));
+        expect(results).toEqual([
+            { type: "json", value: { report: "report A" } },
+            { type: "json", value: { report: "report B" } },
+        ]);
+    });
 
     it("gives the new operations of a changed body to a child that starts after the change", async () => {
         credentialAfterRestart = makeLocalAuth();
