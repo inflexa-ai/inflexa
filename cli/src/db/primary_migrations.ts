@@ -867,8 +867,9 @@ export const migrations: Migration[] = [
         //
         // A `CHECK` holds only what no later format can change, because a new `CHECK` is a rebuild of a permanent table. The
         // kernel tests the kinds, the forms, and the limits of the format. A copy of these rules here would refuse each entry of
-        // a new kind, and the recorder would send that entry again for all time. A trigger names only `redact`, the last leaf of a
-        // chain, because the kernel knows the last leaf only from our own read.
+        // a new kind, and the recorder would send that entry again for all time. A trigger names only `redact`: it is the last leaf
+        // of a chain, because the kernel knows the last leaf only from our own read, and it is never the first one, because
+        // nothing takes such a leaf back.
         //
         // `length`, `GLOB`, and `substr` stop at the first NUL of a text. Thus `origin` and `sha256` also compare the count of the
         // bytes. `subject` refuses only the NUL, because the kernel permits a subject that is not ASCII.
@@ -1094,6 +1095,19 @@ export const migrations: Migration[] = [
                         AND s.analysis_id IS NOT NULL ORDER BY l.subject_seq DESC LIMIT 1
                     ) IS NOT 1;
             END;
+        `,
+    },
+    {
+        // `deleted_analyses` holds each deleted analysis whose text can still be in the free pages of this file or in its WAL. Its
+        // form is the one of `deleted_projects`. An earlier CLI deleted analyses and left their text in the free pages. No row names
+        // them, thus the first row stands for all of them.
+        version: 22,
+        up: `
+            CREATE TABLE deleted_analyses (
+                id TEXT NOT NULL PRIMARY KEY CHECK (id <> ''),
+                created_at INTEGER NOT NULL CHECK (typeof(created_at) = 'integer' AND created_at >= 0)
+            );
+            INSERT INTO deleted_analyses (id, created_at) VALUES ('before-this-table', 0);
         `,
     },
 ];

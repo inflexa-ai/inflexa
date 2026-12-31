@@ -8,7 +8,7 @@ import type { KeptAnchorView, UnclearPlace } from "../../api/anchors.ts";
 import type { Anchor } from "../../types/anchor.ts";
 import type { DbError } from "../../db/errors.ts";
 import { countItemsUnder, getAnchor, listAnchorHomes, listAnchors, type AnchorHome } from "../../db/primary_query.ts";
-import { deletePrunedAnchors, relocateAnchors, relocatePrefixRefusal, type RelocatePrefixRefusal } from "../../db/primary_mutation.ts";
+import { deleteAnalysis, deletePrunedAnchors, relocateAnchors, relocatePrefixRefusal, type RelocatePrefixRefusal } from "../../db/primary_mutation.ts";
 import type { PathLook } from "../../lib/fs.ts";
 import { canonicalPathAsync } from "../../lib/paths.ts";
 import { withinDeadline } from "../../lib/timer.ts";
@@ -261,7 +261,8 @@ export async function stillDeadAnchors(
  *
  * `purge_failed` and `busy` come before the SQLite stage, thus each anchor and analysis row is still present.
  * `busy` names an analysis that work entered after the check of the caller, and the next run keeps its anchor.
- * `sqlite_failed` leaves each row too, because the deletes are one transaction. The next run purges and deletes again.
+ * `sqlite_failed` can leave some of the analyses deleted, because each delete is a transaction of its own. Each anchor stays,
+ * and the next run purges and deletes the rest.
  */
 export type PruneError =
     | { type: "purge_failed"; analysisId: string; cause: PgError }
@@ -316,10 +317,11 @@ export async function reclaimDeadAnchors(
             purgedIds.push(analysisId);
         }
     }
-    return deletePrunedAnchors(
-        purgedIds,
-        dead.map(({ anchorId, path }) => ({ id: anchorId, path })),
-    )
+    for (const analysisId of purgedIds) {
+        const deleted = deleteAnalysis(analysisId);
+        if (deleted.isErr()) return err({ type: "sqlite_failed", cause: deleted.error });
+    }
+    return deletePrunedAnchors(dead.map(({ anchorId, path }) => ({ id: anchorId, path })))
         .map((pruned) => {
             forgetSearchMisses(pruned);
             return { pruned, purged: purgedIds.length };

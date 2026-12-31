@@ -9,7 +9,7 @@ import { runStackChild } from "../../test_support/stack_child.ts";
 import { until } from "../../test_support/until.ts";
 import { claimPendingStoreAdds, deleteProject, enqueuePendingStoreAdd, recordRecentFile, writeSourceState } from "../primary_mutation.ts";
 
-/** How long the other process holds the write lock. It is far below the busy timeout of 5 s. */
+/** How long the other process holds the write lock. It is far below the busy timeout. */
 const HOLD_MS = 300;
 
 let dir: string;
