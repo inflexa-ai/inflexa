@@ -301,6 +301,7 @@ async function hasZipMagic(path: string): Promise<Result<boolean, VerifyFileErro
         return isAbsence(cause) ? err({ type: "not_found", path }) : err({ type: "not_readable", path, cause });
     }
     try {
+        if (!(await handle.stat()).isFile()) return err({ type: "not_a_file_or_dir", path });
         const header = await readExactFromHandle(handle, 0, 4);
         if (header === null) return ok(false);
         const sig = header.readUInt32LE(0);
@@ -790,7 +791,7 @@ export async function openZipBundle(archivePath: string, opts: OpenZipOpts = {})
             const permitted = isDirEntry ? DOS_FILE_PERMITTED | DOS_FOLDER : DOS_FILE_PERMITTED;
             const isOtherDosType = isTypeInLowHalf || (attributes & 0xffff & ~permitted) !== 0;
             if (isOtherDosType || (unixType !== 0 && unixType !== (isDirEntry ? UNIX_FOLDER : UNIX_FILE)))
-                return corrupt(`entry "${name}" has a file type that does not match its name`);
+                return corrupt(`entry "${name}" has a file type that does not match its name, or that is not in its usual place`);
             if (isDirEntry && uncompressedSize !== 0) {
                 return corrupt(`directory entry "${name}" has non-empty data`);
             }
