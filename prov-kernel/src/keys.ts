@@ -35,6 +35,7 @@ export const PROV_KEYS = {
     "inflexa:name": { holds: "text" },
     "inflexa:planSummary": { holds: "text" },
     "inflexa:slug": { holds: "text" },
+    "inflexa:templateLabel": { holds: "text" },
     "inflexa:templateOverrides": { holds: "text", form: "json" },
     "inflexa:templateSettings": { holds: "text", form: "json" },
     "inflexa:title": { holds: "text" },
@@ -67,7 +68,6 @@ export const PROV_KEYS = {
     "inflexa:source": { holds: "name", form: "path|hash" },
     "inflexa:stepId": { holds: "name" },
     "inflexa:template": { holds: "name" },
-    "inflexa:templateLabel": { holds: "name" },
     "inflexa:tool": { holds: "name" },
     "inflexa:unresolvedScript": { holds: "name", form: "path" },
 

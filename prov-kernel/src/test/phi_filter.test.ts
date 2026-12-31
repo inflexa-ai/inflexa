@@ -5,7 +5,7 @@ import { applyProvEvent, applyProvEventDelta, type ProvEvent } from "../events.j
 import { type Attributes, holdsOf, type IdAttributes, type Marks, PROV_KEYS, type RecordAttributes } from "../keys.js";
 import { keepAllTexts, type PhiFilter } from "../phi_filter.js";
 import { type JsonObject, jsonObject } from "../predicates.js";
-import type { ProvDownloadSource, ProvText, Unmarked } from "../types.js";
+import type { ProvDownloadSource, ProvTemplateRender, ProvText, Unmarked } from "../types.js";
 import { goldenLogEvents, keepNoText, logEvents, otherEvents } from "./golden_history.js";
 
 const model = createProvDocumentModel({ mintActionId: () => "action", now: () => new Date(0) });
@@ -49,6 +49,9 @@ function withTexts(event: ProvEvent, mark: string): ProvEvent {
     const next = (): string => `${mark} ${String(count++)}`;
     const text = JSON.stringify(event, (name, value: unknown) => {
         if ((name === "args" || name === "value") && Array.isArray(value)) return value.map(next);
+        // The label of an agent is a name, thus the field alone does not say that a label is a text.
+        const render = jsonObject.safeParse(name === "template" ? value : undefined);
+        if (render.success) return { ...render.data, label: next() };
         return TEXT_FIELDS.has(name) && typeof value === "string" ? next() : value;
     });
     // SAFETY: only texts changed, and a text of an event can have each value.
@@ -114,6 +117,7 @@ describe("the table of the keys", () => {
     test("a key, a label, and a text with no permission do not compile", () => {
         const url: ProvText = "https://example.org/Maria";
         const source: ProvDownloadSource = { kind: "url", url };
+        const render: ProvTemplateRender = { template: "custom/my-de@1", label: "Maria", settings: [], overrides: [] };
         // @ts-expect-error -- the table has no line for the key
         const unknownKey: Attributes = { "inflexa:patient": "x" };
         // @ts-expect-error -- the table has no line for the label of this type
@@ -124,6 +128,8 @@ describe("the table of the keys", () => {
         const nameOfPerson: RecordAttributes = { "prov:type": "prov:Person", "prov:label": "x" };
         // @ts-expect-error -- a path is a name
         const textInName: Attributes = { "inflexa:path": source.url };
+        // @ts-expect-error -- the id of a template is a name, and its label is not
+        const labelInName: Attributes = { "inflexa:template": render.label };
         // @ts-expect-error -- the parts of a digest have this type
         const textInDigest: Unmarked = source.url;
         // @ts-expect-error -- the table has no line for the key of a read
@@ -135,8 +141,20 @@ describe("the table of the keys", () => {
         // @ts-expect-error -- a mark holds no text
         const textInMark: Marks = { "inflexa:phiFilter": url };
         const permitted: RecordAttributes = { "prov:type": "inflexa:DownloadSource", "prov:label": url, "inflexa:url": url };
-        const refused = [unknownKey, unknownLabel, textInLabel, nameOfPerson, textInName, textInDigest, unknownIdKey, textInId, unknownMark, textInMark];
-        expect([...refused, permitted]).toHaveLength(11);
+        const refused = [
+            unknownKey,
+            unknownLabel,
+            textInLabel,
+            nameOfPerson,
+            textInName,
+            labelInName,
+            textInDigest,
+            unknownIdKey,
+            textInId,
+            unknownMark,
+            textInMark,
+        ];
+        expect([...refused, permitted]).toHaveLength(12);
     });
 
     test.each<[string, (doc: ReturnType<typeof model.freshDocument>) => unknown]>([

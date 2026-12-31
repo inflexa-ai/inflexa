@@ -13,7 +13,8 @@ import {
     type LineageEdgeKind,
     type LineageModel,
 } from "../lineage.js";
-import { keepAllTexts, type PhiFilter } from "../phi_filter.js";
+import type { TextKey } from "../keys.js";
+import { keepAllTexts } from "../phi_filter.js";
 import type { ProvActor, ProvCallRef, ProvCommandRef, ProvDownloadSource, ProvFileRef, ProvModelId, ProvStepRef } from "../types.js";
 import { parseProvJson, storedDocument } from "./prov-json.js";
 
@@ -1042,24 +1043,38 @@ describe("the render of a template on a call activity", () => {
         expect(nodeOf(renderedModel({ ...render, snapshot: "sha256:71ac" }), callQn)).toHaveProperty(["template", "snapshot"], "sha256:71ac");
     });
 
-    test("a filter that leaves the settings out is not a template with no settings", () => {
+    /** The nodes of the entry of a render, on a host that leaves these keys out. */
+    function entryNodes(template: ProvCallRef["template"], leftOut: readonly TextKey[]): LineageModel["nodes"] {
         const event: ProvEvent = {
             type: "file_written",
             analysisId: "a1",
             actor: { kind: "system", label: "host", version: "1.0.0" },
             model: "vendor/model",
             generation: "call",
-            call: { ...renderCall, template: render },
+            call: { ...renderCall, template },
             file: { path: "a.R", hash: "sha256:01", size: 1, producer: "file_tool" },
         };
-        const phiFilter: PhiFilter = { version: "1", decide: { ...keepAllTexts.decide, "inflexa:templateSettings": () => "leave-out" } };
-        const nodesOf = (filter: PhiFilter): LineageModel["nodes"] =>
-            deriveLineageModel(JSON.stringify(applyProvEventDelta(provModel, event, filter)._unsafeUnwrap()))._unsafeUnwrap().nodes;
-        expect(nodesOf(phiFilter).find(({ kind }) => kind === "activity")).toMatchObject({
+        const rules = Object.fromEntries(leftOut.map((key) => [key, () => "leave-out" as const]));
+        const delta = applyProvEventDelta(provModel, event, { version: "1", decide: { ...keepAllTexts.decide, ...rules } })._unsafeUnwrap();
+        return deriveLineageModel(JSON.stringify(delta))._unsafeUnwrap().nodes;
+    }
+
+    test("a filter that leaves the settings out is not a template with no settings", () => {
+        expect(entryNodes(render, ["inflexa:templateSettings"]).find(({ kind }) => kind === "activity")).toMatchObject({
             template: { settings: [], overrides: render.overrides },
             leftOut: ["inflexa:templateSettings"],
         });
-        for (const node of nodesOf(keepAllTexts)) expect(node).not.toHaveProperty("leftOut");
+        for (const node of entryNodes(render, [])) expect(node).not.toHaveProperty("leftOut");
+    });
+
+    test("a filter that leaves the label out keeps the id of the template and each fact of the render", () => {
+        const custom = { ...render, template: "custom/my-de@1", label: "DE of patient Maria", snapshot: "sha256:71ac" };
+        const [node] = entryNodes(custom, ["inflexa:templateLabel"]).filter(({ kind }) => kind === "activity");
+
+        const { label: _, ...others } = custom;
+        expect(node).toHaveProperty("leftOut", ["inflexa:templateLabel"]);
+        expect(node).toHaveProperty("template", others);
+        expect(node).not.toHaveProperty(["template", "label"]);
     });
 
     test("the node of an analysis and of a source say which texts are left out", () => {

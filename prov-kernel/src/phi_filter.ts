@@ -17,7 +17,7 @@ export type PhiFilter = {
     /**
      * One rule for each key that can hold a text. A rule runs in the transaction of the act that it records, thus it must be fast
      * and must use no network. A rule that throws leaves the text out. The rule of `prov:label` gets only the address of a download,
-     * because each other label is a name that each log keeps.
+     * because each other `prov:label` is a name or a fact, and each log keeps it.
      */
     readonly decide: { readonly [K in TextKey]: PhiRule };
 };
@@ -36,6 +36,7 @@ export const keepAllTexts: PhiFilter = {
         "inflexa:name": keep,
         "inflexa:planSummary": keep,
         "inflexa:slug": keep,
+        "inflexa:templateLabel": keep,
         "inflexa:templateOverrides": keep,
         "inflexa:templateSettings": keep,
         "inflexa:title": keep,

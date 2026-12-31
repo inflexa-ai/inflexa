@@ -345,7 +345,8 @@ export type ProvCallRef = {
 export type ProvTemplateRender = {
     /** The template id with its version, for example `tpl-deseq2-two-group@1.0.0`. */
     template: string;
-    label: string;
+    /** A person or an agent writes the label of a custom template as a free title. */
+    label: ProvText;
     /** The method that the template realizes. Absent for a custom template that realizes no catalog method. */
     method?: { id: string; label: string };
     /** The snapshot digest of the release that served the render. Absent for a template source with no releases. */
