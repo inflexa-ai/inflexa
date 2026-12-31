@@ -118,6 +118,8 @@ function absentOrDamaged(error: BoundedReadError): ResultAsync<null, DamagedKeyE
             const damaged: DamagedKeyError = { type: "keypair_corrupt", cause: error.cause };
             // ENOTDIR: a file has the name of the folder.
             if (errnoCode(error.cause) !== "ENOENT") return errAsync(damaged);
+            // Before the wait: another process can write its key now, and another load of this process then finds that key.
+            unsyncedFolder = dirname(keyPath());
             // A link that leads nowhere gives ENOENT too, and it is a key file that went away.
             return isLink(keyPath(), "examine the provenance signing key")
                 .mapErr(({ cause }): DamagedKeyError => ({ type: "keypair_corrupt", cause }))
@@ -134,10 +136,7 @@ function absentOrDamaged(error: BoundedReadError): ResultAsync<null, DamagedKeyE
 function readKeypair(): ResultAsync<ImportedKeypair | null, DamagedKeyError> {
     if (cached) return okAsync(cached);
     return new ResultAsync(readRegularFileBounded(keyPath(), MAX_KEY_FILE_BYTES)).orElse(absentOrDamaged).andThen((bytes) => {
-        if (bytes === null) {
-            unsyncedFolder = dirname(keyPath());
-            return okAsync(null);
-        }
+        if (bytes === null) return okAsync(null);
         const text = decodeStrictUtf8(bytes);
         const stored = text === null ? null : JSON.parseWith(text, storedKeypairSchema);
         if (stored === null) return errAsync<ImportedKeypair, DamagedKeyError>({ type: "keypair_corrupt" });
