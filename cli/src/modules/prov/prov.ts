@@ -21,7 +21,7 @@ import { bakedEnv } from "../../lib/env.ts";
 import { getLogger } from "../../lib/log.ts";
 import { findAnalysesByRef, findAnalysesByRefWithAnchor, getAnalysisIntegrity } from "../../db/primary_query.ts";
 import { updateAnalysisProvenance } from "../../db/primary_mutation.ts";
-import { provModel, provSubject } from "./document.ts";
+import { loadStoredDocument, provModel } from "./document.ts";
 import { damagedKeyMessage, loadOrGenerateKeypair } from "./signing.ts";
 import { currentUserSubject } from "../auth/whoami.ts";
 import pkg from "../../../package.json";
@@ -59,7 +59,8 @@ const log = getLogger("prov");
 
 // One live document per analysis touched this process. The analysis lock means a process drives a
 // single analysis interactively, but keying by id keeps the recorder correct without relying on that.
-const liveDocs = new Map<string, ProvDocument>();
+/** `null`: the stored history of the analysis does not parse. It stays as it is, and the process records no new event of the analysis. */
+const liveDocs = new Map<string, ProvDocument | null>();
 // Last known chain hash per analysis — loaded from the DB on first touch, updated after each signed
 // flush so subsequent flushes chain correctly without a re-read.
 const chainHashes = new Map<string, string | null>();
@@ -216,40 +217,38 @@ function onEvent(event: StampedEvent): void {
     markDirty(event.analysisId);
 }
 
-/** The analysis's live document — cached, else rebuilt from its stored PROV-JSON, else seeded fresh. `null` only when the analysis row has vanished. */
+/** The analysis's live document — cached, else rebuilt from its stored PROV-JSON, else seeded fresh. `null` when the analysis row has vanished, or when the stored history does not read. */
 function liveDocForAnalysis(analysisId: string): ProvDocument | null {
     const cached = liveDocs.get(analysisId);
-    if (cached) return cached;
+    if (cached !== undefined) return cached;
 
     // First touch this process: the Analysis row supplies the subject entity's name/slug when seeding
     // a fresh document; the integrity columns supply the prior chain hash for chaining subsequent flushes.
-    const analysis = findAnalysesByRef(analysisId).match(
-        (rows) => rows[0] ?? null,
-        (e) => {
-            log.error({ analysisId, err: e.type, cause: e.cause }, "failed to look up analysis row");
-            return null;
-        },
-    );
+    const found = findAnalysesByRef(analysisId);
+    if (found.isErr()) {
+        log.error({ analysisId, type: found.error.type, err: found.error.cause }, "failed to look up analysis row; record dropped");
+        return null;
+    }
+    const analysis = found.value[0];
     if (!analysis) {
         log.warn({ analysisId }, "prov event for unknown analysis; skipping");
         return null;
     }
-    const integrity = getAnalysisIntegrity(analysisId).match(
-        (i) => i,
-        (e) => {
-            log.warn({ analysisId, err: e.type }, "failed to read integrity columns; starting fresh chain");
-            return null;
-        },
-    );
-    const docResult = provModel.loadDocument(provSubject(analysis), integrity?.provenance ?? null);
+    // A fresh document in the place of a history that does not read would replace that history at the next flush.
+    const stored = getAnalysisIntegrity(analysisId);
+    if (stored.isErr()) {
+        log.error({ analysisId, type: stored.error.type, err: stored.error.cause }, "failed to read the stored provenance; record dropped");
+        return null;
+    }
+    const integrity = stored.value;
+    const docResult = loadStoredDocument(analysis, integrity?.provenance ?? null);
     if (docResult.isErr()) {
-        log.error({ analysisId, cause: docResult.error.cause }, "stored provenance is corrupt; starting fresh document");
-        // Clear the stale chain hash so the next flush starts a new chain instead
-        // of chaining from the old (now-disconnected) hash.
-        chainHashes.delete(analysisId);
-        const fresh = provModel.freshDocument(provSubject(analysis));
-        liveDocs.set(analysisId, fresh);
-        return fresh;
+        log.error(
+            { analysisId, err: docResult.error.cause },
+            "stored provenance is corrupt; it stays, and no new event of the analysis is recorded until its repair and a restart of inflexa",
+        );
+        liveDocs.set(analysisId, null);
+        return null;
     }
     const doc = docResult.value;
     liveDocs.set(analysisId, doc);
