@@ -26,7 +26,7 @@ import { tryFs } from "../../lib/fs-result.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import type { Logger } from "../../lib/logger.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../../provenance/seam.js";
-import type { WritingTool } from "../../provenance/turn-call.js";
+import { turnCallKey, type WritingTool } from "../../provenance/turn-call.js";
 import { snapshotEntry } from "../../report-model/reference-resolver.js";
 import type { DerivationRecord, DerivationSource, ReportSessionStateStore } from "../../state/report-session-state.js";
 import type { WorkspaceFilesystem } from "../../workspace/filesystem.js";
@@ -195,11 +195,14 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
             const { threadId, analysisId, state, derivations } = opened.value;
 
             const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))];
-            // A rerun of a call whose record landed gives that record back. The membership holds the output of
-            // the record by now, thus the name test below would refuse the call its own table.
+            const dir = reportSessionDerivedDir(threadId);
+            const outputPath = `${dir}/${name}`;
+            const callKey = turnCallKey(ctx);
+            // A script can take another path in its second run, thus only a record of the asked table is the record of the call.
+            const ownRecordOf = (records: readonly DerivationRecord[]): DerivationRecord | undefined =>
+                callKey === undefined ? undefined : records.find((record) => record.callKey === callKey && record.outputPath === outputPath);
             // The notice of the first call can be lost in a crash after the record, thus the rerun gives it again.
-            const recorded = derivations.find((record) => record.toolCallId === ctx.invocationId);
-            if (recorded !== undefined) {
+            const giveAgain = async (recorded: DerivationRecord): Promise<Result<DerivedOutput, ToolError>> => {
                 observeDerived(threadId, ctx, recorded);
                 const recordedBytes = Buffer.from(rowsText(name, rows) ?? "", "utf8");
                 const again = { path: recorded.outputPath, hash: recorded.outputHash, columns };
@@ -211,7 +214,11 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
                 const file = join(await deps.resolveWorkspaceRoot(analysisId), recorded.outputPath);
                 const stats = unwrapOrThrow(await tryFs<Stats | null>("report.statDerived", () => lstat(file), { path: file, onAbsent: () => null }));
                 return ok(withToolCallRecord(again, effectOf(recorded, stats?.size)));
-            }
+            };
+            // A rerun of a call whose record landed gives that record back. The membership holds the output of
+            // the record by now, thus the name test below would refuse the call its own table.
+            const recorded = ownRecordOf(derivations);
+            if (recorded !== undefined) return giveAgain(recorded);
 
             if (!isSafeId(name)) return refused("the name is one file name, with no directory, no separator, and no traversal");
             const text = rowsText(name, rows);
@@ -226,8 +233,6 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
                 if (entry === undefined) return refused(`the pinned evidence of this session holds no artifact at ${path}`);
                 sources.push({ path, hash: entry.hash });
             }
-            const dir = reportSessionDerivedDir(threadId);
-            const outputPath = `${dir}/${name}`;
             if (snapshotEntry(state.snapshot, outputPath) !== undefined) {
                 return refused(`the evidence of this session already holds ${outputPath}, thus this table takes a new name`);
             }
@@ -252,7 +257,7 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
                 scriptHash: computeSha256(Buffer.from(ctx.script.code, "utf8")),
                 script: ctx.script.code,
                 scriptName: ctx.script.description,
-                toolCallId: ctx.invocationId,
+                callKey,
             };
             // The table is on the disk from here, thus a failure names it too.
             const effect = effectOf(record, landed.bytes.length);
@@ -262,8 +267,13 @@ function createWriteDerivedTool(deps: ReportScriptToolsDeps): Tool<z.infer<typeo
                 logger.error("the derivation record did not land", { threadId, ...logger.errorFields(appended.error.cause) });
                 return failed({ error: "the derivation record did not land, thus the table is not evidence of this session", retryable: true });
             }
-            if (appended.value === "duplicate")
+            if (appended.value === "duplicate") {
+                // The first run of this call can land its record after this run read the state.
+                const now = await openReportThread(deps.gateway, ctx.session);
+                const landedFirst = now.isOk() ? ownRecordOf(now.value.derivations) : undefined;
+                if (landedFirst !== undefined) return giveAgain(landedFirst);
                 return failed({ error: `another turn recorded ${outputPath} first, thus this table takes a new name`, retryable: false });
+            }
             if (appended.value === "absent") return failed({ error: "no report session state row exists to hold the derivation", retryable: false });
             observeDerived(threadId, ctx, record);
             await notifyDerived(ctx.session, threadId, record, landed.bytes);

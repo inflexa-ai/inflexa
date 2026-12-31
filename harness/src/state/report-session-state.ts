@@ -48,7 +48,7 @@ import type { Querier } from "../state/db.js";
 import { z } from "zod";
 
 import type { ReportView } from "../contracts/report-view.js";
-import { type Connectable, type DbError, tryMutation, tryQuery, withTransaction } from "../lib/db-result.js";
+import { type Connectable, type DbError, tryMutation, tryQuery, withLimitedTransaction } from "../lib/db-result.js";
 import type { Logger } from "../lib/logger.js";
 import { nullProtoRecord } from "../lib/null-proto.js";
 import type { DomainError } from "../lib/result.js";
@@ -74,8 +74,8 @@ export type DerivationSource = {
  * `outputPath` is the workspace-root-relative path of the derived file, and it is the key that the served
  * membership holds. A record is immutable, thus a new derivation takes a new output path.
  *
- * `toolCallId` names the call that made the record, thus a rerun of that call finds its own table. A stored
- * record can lack it, and such a record matches no call.
+ * `callKey` is the key of the call that made the record, thus a rerun of that call finds its own table. A
+ * record of a call outside a turn has none, and it matches no call.
  */
 export type DerivationRecord = {
     readonly outputPath: string;
@@ -85,7 +85,7 @@ export type DerivationRecord = {
     readonly script: string;
     /** The one-line description that the call of the script gave. */
     readonly scriptName?: string | undefined;
-    readonly toolCallId?: string;
+    readonly callKey?: string | undefined;
 };
 
 const DerivationSourceSchema = z.object({ path: z.string(), hash: z.string() });
@@ -97,7 +97,7 @@ const DerivationRecordSchema = z.object({
     scriptHash: z.string(),
     script: z.string(),
     scriptName: z.string().optional(),
-    toolCallId: z.string().optional(),
+    callKey: z.string().optional(),
 });
 
 const DerivationListSchema = z.array(DerivationRecordSchema);
@@ -148,13 +148,13 @@ export type PersistDocumentInput = {
      */
     readonly expected: DraftDocument | null;
     /**
-     * The authoring call that lands the document, keyed by its durable step. Its result
+     * The authoring call that lands the document, keyed by its turn and its id. Its result
      * lands in the transaction of the document, under the lock of the row.
      */
     readonly call?: AuthoringCall;
 };
 
-/** One authoring call that a durable step runs, and the result that it gives when its document lands. */
+/** One authoring call of a turn, and the result that it gives when its document lands. */
 export type AuthoringCall = {
     readonly key: string;
     /** The result, stored as given. */
@@ -408,19 +408,18 @@ export function createReportSessionStateStore({ pool }: ReportSessionStateStoreD
     function persistDocument(input: PersistDocumentInput): ResultAsync<PersistOutcome, DbError> {
         const { call } = input;
         if (call === undefined) return swapDocument(pool, input);
-        return withTransaction(pool, "report-session-state.persistDocument", (client) =>
-            // The row lock serializes each persist of the thread, thus a second run of one
-            // call waits for the first and then finds its result.
+        return withLimitedTransaction(pool, "report-session-state.persistDocument", (client) =>
+            // The row lock serializes each persist of the thread. The snapshot of this statement is
+            // older than its wait, thus only a later statement sees the result that the first run
+            // of the call committed.
             tryQuery("report-session-state.persistDocument.lock", () =>
-                client.query<{ held: number; analysis_id: string }>({
-                    text: `SELECT (SELECT COUNT(*) FROM cortex_authoring_results WHERE thread_id = $1 AND call_key = $2)::int AS held, analysis_id
-  FROM cortex_report_session_state WHERE thread_id = $1 FOR UPDATE`,
-                    values: [input.threadId, call.key],
+                client.query<{ analysis_id: string }>({
+                    text: "SELECT analysis_id FROM cortex_report_session_state WHERE thread_id = $1 FOR UPDATE",
+                    values: [input.threadId],
                 }),
             ).andThen(({ rows }): ResultAsync<PersistOutcome, DbError> => {
                 const row = rows[0];
                 if (row === undefined) return okAsync("absent");
-                if (row.held > 0) return okAsync("replayed");
                 return swapDocument(client, input).andThen((outcome) =>
                     outcome !== "persisted"
                         ? okAsync(outcome)
@@ -453,23 +452,29 @@ export function createReportSessionStateStore({ pool }: ReportSessionStateStoreD
             // matches a fresh row whose document column is null. A JSON `null` would be a
             // distinct jsonb value, and it would never match the null column.
             const expected = input.expected === null ? null : JSON.stringify(input.expected);
-            // One statement tells a conflict from an absence. `existed` counts the row, and
-            // `updated` counts the compare-and-swap. A row that exists but did not update
-            // holds a different prior document, thus a concurrent turn landed first.
-            const { rows } = await querier.query<{ existed: number; updated: number }>({
+            // One statement tells a conflict from an absence and from a replay. `existed` counts
+            // the row, `held` counts the stored result of the call, and `updated` counts the
+            // compare-and-swap. A row that exists but did not update, with no stored result,
+            // holds a different prior document, thus a concurrent turn landed first. A persist
+            // with no call sends a NULL key, and it matches no result.
+            const { rows } = await querier.query<{ existed: number; held: number; updated: number }>({
                 text: `WITH target AS (
     SELECT 1 FROM cortex_report_session_state WHERE thread_id = $1
+  ), held AS (
+    SELECT 1 FROM cortex_authoring_results WHERE thread_id = $1 AND call_key = $4
   ), updated AS (
     UPDATE cortex_report_session_state
        SET document = $2::jsonb
      WHERE thread_id = $1 AND document IS NOT DISTINCT FROM $3::jsonb
+       AND NOT EXISTS (SELECT 1 FROM held)
     RETURNING 1
   )
-  SELECT (SELECT COUNT(*) FROM target)::int AS existed, (SELECT COUNT(*) FROM updated)::int AS updated`,
-                values: [input.threadId, JSON.stringify(input.document), expected],
+  SELECT (SELECT COUNT(*) FROM target)::int AS existed, (SELECT COUNT(*) FROM held)::int AS held, (SELECT COUNT(*) FROM updated)::int AS updated`,
+                values: [input.threadId, JSON.stringify(input.document), expected, input.call?.key ?? null],
             });
             const row = rows[0];
             if (row === undefined || row.existed === 0) return "absent";
+            if (row.held > 0) return "replayed";
             return row.updated > 0 ? "persisted" : "conflict";
         });
     }

@@ -2,6 +2,7 @@
 
 import { analysisScopeOf } from "../auth/types.js";
 import type { ToolContext } from "../tools/define-tool.js";
+import { callKeyOf } from "./event-id.js";
 import type { StepCall, TurnCall } from "./event-map.js";
 
 /** The tools whose writes go through the mutator of the workspace. */
@@ -21,6 +22,14 @@ export function writesFiles(tool: string): boolean {
 
 /** What the facts of a call take from its context. */
 export type CallOfTool = Pick<ToolContext, "invocationId" | "by" | "session" | "turn">;
+
+/**
+ * The key that each run of one call gives again: the key of the call in the log. Outside a workflow nothing runs again, and there is no
+ * turn and no key.
+ */
+export function turnCallKey({ turn, invocationId }: Pick<ToolContext, "turn" | "invocationId">): string | undefined {
+    return turn && callKeyOf({ turnId: turn.turnId, callId: invocationId });
+}
 
 /** A call of an agent that is no step: a chat, a report session, a sub-agent, or a run agent. */
 export function turnCallOf(ctx: CallOfTool): TurnCall {

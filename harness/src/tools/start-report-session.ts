@@ -10,10 +10,9 @@
  * the anchor of the newest report child, the tool starts nothing and it names
  * that child.
  *
- * Inside a durable step, the child id is the UUIDv5 of the key of the step. A
- * rerun of the call after the spawn, before the checkpoint of the step, finds
- * that child. It skips the advice, and it gives the same session and the same
- * part.
+ * Inside a turn, the child id is the UUIDv5 of the key of the call. A rerun of
+ * the call after the spawn, before the checkpoint of its step, finds that child.
+ * It skips the advice, and it gives the same session and the same part.
  *
  * Each degraded condition is a typed outcome in the ok channel: a scope with no
  * thread id, the advice, each refusal of the spawn, and a store fault. The tool never throws for one of them.
@@ -32,9 +31,10 @@ import type { Logger } from "../lib/logger.js";
 import { createThreadStore, type ThreadInputError, type ThreadType } from "../memory/thread-store.js";
 import type { MemoryPort } from "../memory/port.js";
 import { defineTool, type Tool, type ToolError } from "./define-tool.js";
-import { durableStepKey, stepUuid } from "./workspace/edit-file.js";
+import { stepUuid } from "./workspace/edit-file.js";
 import type { ProvFactKeeper } from "../provenance/recorder.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
+import { turnCallKey } from "../provenance/turn-call.js";
 import { analysisScopeOf, type AgentSession } from "../auth/types.js";
 
 /**
@@ -96,8 +96,6 @@ export type StartReportSessionToolDeps = {
     /** Optional memory port passed to the report-session spawn for the frozen seed snapshot. */
     readonly memory?: MemoryPort;
     readonly logger?: Logger;
-    /** The key of the durable step that runs the call, `undefined` outside one. Defaults to {@link durableStepKey}. */
-    readonly stepKey?: () => string | undefined;
 };
 
 /** The line that a call reads when the scope names no conversation thread. */
@@ -146,7 +144,6 @@ export function createStartReportSessionTool(deps: StartReportSessionToolDeps): 
         logger: deps.logger,
     });
     const threads = createThreadStore(deps.pool);
-    const stepKey = deps.stepKey ?? durableStepKey;
 
     return defineTool({
         id: "start_report_session",
@@ -174,11 +171,11 @@ export function createStartReportSessionTool(deps: StartReportSessionToolDeps): 
             }
             const parentThreadId = scope.threadId;
 
-            // Inside a durable step the child id comes from the step, thus a rerun of
+            // Inside a turn the child id comes from the call, thus a rerun of
             // the call finds the child of its first run. The advice would name that
             // child as an existing session, thus a found child skips the advice, and
             // the spawn gives the child back with no second write.
-            const key = stepKey();
+            const key = turnCallKey(ctx);
             const childThreadId = key === undefined ? undefined : stepUuid(key);
             let rerun = false;
             if (childThreadId !== undefined) {

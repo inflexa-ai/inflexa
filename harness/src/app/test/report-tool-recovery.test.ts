@@ -1,0 +1,284 @@
+import { afterAll, beforeAll, describe, expect, it } from "bun:test";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { DBOS } from "@dbos-inc/dbos-sdk";
+import { err, ok } from "neverthrow";
+
+import { executionLeft, recoverAtCrashPoint } from "../../__tests__/setup/dbos-crash.js";
+import { setupDbosForTests, type DbosTestRig } from "../../__tests__/setup/dbos.js";
+import { registerUnder } from "../../__tests__/setup/registrations.js";
+import { SHORT_WAIT_TIMES } from "../../__tests__/setup/wait-times.js";
+import { fixedTurnAgent } from "../../agents/turn-agent.js";
+import { makeLocalAuth } from "../../auth/local-auth-context.js";
+import { createNoopUsageRecorder } from "../../billing/noop-usage-recorder.js";
+import { createSignalListener, type SignalListener } from "../../inbox/signals.js";
+import type { AgentDefinition } from "../../loop/types.js";
+import { createThreadStore } from "../../memory/thread-store.js";
+import type { ChatProvider } from "../../providers/types.js";
+import type { DraftDocument } from "../../report-model/draft.js";
+import { createFixtureResolver } from "../../report-model/fixture-resolver.js";
+import { createReportSessionStateStore, type ReportSessionState } from "../../state/report-session-state.js";
+import { createReportVersionStore } from "../../state/report-versions.js";
+import { callTools, reply, scriptedModel, text, toolCall } from "../../testing.js";
+import { createAskGateway } from "../../tools/approval/gateway.js";
+import type { Tool } from "../../tools/define-tool.js";
+import { createReportAuthoringTools } from "../../tools/report-authoring/authoring-tools.js";
+import { createRecordVersionTool } from "../../tools/report-session/record-version.js";
+import { createReportScriptTools } from "../../tools/report-session/script-tools.js";
+import { createStartReportSessionTool } from "../../tools/start-report-session.js";
+import { diskReads, refusingReadAccess } from "../../workspace/__fixtures__/read-access.js";
+import { createWorkspaceFilesystem } from "../../workspace/filesystem.js";
+import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
+import { createReadAccess } from "../../workspace/read-access.js";
+import { reportSessionSeeds } from "../__fixtures__/report-session-seeds.js";
+import { registerChatTurns } from "../chat-turn-workflow.js";
+import { createReportSessionRuntime } from "../report-session-runtime.js";
+
+// DBOS refuses a registration after its launch, thus an engine that an earlier file launched stops first.
+if (DBOS.isInitialized()) await DBOS.shutdown();
+
+const ANALYSIS = randomUUID();
+const PINNED = "runs/r1/s1/output/de.csv";
+const SECTION = { kind: "section" as const, id: "s1", title: "Plan", blocks: [{ kind: "text" as const, id: "t1", content: { prose: "One." } }] };
+const DRAFT: DraftDocument = { title: "The report", sections: [SECTION] };
+
+let rig: DbosTestRig;
+let root = "";
+let provider: ChatProvider = scriptedModel([]).provider;
+let signals: SignalListener | undefined;
+let conversation: AgentDefinition;
+let report: AgentDefinition;
+
+/** The tool whose next call stops the host after its act, and before the turn has the result of the call. */
+let crashing: string | undefined;
+let parked = false;
+
+function thenCrash(tool: Tool): Tool {
+    return {
+        ...tool,
+        execute: async (input, ctx) => {
+            const result = await tool.execute(input, ctx);
+            if (crashing !== tool.id) return result;
+            crashing = undefined;
+            parked = true;
+            if (!ctx.signal.aborted) await new Promise<void>((resolve) => ctx.signal.addEventListener("abort", () => resolve(), { once: true }));
+            throw new Error("the host stopped");
+        },
+    };
+}
+
+const turns = registerUnder("report-tool-recovery", () =>
+    registerChatTurns({
+        // The turns register before the launch of the engine, and the rig has its pool only after it.
+        pool: { query: (statement, values) => rig.pool.query(statement, values), connect: () => rig.pool.connect() },
+        resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW),
+        readAccess: refusingReadAccess,
+        agents: {
+            forThread: (threadType) => {
+                if (threadType === "conversation") return ok(fixedTurnAgent(conversation));
+                return threadType === "report" ? ok(fixedTurnAgent(report)) : err({ type: "unregistered_thread_type", threadType });
+            },
+        },
+        get provider() {
+            return provider;
+        },
+        observer: { provider: scriptedModel([]).provider, model: "small-test" },
+        usageRecorder: createNoopUsageRecorder(),
+        signals: () => (signals ??= createSignalListener(rig.pool)),
+        credentialFor: () => ({ identity: { user: "u-1", org: "org-1" }, auth: makeLocalAuth() }),
+        get askGateway() {
+            return createAskGateway({ pool: rig.pool });
+        },
+        waitTimes: SHORT_WAIT_TIMES,
+    }),
+);
+
+beforeAll(async () => {
+    rig = await setupDbosForTests("report_tool_recovery");
+    root = await mkdtemp(join(tmpdir(), "report-tool-recovery-"));
+    const { pool } = rig;
+    const runtime = createReportSessionRuntime({ pool, readAccess: refusingReadAccess });
+    const { gateway, derivations } = runtime;
+    const resolveWorkspaceRoot = (): Promise<string> => Promise.resolve(root);
+    const reads = diskReads({ resolveWorkspaceRoot, resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW) });
+    const threads = createThreadStore(pool);
+    const { add_block, remove_block, set_title, read_outline, read_block } = createReportAuthoringTools(gateway);
+    const agent = { systemPrompt: "Test.", model: "scripted-model", maxIterations: 4 };
+    conversation = {
+        ...agent,
+        id: "conversation-agent",
+        tools: [thenCrash(createStartReportSessionTool({ pool, anchorSession: (threadId, session) => runtime.ensureSessionState(threadId, session) }))],
+    };
+    report = {
+        ...agent,
+        id: "report-session",
+        tools: [
+            // The report agent has the edits in its scripts only. Here the model can also make one with a call of its own.
+            thenCrash(add_block),
+            thenCrash(remove_block),
+            thenCrash(
+                createRecordVersionTool({
+                    gateway,
+                    store: createReportVersionStore({ pool }),
+                    threads,
+                    pool,
+                    resolveWorkspaceRoot,
+                    readAccess: createReadAccess(reads),
+                    makeResolver: () => Promise.resolve(createFixtureResolver()),
+                }),
+            ),
+        ],
+        scriptTools: [
+            add_block,
+            remove_block,
+            set_title,
+            read_outline,
+            read_block,
+            ...createReportScriptTools({ gateway, workspaceFs: createWorkspaceFilesystem(reads), resolveWorkspaceRoot, derivations }),
+        ].map(thenCrash),
+    };
+});
+
+afterAll(async () => {
+    await signals?.close();
+    await rm(root, { recursive: true, force: true });
+    await rig.drop();
+});
+
+/** A report thread with a pinned table, and with a draft when the case needs one. */
+async function reportThread(draft?: DraftDocument): Promise<string> {
+    const parentThreadId = randomUUID();
+    const threadId = randomUUID();
+    const threads = createThreadStore(rig.pool);
+    await reportSessionSeeds(rig.pool, threads).seedConversation(parentThreadId, ANALYSIS, "Chat");
+    (await threads.createThread({ userId: "u-1", threadId, analysisId: ANALYSIS, type: "report", parentThreadId, parentSeq: 1 }))._unsafeUnwrap();
+    const store = createReportSessionStateStore({ pool: rig.pool });
+    const snapshot = { artifacts: { [PINNED]: { hash: `sha256:${"0a".repeat(32)}` } } };
+    (await store.writeSnapshot({ threadId, analysisId: ANALYSIS, snapshot }))._unsafeUnwrap();
+    if (draft !== undefined) (await store.persistDocument({ threadId, document: draft, expected: null }))._unsafeUnwrap();
+    return threadId;
+}
+
+async function stateOf(threadId: string): Promise<ReportSessionState | null> {
+    return (await createReportSessionStateStore({ pool: rig.pool }).readState(threadId))._unsafeUnwrap();
+}
+
+const blockIdsOf = async (threadId: string): Promise<string[]> =>
+    ((await stateOf(threadId))?.document?.sections ?? []).flatMap((section) => [section.id, ...section.blocks.map(({ id }) => id)]);
+
+async function startTurn(threadId: string): Promise<string> {
+    const session = {
+        identity: { user: "u-1", org: "org-1" },
+        scope: { kind: "analysis" as const, analysisId: ANALYSIS, projectId: "p1" },
+        auth: makeLocalAuth(),
+    };
+    const started = await turns.open(session, { analysisId: ANALYSIS, messageId: randomUUID(), threadId, userInput: "go" });
+    if (started.kind !== "started") throw new Error(`the turn did not start: ${started.kind}`);
+    return started.turnId;
+}
+
+/** Runs one call in a turn that stops after the act of `tool`, recovers the turn, and gives what the model reads as the result of the call. */
+async function crashAfter(tool: string, threadId: string, call: ReturnType<typeof toolCall>): Promise<string> {
+    crashing = tool;
+    parked = false;
+    const scripted = scriptedModel([callTools(call), reply([text("Done.")])]);
+    provider = scripted.provider;
+    const turnId = await startTurn(threadId);
+    const handle = await recoverAtCrashPoint(turnId, () => parked, { ended: executionLeft(turnId, 15_000), timeoutMs: 15_000 });
+    await handle.getResult();
+    return JSON.stringify(scripted.calls[1]?.prompt.filter(({ role }) => role === "tool"));
+}
+
+const script = (code: string, id = "c1"): ReturnType<typeof toolCall> => toolCall(id, "run_script", { description: "A script.", code });
+const derive = (name: string): string => `return await tools.write_derived({ name: "${name}", rows: [{ n: 1 }], inputs: ["${PINNED}"] });`;
+
+it("scenario: one call id two times in one turn, and each script does its edit", async () => {
+    const threadId = await reportThread();
+    const add = (id: string) => script(`return await tools.add_block({ block: { kind: "section", id: "${id}", title: "${id}", blocks: [] } });`, "call_0");
+    provider = scriptedModel([callTools(add("s1")), callTools(add("s2")), reply([text("Done.")])]).provider;
+
+    await DBOS.retrieveWorkflow(await startTurn(threadId)).getResult();
+
+    expect(await blockIdsOf(threadId)).toEqual(["s1", "s2"]);
+});
+
+describe("scenario: a rerun in a chat turn", () => {
+    it("start_report_session: one report session, and the call says that it started", async () => {
+        const threadId = randomUUID();
+        await reportSessionSeeds(rig.pool, createThreadStore(rig.pool)).seedConversation(threadId, ANALYSIS, "Chat");
+        const brief = { title: "The report", objective: "Tell the plan", audience: ["The lab"], findings: [], exclusions: [], openQuestions: [] };
+
+        const answered = await crashAfter("start_report_session", threadId, toolCall("c1", "start_report_session", brief));
+
+        const { threads } = (
+            await createThreadStore(rig.pool).listThreads({ analysisId: ANALYSIS, type: "report", parentThreadId: threadId, page: 0, perPage: 10 })
+        )._unsafeUnwrap();
+        expect(threads).toHaveLength(1);
+        expect(answered).toContain("started");
+        expect(answered).not.toContain("existing-session");
+    });
+
+    it("add_block: one block, and the call gets the landing", async () => {
+        const threadId = await reportThread();
+
+        const answered = await crashAfter("add_block", threadId, toolCall("c1", "add_block", { block: SECTION }));
+
+        expect((await stateOf(threadId))?.document?.sections).toEqual([SECTION]);
+        expect(answered).toContain('"applied":true');
+    });
+
+    it("remove_block: the call gets the landing", async () => {
+        const threadId = await reportThread(DRAFT);
+
+        const answered = await crashAfter("remove_block", threadId, toolCall("c1", "remove_block", { targetId: "t1" }));
+
+        expect((await stateOf(threadId))?.document?.sections).toEqual([{ ...SECTION, blocks: [] }]);
+        expect(answered).toContain('"applied":true');
+    });
+
+    it("write_derived: one derived table", async () => {
+        const threadId = await reportThread();
+
+        const answered = await crashAfter("write_derived", threadId, script(derive("a.csv")));
+
+        expect((await stateOf(threadId))?.derivations.map(({ outputPath }) => outputPath)).toEqual([`report-sessions/${threadId}/derived/a.csv`]);
+        expect(answered).toContain("derived/a.csv");
+    });
+
+    it("write_derived: the call gets the table that its second run names", async () => {
+        const threadId = await reportThread();
+        const code = `return await tools.write_derived({ name: \`\${Math.random()}.csv\`, rows: [{ n: 1 }], inputs: ["${PINNED}"] });`;
+
+        const answered = await crashAfter("write_derived", threadId, script(code));
+
+        const paths = ((await stateOf(threadId))?.derivations ?? []).map(({ outputPath }) => outputPath);
+        expect(paths).toHaveLength(2);
+        expect(answered).toContain(paths[1] ?? "no second table");
+    });
+
+    it("record_report_version: one version, and it replaced none", async () => {
+        const threadId = await reportThread(DRAFT);
+
+        const answered = await crashAfter("record_report_version", threadId, toolCall("c1", "record_report_version", {}));
+
+        const version = (await createReportVersionStore({ pool: rig.pool }).getThreadVersion(threadId))._unsafeUnwrap();
+        expect(answered).toContain(version?.versionId ?? "no version");
+        expect(answered).toContain('"replaced":false');
+    });
+});
+
+it("scenario: one call id in two turns, and each turn derives its table", async () => {
+    const threadId = await reportThread();
+    for (const name of ["a.csv", "b.csv"]) {
+        provider = scriptedModel([callTools(script(derive(name), "call_0")), reply([text("Done.")])]).provider;
+        await DBOS.retrieveWorkflow(await startTurn(threadId)).getResult();
+    }
+
+    expect((await stateOf(threadId))?.derivations.map(({ outputPath }) => outputPath)).toEqual([
+        `report-sessions/${threadId}/derived/a.csv`,
+        `report-sessions/${threadId}/derived/b.csv`,
+    ]);
+});

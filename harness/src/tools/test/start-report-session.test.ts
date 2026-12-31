@@ -165,13 +165,15 @@ describe("the started part", () => {
     });
 });
 
-describe("a rerun of the call in a durable step", () => {
+describe("a rerun of the call in its turn", () => {
     /** A tool context for one conversation thread, plus the record of its emitted events. */
     function watchedCtxForThread(threadId: string): { ctx: ToolContext; emitted: unknown[] } {
         const { ctx, emitted } = makeToolContext();
         const scope: Scope = { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId };
         return { ctx: { ...ctx, session: { ...ctx.session, scope } }, emitted };
     }
+
+    const inTurn = (turnId: string, ctx: ToolContext): ToolContext => ({ ...ctx, turn: { turnId, atMs: 0 } });
 
     /** The count of the rows of one thread. */
     async function messageCount(threadId: string): Promise<number> {
@@ -181,12 +183,12 @@ describe("a rerun of the call in a durable step", () => {
 
     it("gives the same session and the same part, and writes no second row and no second seed", async () => {
         await seedConversation("p1", "Parent");
-        const inStep = createStartReportSessionTool({ pool, stepKey: () => "wf-1:6" });
+        const tool = createStartReportSessionTool({ pool });
         const firstRun = watchedCtxForThread("p1");
         const secondRun = watchedCtxForThread("p1");
 
-        const first = (await inStep.execute(INPUT, firstRun.ctx))._unsafeUnwrap();
-        const second = (await inStep.execute(INPUT, secondRun.ctx))._unsafeUnwrap();
+        const first = (await tool.execute(INPUT, inTurn("turn-1", firstRun.ctx)))._unsafeUnwrap();
+        const second = (await tool.execute(INPUT, inTurn("turn-1", secondRun.ctx)))._unsafeUnwrap();
 
         expect(first.outcome).toBe("started");
         expect(second).toEqual(first);
@@ -198,8 +200,8 @@ describe("a rerun of the call in a durable step", () => {
 
     it("keeps the advice for a new call after the spawn", async () => {
         await seedConversation("p1", "Parent");
-        const first = await createStartReportSessionTool({ pool, stepKey: () => "wf-1:6" }).execute(INPUT, ctxForThread("p1"));
-        const next = await createStartReportSessionTool({ pool, stepKey: () => "wf-2:6" }).execute(INPUT, ctxForThread("p1"));
+        const first = await createStartReportSessionTool({ pool }).execute(INPUT, inTurn("turn-1", ctxForThread("p1")));
+        const next = await createStartReportSessionTool({ pool }).execute(INPUT, inTurn("turn-2", ctxForThread("p1")));
 
         const started = first._unsafeUnwrap();
         expect(started.outcome).toBe("started");
