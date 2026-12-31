@@ -3,6 +3,7 @@ import { randomUUIDv7 } from "bun";
 import { err, ok, Result } from "neverthrow";
 import { tryMutation, walPathOf, withTransaction } from "./util.ts";
 import {
+    type DeletedAnalysis,
     evidencePinFromRow,
     type EvidencePinRow,
     fileKeyOwnerColumn,
@@ -321,40 +322,58 @@ export function recordAnalysisActivity(id: string, atMs: number): Result<number,
 
 /** Deletes a single analysis by id. Its child rows (the run marks, the legacy mark, the recent files, the evidence pins) cascade via their FKs. Returns rows deleted from analyses — `0` when no such row exists. An analysis with entries in the provenance log is a `constraint_violation` (`foreign_key`): {@link appendProvLog} deletes it with its `redact`. In another transaction the answer is an `ok`, and the commit of that transaction gives the violation. */
 export function deleteAnalysis(id: string): Result<number, DbError> {
-    return tryMutation("deleteAnalysis", (conn) => deleteAnalysisRow(conn, id));
-}
-
-/** The delete of one analysis, for {@link deleteAnalysis} and for the erase in {@link appendProvLog}. */
-function deleteAnalysisRow(conn: Database, id: string): number {
-    return countDeleted(conn, "DELETE FROM analyses WHERE id = ? RETURNING id", id);
+    return withTransaction("deleteAnalysis", () => tryMutation("deleteAnalysis", (conn) => deleteAnalysisRow(conn, id)));
 }
 
 /**
- * Deletes the analyses of `analysisIds`, then each anchor of `anchors` that is still at its `path` and holds no analysis,
- * in one transaction of two statements. Gives the ids of the deleted anchors. One analysis with entries in the provenance log
- * refuses the full delete, as in {@link deleteAnalysis}.
+ * The delete of one analysis, for {@link deleteAnalysis} and for the erase in {@link appendProvLog}. The caller has a transaction:
+ * the delete writes the row of `deleted_analyses` with it, thus the removal of the old bytes is not lost.
+ */
+function deleteAnalysisRow(conn: Database, id: string): number {
+    const deleted = countDeleted(conn, "DELETE FROM analyses WHERE id = ? RETURNING id", id);
+    if (deleted > 0) insertDeletedAnalysis(conn, id);
+    return deleted;
+}
+
+/**
+ * Makes the removal of the old bytes of an analysis due. An analysis can come back with the same id and go again while a cleanup
+ * runs. Thus the time of its row always grows, also when the clock goes back, and {@link forgetDeletedAnalyses} leaves that row.
+ */
+function insertDeletedAnalysis(conn: Database, id: string): void {
+    conn.query(
+        `INSERT INTO deleted_analyses (id, created_at) VALUES (?, ?)
+         ON CONFLICT (id) DO UPDATE SET created_at = max(excluded.created_at, created_at + 1)`,
+    ).run(id, Date.now());
+}
+
+/** Removes the rows of deleted analyses whose old bytes are gone, but not the row of a later delete. Returns the count of the rows. */
+export function forgetDeletedAnalyses(deleted: readonly DeletedAnalysis[]): Result<number, DbError> {
+    return tryMutation("forgetDeletedAnalyses", (conn) => {
+        return conn
+            .query("DELETE FROM deleted_analyses WHERE (id, created_at) IN (SELECT value ->> 'id', value ->> 'createdAt' FROM json_each(?))")
+            .run(JSON.stringify(deleted)).changes;
+    });
+}
+
+/**
+ * Deletes each anchor of `anchors` that is still at its `path` and holds no analysis. Gives the ids of the deleted anchors. The
+ * caller deletes the analyses of the anchors before it.
  *
  * The folder of a dead anchor can come back while the caller purges its analyses. Thus an anchor with a new path, or
- * with an analysis that is not in `analysisIds`, stays.
+ * with an analysis, stays.
  */
-export function deletePrunedAnchors(
-    analysisIds: readonly string[],
-    anchors: readonly { readonly id: string; readonly path: string }[],
-): Result<string[], DbError> {
-    return withTransaction("deletePrunedAnchors", () =>
-        tryMutation("deletePrunedAnchors", (conn) => {
-            conn.query("DELETE FROM analyses WHERE id IN (SELECT value FROM json_each(?))").run(JSON.stringify(analysisIds));
-            // The statement returns `id` by name, so the row shape below holds.
-            return conn
-                .query<{ id: string }, [string]>(
-                    `DELETE FROM anchors
-                     WHERE (id, cached_path) IN (SELECT value ->> 'id', value ->> 'path' FROM json_each(?))
-                       AND NOT EXISTS (SELECT 1 FROM analyses WHERE analyses.anchor_id = anchors.id)
-                     RETURNING id`,
-                )
-                .all(JSON.stringify(anchors))
-                .map((r) => r.id);
-        }),
+export function deletePrunedAnchors(anchors: readonly { readonly id: string; readonly path: string }[]): Result<string[], DbError> {
+    return tryMutation("deletePrunedAnchors", (conn) =>
+        // The statement returns `id` by name, so the row shape below holds.
+        conn
+            .query<{ id: string }, [string]>(
+                `DELETE FROM anchors
+                 WHERE (id, cached_path) IN (SELECT value ->> 'id', value ->> 'path' FROM json_each(?))
+                   AND NOT EXISTS (SELECT 1 FROM analyses WHERE analyses.anchor_id = anchors.id)
+                 RETURNING id`,
+            )
+            .all(JSON.stringify(anchors))
+            .map((r) => r.id),
     );
 }
 
@@ -2102,83 +2121,80 @@ export const EMPTY_PROV_LOG_SUBJECT_SQL = "UPDATE prov_log_subjects SET subject 
  * `mutation_failed`.
  *
  * An append in another transaction is a `mutation_failed`, and that transaction stays as it is.
+ *
+ * A trial gives the answer that the append has now, and rolls back.
  */
-export function appendProvLog(append: ProvLogAppend): Result<"appended" | "moved" | "no-analysis", DbError> {
-    return tryMutation("appendProvLog", refuseOpenTransaction).andThen(() => appendInTransaction(append));
+export function appendProvLog(append: ProvLogAppend, opts: { isTrial?: boolean } = {}): Result<"appended" | "moved" | "no-analysis", DbError> {
+    return tryMutation("appendProvLog", refuseOpenTransaction).andThen(() => withTransaction("appendProvLog", () => appendIn(append), opts));
 }
 
 /**
  * Throws when a transaction is open. For a write in another transaction, SQLite can keep the old pages in a temporary file, which then
- * has the replaced or erased text. A refused delete of an entry also ends each open transaction.
+ * has the replaced or erased text. It does the same while a read statement of the connection is open, and `inTransaction` does not
+ * show that. A refused delete of an entry also ends each open transaction.
  */
 function refuseOpenTransaction(conn: Database): void {
-    if (conn.inTransaction) throw new Error("a write that replaces or erases a text of the provenance log cannot be in another transaction");
+    if (conn.inTransaction) throw new Error("a write to the provenance log cannot be in another transaction");
 }
 
-/** The transaction of {@link appendProvLog}. */
-function appendInTransaction(append: ProvLogAppend): Result<"appended" | "moved" | "no-analysis", DbError> {
-    const { size, salt, leaves, hashes, note, logId, subject } = append;
-    return withTransaction("appendProvLog", () =>
-        getProvLogCheckpoint(logId).andThen((newest) =>
-            tryMutation("appendProvLog", (conn) => {
-                // Its throw rolls the transaction back when the database has no WAL.
-                walPathOf(conn);
-                const redact = leaves.find(({ kind }) => kind === "redact");
-                // The foreign key tests the row only when the subject is new. The prefix is the one of `prov_log_subjects.analysis_id`.
-                const analysisId = subject.startsWith("analysis:") ? subject.slice("analysis:".length) : null;
-                if (redact === undefined && analysisId !== null && conn.query("SELECT 1 FROM analyses WHERE id = ?").get(analysisId) === null)
-                    return "no-analysis";
-                if ((newest?.treeSize ?? 0) !== size) return "moved";
+/** The body of {@link appendProvLog}, in its transaction. */
+function appendIn({ size, salt, leaves, hashes, note, logId, subject }: ProvLogAppend): Result<"appended" | "moved" | "no-analysis", DbError> {
+    return getProvLogCheckpoint(logId).andThen((newest) =>
+        tryMutation("appendProvLog", (conn) => {
+            // Its throw rolls the transaction back when the database has no WAL.
+            walPathOf(conn);
+            const redact = leaves.find(({ kind }) => kind === "redact");
+            // The foreign key tests the row only when the subject is new. The prefix is the one of `prov_log_subjects.analysis_id`.
+            const analysisId = subject.startsWith("analysis:") ? subject.slice("analysis:".length) : null;
+            if (redact === undefined && analysisId !== null && conn.query("SELECT 1 FROM analyses WHERE id = ?").get(analysisId) === null) return "no-analysis";
+            if ((newest?.treeSize ?? 0) !== size) return "moved";
 
-                const known = conn
-                    .query<{ id: number }, [number, string]>("SELECT id FROM prov_log_subjects WHERE log_id = ? AND subject = ?")
-                    .get(logId, subject);
-                const subjectId =
-                    known?.id ?? insertProvLogSubject(conn, { subject, subjectKey: present(leaves[0], "the first leaf").subjectKey, salt, logId });
+            const known = conn.query<{ id: number }, [number, string]>("SELECT id FROM prov_log_subjects WHERE log_id = ? AND subject = ?").get(logId, subject);
+            const subjectId = known?.id ?? insertProvLogSubject(conn, { subject, subjectKey: present(leaves[0], "the first leaf").subjectKey, salt, logId });
 
-                const insertLeaf = conn.query(
-                    `INSERT INTO prov_log_leaves (leaf_index, kind, subject_key, subject_seq, prev_leaf_index, prev_leaf_hash, commitment, log_id)
+            const insertLeaf = conn.query(
+                `INSERT INTO prov_log_leaves (leaf_index, kind, subject_key, subject_seq, prev_leaf_index, prev_leaf_hash, commitment, log_id)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-                );
-                const insertPayload = conn.query(
-                    `INSERT INTO prov_log_payloads (id, leaf_index, event, part, parts, nonce, envelope, log_id, subject_id)
+            );
+            const insertPayload = conn.query(
+                `INSERT INTO prov_log_payloads (id, leaf_index, event, part, parts, nonce, envelope, log_id, subject_id)
                      VALUES ((SELECT coalesce(max(id), 0) + 1 FROM prov_log_payloads), ?, ?, ?, ?, ?, ?, ?, ?)`,
+            );
+            for (const leaf of leaves) {
+                insertLeaf.run(
+                    leaf.leafIndex,
+                    leaf.kind,
+                    Buffer.from(leaf.subjectKey, "hex"),
+                    leaf.subjectSeq,
+                    leaf.prevLeafIndex,
+                    Buffer.from(leaf.prevLeafHash, "hex"),
+                    Buffer.from(leaf.commitment, "hex"),
+                    logId,
                 );
-                for (const leaf of leaves) {
-                    insertLeaf.run(
-                        leaf.leafIndex,
-                        leaf.kind,
-                        Buffer.from(leaf.subjectKey, "hex"),
-                        leaf.subjectSeq,
-                        leaf.prevLeafIndex,
-                        Buffer.from(leaf.prevLeafHash, "hex"),
-                        Buffer.from(leaf.commitment, "hex"),
-                        logId,
-                    );
-                    insertPayload.run(leaf.leafIndex, leaf.event, leaf.part, leaf.parts, leaf.nonce, leaf.envelope, logId, subjectId);
-                }
-                if (redact !== undefined) {
-                    conn.query(DELETE_PROV_LOG_ENTRIES_SQL).run(subject, logId, redact.leafIndex);
-                    // One statement for each log: SQLite keeps the old pages of a statement for the `RAISE(ABORT)` of its trigger, and past
-                    // 64 KiB (128 KiB on macOS) they go to a temporary file. The triggers find the `redact` by the text in the open log, thus
-                    // that text goes last.
-                    const emptySubject = conn.query(EMPTY_PROV_LOG_SUBJECT_SQL);
-                    for (const { id } of conn.query<{ id: number }, [string]>(LIST_PROV_LOG_SUBJECT_IDS_SQL).all(subject)) emptySubject.run(id);
-                    // The triggers refused a subject that is no analysis.
-                    const erasedId = present(analysisId, "the analysis of the erased subject");
-                    // The cascade does not run for an analysis whose row is gone already.
-                    conn.query("DELETE FROM prov_log_documents WHERE analysis_id = ?").run(erasedId);
-                    deleteAnalysisRow(conn, erasedId);
-                }
+                insertPayload.run(leaf.leafIndex, leaf.event, leaf.part, leaf.parts, leaf.nonce, leaf.envelope, logId, subjectId);
+            }
+            if (redact !== undefined) {
+                conn.query(DELETE_PROV_LOG_ENTRIES_SQL).run(subject, logId, redact.leafIndex);
+                // One statement for each log: SQLite keeps the old pages of a statement for the `RAISE(ABORT)` of its trigger, and past
+                // 64 KiB (128 KiB on macOS) they go to a temporary file. The triggers find the `redact` by the text in the open log, thus
+                // that text goes last.
+                const emptySubject = conn.query(EMPTY_PROV_LOG_SUBJECT_SQL);
+                for (const { id } of conn.query<{ id: number }, [string]>(LIST_PROV_LOG_SUBJECT_IDS_SQL).all(subject)) emptySubject.run(id);
+                // The triggers refused a subject that is no analysis.
+                const erasedId = present(analysisId, "the analysis of the erased subject");
+                // The cascade does not run for an analysis whose row is gone already.
+                conn.query("DELETE FROM prov_log_documents WHERE analysis_id = ?").run(erasedId);
+                // Also with no row, the erase took entries and a document, and their text stays in the free pages.
+                if (deleteAnalysisRow(conn, erasedId) === 0) insertDeletedAnalysis(conn, erasedId);
+            }
 
-                // One statement for each hash, because a list of blobs has no parameter: slices of one blob would hide a hash
-                // with a wrong length from the `CHECK`.
-                const insertHash = conn.query("INSERT INTO prov_log_hashes (hash_index, hash, log_id) VALUES (?, ?, ?)");
-                for (const [index, hash] of hashes) insertHash.run(index, hash, logId);
-                conn.query("INSERT INTO prov_log_checkpoints (tree_size, note, log_id) VALUES (?, ?, ?)").run(size + leaves.length, note, logId);
-                return "appended";
-            }),
-        ),
+            // One statement for each hash, because a list of blobs has no parameter: slices of one blob would hide a hash
+            // with a wrong length from the `CHECK`.
+            const insertHash = conn.query("INSERT INTO prov_log_hashes (hash_index, hash, log_id) VALUES (?, ?, ?)");
+            for (const [index, hash] of hashes) insertHash.run(index, hash, logId);
+            conn.query("INSERT INTO prov_log_checkpoints (tree_size, note, log_id) VALUES (?, ?, ?)").run(size + leaves.length, note, logId);
+            return "appended";
+        }),
     );
 }
 

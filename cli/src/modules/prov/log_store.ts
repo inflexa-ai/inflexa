@@ -11,9 +11,10 @@ import {
     nextLeafRecord,
     openStatement,
     readStatement,
+    signStatement,
     trustedKey,
     type EnvelopeError,
-    type LeafRecordError,
+    type ProvSigner,
     type ProvSigningError,
     type ReadStatement,
     type StatementError,
@@ -43,8 +44,9 @@ import { err, ok, okAsync, Result, ResultAsync } from "neverthrow";
 import PQueue from "p-queue";
 
 import type { DbError } from "../../db/errors.ts";
-import { appendProvLog, openProvLog, writeProvLogDocument, type NewProvLogLeaf } from "../../db/primary_mutation.ts";
+import { appendProvLog, deleteAnalysis, openProvLog, writeProvLogDocument, type NewProvLogLeaf } from "../../db/primary_mutation.ts";
 import {
+    getAnalysis,
     getOpenProvLog,
     getProvLogCheckpoint,
     getProvLogCheckpointAt,
@@ -54,8 +56,8 @@ import {
     listProvLogParts,
     type ProvLog,
     type ProvLogCheckpoint,
-    type ProvLogLeafRow,
     type ProvLogPart,
+    type ProvLogSubject,
 } from "../../db/primary_query.ts";
 import { flushCommits } from "../../db/util.ts";
 import { messageOf } from "../../lib/cause.ts";
@@ -64,7 +66,7 @@ import { isAbsence, mkdirResult, readFileResult, renameResult, rmResult, statRes
 import { sha256Of } from "../../lib/hash.ts";
 import { getLogger } from "../../lib/log.ts";
 import { present } from "../../lib/present.ts";
-import type { ImportedKeypair } from "./signing.ts";
+import { damagedKeyMessage, loadOrGenerateKeypair, type ImportedKeypair } from "./signing.ts";
 
 /**
  * The provenance log of this database, for the recorder of the harness: an RFC 6962 tree whose leaves are the signed
@@ -112,9 +114,12 @@ type Identity = {
     readonly content: string;
 };
 
-type Entry = Identity & { readonly envelope: string; readonly nonce: Uint8Array<ArrayBuffer>; readonly commitment: string };
+type Sealed = { readonly envelope: string; readonly nonce: Uint8Array<ArrayBuffer>; readonly commitment: string };
+type Entry = Identity & Sealed;
+/** The record of an erase. It has no event, thus no other entry can be the same one. */
+type Redact = Sealed & { readonly kind: "redact"; readonly event: null };
 
-type Keys = { readonly author: TrustedKey; readonly signer: NoteSigner; readonly verifier: Vkey };
+type Keys = { readonly author: TrustedKey; readonly entrySigner: ProvSigner; readonly signer: NoteSigner; readonly verifier: Vkey };
 
 /** What the anchor says about the log, in the words of a verdict of the kernel. */
 export type ProvAnchorVerdict =
@@ -151,10 +156,37 @@ type Plan = {
     readonly root: Hash;
 };
 
+/** The end of one try. `moved`: another process changed the log first. `unflushed`: the commit is good, and a loss of power can take it back. */
+type Attempt = "settled" | "moved" | { readonly unflushed: ProvLogRetry };
+
 /** The parts of an event that the log has, or that an earlier entry of the request brings. */
 type KnownEvent = { readonly parts: number; readonly contents: Map<number, string> };
 
-export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKeypair, ProvSigningError>>): ProvLogStore {
+/**
+ * The end of a delete. `absent`: the database has nothing of the analysis. `unflushed`: the analysis is deleted, and a loss of
+ * power can bring it back, for the reason in the text.
+ */
+export type AnalysisDelete = "deleted" | "absent" | { readonly unflushed: string };
+
+/** The delete of an analysis, which is an append of the log when the log has its entries. */
+export type AnalysisEraser = {
+    /**
+     * Whether the log takes the erase of the analysis now: it does the full delete and takes it back. The steps of a delete before its last
+     * one cannot go back, thus a caller asks before the first one. An analysis with nothing in the log needs no key. For another
+     * one, it makes the key when the person has none.
+     */
+    readonly checkErase: (analysisId: string) => ResultAsync<void, ProvLogError>;
+    /**
+     * Deletes the analysis and each row that hangs on it. The entries of an analysis with a history in the log go away with a signed
+     * `redact`, in the same transaction.
+     */
+    readonly deleteAnalysis: (analysisId: string) => ResultAsync<AnalysisDelete, ProvLogError>;
+};
+
+/** The text of an error of the {@link AnalysisEraser} for the person. */
+export const eraseReason = (error: ProvLogError): string => (error.type === "retry" ? messageOf(error.cause) : error.reason);
+
+export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKeypair, ProvSigningError>>): ProvLogStore & AnalysisEraser {
     // The size keeps the log correct without this queue, but then each append signs again for each one that commits first.
     const appends = new PQueue({ concurrency: 1 });
     let failureReported = false;
@@ -172,7 +204,6 @@ export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKey
         return databaseFailed(error);
     }
 
-    /** The one way to an answer that the recorder keeps for all time: a success, or a refusal that a stored entry proves. */
     function flush(): Result<void, ProvLogRetry> {
         return flushCommits("appendProvLog")
             .map(() => {
@@ -242,12 +273,22 @@ export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKey
 
     async function keysOf(origin: string): Promise<Result<Keys, ProvLogRetry>> {
         const pair = await loadKeypair();
-        if (pair.isErr()) return err(retry(`the key of the provenance log failed: ${pair.error.type}`, pair.error));
-        const author = await createKeypairSigner(pair.value)
-            .exportPublicKeyJwk()
-            .andThen((jwk) => trustedKey(jwk ?? {}));
+        if (pair.isErr())
+            return err(
+                retry(
+                    pair.error.type === "keypair_corrupt" ? damagedKeyMessage(pair.error) : `the key of the provenance log failed: ${pair.error.type}`,
+                    pair.error,
+                ),
+            );
+        const entrySigner = createKeypairSigner(pair.value);
+        const author = await entrySigner.exportPublicKeyJwk().andThen((jwk) => trustedKey(jwk ?? {}));
         if (author.isErr()) return err(retry(`the key of the provenance log failed: ${author.error.type}`, author.error));
-        return ok({ author: author.value, signer: await ed25519Signer(origin, pair.value), verifier: await verifierOf(origin, pair.value.publicKey) });
+        return ok({
+            author: author.value,
+            entrySigner,
+            signer: await ed25519Signer(origin, pair.value),
+            verifier: await verifierOf(origin, pair.value.publicKey),
+        });
     }
 
     async function append(analysisId: string, envelopes: readonly string[]): Promise<Result<void, ProvLogError>> {
@@ -258,7 +299,7 @@ export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKey
         const { origin } = log;
         const keys = await keysOf(origin);
         if (keys.isErr()) return err(keys.error);
-        const { author, signer, verifier } = keys.value;
+        const { author } = keys.value;
         const entries = await ResultAsync.combine(
             envelopes.map((envelope, at) =>
                 openStatement(utf8.encode(envelope), [author])
@@ -267,41 +308,118 @@ export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKey
             ),
         );
         if (entries.isErr()) return err(entries.error);
-        for (let tries = 0; tries < MAX_TRIES; tries++) {
-            // Before each signature: a checkpoint of a second tree must not exist.
-            const checked = await anchorOf(log, [verifier]);
-            if (checked.isErr()) return err(checked.error);
-            const verdict = checked.value;
-            if (verdict.state === "conflict") {
-                reportAnchor("error", verdict.message);
-                return err(retry(verdict.message));
-            }
-            const isNew = verdict.state === "not checked" && verdict.file === "absent" && verdict.logSize === 0;
-            if (verdict.state === "not checked" && !isNew) reportAnchor("warn", verdict.message, verdict.cause);
-            const planned = planAppend(log, analysisId, entries.value);
-            // The recorder never sends a refused entry again, and the stored entry of the refusal can be one whose flush failed.
-            if (planned.isErr()) return planned.error.type === "refused" ? flush().andThen(() => err(planned.error)) : err(planned.error);
-            if (planned.value === null) continue;
-            const { root, checkpoint, ...plan } = planned.value;
-            let newest = checkpoint;
-            if (plan.leaves.length > 0) {
-                const size = checkpoint?.treeSize ?? 0;
-                const treeSize = size + plan.leaves.length;
-                const note = await signNote(checkpointText(origin, treeSize, root), [signer]);
-                const written = appendProvLog({ ...plan, size, logId: log.id, subject: subjectOf(analysisId), note });
-                if (written.isErr()) return err(writeFailed(written.error));
-                if (written.value === "no-analysis") return err(noAnalysis());
-                if (written.value === "moved") continue;
-                newest = { treeSize, note };
-            }
-            // Also for a request with no new leaf: the append that wrote its entries can be the one whose flush failed.
-            const flushed = flush();
-            // An anchor ahead of its log stops the log for all time. Thus it moves after the flush, and only to a checkpoint from before it.
-            if (flushed.isOk() && newest !== null) await moveAnchor(log, verifier, newest, verdict);
-            return flushed;
-        }
-        return err(retry(`another process appended before each of ${String(MAX_TRIES)} tries, or the newest checkpoint of the log is gone`));
+        return untilSettled(async () => {
+            const attempt = await tryAppend(log, keys.value, analysisId, () => Promise.resolve(planAppend(log, analysisId, entries.value)));
+            return attempt.andThen((end) => {
+                if (end === "moved") return ok(end);
+                return end === "settled" ? ok(undefined) : err(end.unflushed);
+            });
+        });
     }
+
+    /**
+     * The one way to an answer that the recorder keeps for all time: a success, or a refusal that a stored entry proves. An anchor ahead of
+     * its log stops the log for all time. Thus it moves after the flush, and only to `newest`, a checkpoint from before the flush.
+     */
+    async function settle(log: ProvLog, verifier: Vkey, newest: ProvLogCheckpoint | null, seen: ProvAnchorVerdict): Promise<Result<void, ProvLogRetry>> {
+        const flushed = flush();
+        if (flushed.isOk() && newest !== null) await moveAnchor(log, verifier, newest, seen);
+        return flushed;
+    }
+
+    /** The verdict about the anchor before a signature. A conflict is an error, because a checkpoint of a second tree must not exist. */
+    async function anchorBefore(log: ProvLog, verifier: Vkey): Promise<Result<ProvAnchorVerdict, ProvLogRetry>> {
+        const checked = await anchorOf(log, [verifier]);
+        if (checked.isErr()) return err(checked.error);
+        const verdict = checked.value;
+        if (verdict.state === "conflict") {
+            reportAnchor("error", verdict.message);
+            return err(retry(verdict.message));
+        }
+        const isNew = verdict.state === "not checked" && verdict.file === "absent" && verdict.logSize === 0;
+        if (verdict.state === "not checked" && !isNew) reportAnchor("warn", verdict.message, verdict.cause);
+        return ok(verdict);
+    }
+
+    /**
+     * One try to put the leaves of a plan on the log. A trial does each step of it but the commit, and the anchor stays. Thus it finds what
+     * the commit finds, but for a disk that takes no page: SQLite writes the pages only at the commit.
+     */
+    async function tryAppend(
+        log: ProvLog,
+        { signer, verifier }: Keys,
+        analysisId: string,
+        plan: () => Promise<Result<Plan | null, ProvLogError>>,
+        { isTrial = false }: { isTrial?: boolean } = {},
+    ): Promise<Result<Attempt, ProvLogError>> {
+        const verdict = await anchorBefore(log, verifier);
+        if (verdict.isErr()) return err(verdict.error);
+        const planned = await plan();
+        if (planned.isErr()) {
+            const { error } = planned;
+            if (error.type !== "refused") return err(error);
+            // The recorder never sends a refused entry again, and the stored entry of the refusal can be one whose flush failed.
+            const stored = getProvLogCheckpoint(log.id);
+            if (stored.isErr()) return err(databaseFailed(stored.error));
+            return (await settle(log, verifier, stored.value, verdict.value)).andThen(() => err(error));
+        }
+        if (planned.value === null) return ok("moved");
+        const { root, checkpoint, ...rows } = planned.value;
+        let newest = checkpoint;
+        if (rows.leaves.length > 0) {
+            const size = checkpoint?.treeSize ?? 0;
+            const treeSize = size + rows.leaves.length;
+            const note = await signNote(checkpointText(log.origin, treeSize, root), [signer]);
+            const written = appendProvLog({ ...rows, size, logId: log.id, subject: subjectOf(analysisId), note }, { isTrial });
+            if (written.isErr()) return err(writeFailed(written.error));
+            switch (written.value) {
+                case "no-analysis":
+                    return err(noAnalysis());
+                case "moved":
+                    return ok("moved");
+                case "appended":
+                    newest = { treeSize, note };
+                    break;
+                default: {
+                    const unhandled: never = written.value;
+                    throw new Error(`unhandled: ${JSON.stringify(unhandled)}`);
+                }
+            }
+        }
+        if (isTrial) return flush().map(() => "settled");
+        // Also for a request with no new leaf: the append that wrote its entries can be the one whose flush failed.
+        const settled = await settle(log, verifier, newest, verdict.value);
+        return ok(settled.isErr() ? { unflushed: settled.error } : "settled");
+    }
+
+    /** The delete of an analysis, or its trial. */
+    function erase(analysisId: string, opts: { isTrial: boolean }): Promise<Result<AnalysisDelete, ProvLogError>> {
+        return untilSettled(async (): Promise<Result<AnalysisDelete | "moved", ProvLogError>> => {
+            const found = historyOf(analysisId);
+            if (found.isErr()) return err(found.error);
+            if (found.value === null) {
+                // The log has no part in this delete.
+                if (opts.isTrial) return ok("deleted");
+                const deleted = deleteAnalysis(analysisId);
+                if (deleted.isOk()) return ok(deleted.value > 0 ? "deleted" : "absent");
+                // The first entry of the analysis came after the look.
+                if (deleted.error.type === "constraint_violation" && deleted.error.constraint === "foreign_key") return ok("moved");
+                return err(databaseFailed(deleted.error));
+            }
+            const log = found.value;
+            const keys = await keysOf(log.origin);
+            if (keys.isErr()) return err(keys.error);
+            const attempt = await tryAppend(log, keys.value, analysisId, () => planErase(log, analysisId, keys.value.entrySigner), opts);
+            return attempt.map((end) => {
+                if (end === "moved") return end;
+                return end === "settled" ? "deleted" : { unflushed: eraseReason(end.unflushed) };
+            });
+        });
+    }
+
+    /** Runs one after the other. WebCrypto throws for a key that it cannot use. */
+    const inTurn = <T>(run: () => Promise<Result<T, ProvLogError>>): ResultAsync<T, ProvLogError> =>
+        ResultAsync.fromPromise(appends.add(run), (cause): ProvLogError => retry("the append to the provenance log failed", cause)).andThen((done) => done);
 
     return {
         originOf: () =>
@@ -311,16 +429,16 @@ export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKey
                 .mapErr(databaseFailed)
                 .map(({ origin }) => origin)
                 .asyncAndThen((origin) => okAsync(origin)),
-        append: (analysisId, envelopes) =>
-            // WebCrypto throws for a key that it cannot use.
-            ResultAsync.fromPromise(
-                appends.add(() => append(analysisId, envelopes)),
-                (cause): ProvLogError => retry("the append to the provenance log failed", cause),
-            ).andThen((appended) => appended),
+        append: (analysisId, envelopes) => inTurn(() => append(analysisId, envelopes)),
+        checkErase: (analysisId) => inTurn(() => erase(analysisId, { isTrial: true })).map(() => undefined),
+        deleteAnalysis: (analysisId) => inTurn(() => erase(analysisId, { isTrial: false })),
         read: (analysisId, afterSeq) =>
             getOpenProvLog()
                 .andThen((log) => (log === null ? ok({ leaves: [], headSeq: -1 }) : listProvLogLeaves(log.id, subjectOf(analysisId), afterSeq, PAGE_BYTES)))
+                // The row comes after the page. An erase between the two gives an empty page, and the page looks like a full history.
+                .andThen((page) => getAnalysis(analysisId).map((analysis) => ({ ...page, analysis })))
                 .mapErr(databaseFailed)
+                .andThen(({ analysis, ...page }) => (analysis === null ? err(noAnalysis()) : ok(page)))
                 .andThen(({ leaves, headSeq }) =>
                     Result.combine(
                         leaves.map(({ leafIndex, envelope, nonce, ...record }) =>
@@ -336,13 +454,32 @@ export function createProvLogStore(loadKeypair: () => Promise<Result<ImportedKey
             const written: Result<void, ProvLogRetry> =
                 digest === sha256
                     ? writeProvLogDocument(analysisId, sha256, document)
-                          .mapErr(databaseFailed)
+                          .mapErr(writeFailed)
                           .andThen((answer) => (answer === "no-analysis" ? err(noAnalysis()) : ok(undefined)))
                     : err(retry(`the document of a snapshot has the digest ${digest}, and not ${sha256}`));
             return written.asyncAndThen(() => okAsync(undefined));
         },
     };
 }
+
+/** The one store of this process: the queue of its appends is in it. */
+export const provLog = createProvLogStore(loadOrGenerateKeypair);
+
+/** Runs `attempt` again each time that another process changed the log first. */
+async function untilSettled<T>(attempt: () => Promise<Result<T | "moved", ProvLogError>>): Promise<Result<T, ProvLogError>> {
+    for (let tries = 0; tries < MAX_TRIES; tries++) {
+        const done = await attempt();
+        if (done.isErr()) return err(done.error);
+        if (done.value !== "moved") return ok(done.value);
+    }
+    return err(retry(`another process appended before each of ${String(MAX_TRIES)} tries, or the newest checkpoint of the log is gone`));
+}
+
+/** The open log when the analysis has entries in it, and else `null`. */
+const historyOf = (analysisId: string): Result<ProvLog | null, ProvLogRetry> =>
+    getOpenProvLog()
+        .andThen((log) => (log === null ? ok(null) : getProvLogSubject(log.id, subjectOf(analysisId)).map((subject) => (subject === null ? null : log))))
+        .mapErr(databaseFailed);
 
 const verifierOf = async (origin: string, publicKey: CryptoKey): Promise<Vkey> => vkey(origin, new Uint8Array(await crypto.subtle.exportKey("raw", publicKey)));
 
@@ -409,7 +546,7 @@ async function anchorOf(log: ProvLog, keys: Vkey[]): Promise<Result<ProvAnchorVe
         const message =
             `The provenance log in ${env.dbPath} (${String(logSize)} entries) does not contain its own checkpoint of ${String(anchorSize)} entries in ${path}. ` +
             "An older copy of the database came back, two data folders have copies of one database, or the database is damaged. " +
-            "New provenance waits and is not lost. Put the newer database back.";
+            "New provenance waits and is not lost. Put the newer database back. To go on with this copy, move the anchor file away.";
         return ok({ state: "conflict", reason: "ANCHOR_NOT_IN_LOG", anchorSize, logSize, message });
     } catch (cause) {
         return ok(
@@ -467,16 +604,11 @@ function identityOf({ kind, predicate }: ReadStatement, { origin, analysisId }: 
 }
 
 function entryOf(statement: ReadStatement, envelope: string, target: Target, at: number): Result<Entry, ProvLogError> {
-    const nonce = random32();
     return identityOf(statement, target)
         .mapErr((defect): ProvLogError =>
             defect === "kind" ? { type: "refused", entry: at, reason: "bad-entry" } : retry(`the entry ${String(at)} names another log or another analysis`),
         )
-        .andThen((identity) =>
-            computeCommitment(nonce, utf8.encode(envelope))
-                .map((commitment) => ({ ...identity, envelope, nonce, commitment }))
-                .mapErr(({ type }): ProvLogError => retry(`the entry ${String(at)} has no commitment: ${type}`)),
-        );
+        .andThen((identity) => seal(envelope).map((sealed) => ({ ...identity, ...sealed })));
 }
 
 /**
@@ -496,17 +628,21 @@ function storedIdentityOf({ envelope, nonce, commitment, ...columns }: ProvLogPa
         .mapErr((defect) => retry(`an entry of the provenance log is damaged: ${defect}`));
 }
 
+/** What an append reads first. The checkpoint comes before the subject: the commit refuses a plan with an old size. */
+const readTree = (log: ProvLog, analysisId: string): Result<{ checkpoint: ProvLogCheckpoint | null; subject: ProvLogSubject | null }, DbError> =>
+    getProvLogCheckpoint(log.id).andThen((checkpoint) => getProvLogSubject(log.id, subjectOf(analysisId)).map((subject) => ({ checkpoint, subject })));
+
+/** Whether another process appended to the analysis between the two reads of `readTree`. */
+const isPastTheTree = ({ checkpoint, subject }: { checkpoint: ProvLogCheckpoint | null; subject: ProvLogSubject | null }): boolean =>
+    subject?.head ? subject.head.leafIndex >= (checkpoint?.treeSize ?? 0) : false;
+
 /** The new leaves of the entries on the tree of this moment, and the root after them. It writes nothing. `null`: the tree grew during the reads. */
 function planAppend(log: ProvLog, analysisId: string, entries: readonly Entry[]): Result<Plan | null, ProvLogError> {
-    // The checkpoint comes first. Another process can append between two reads, and the commit refuses a plan with an old size.
-    return getProvLogCheckpoint(log.id)
-        .andThen((checkpoint) => getProvLogSubject(log.id, subjectOf(analysisId)).map((subject) => ({ checkpoint, subject })))
-        .andThen(({ checkpoint, subject }) =>
-            (subject === null ? ok([]) : listProvLogParts(subject.id, entries)).map((stored) => ({ checkpoint, subject, stored })),
-        )
+    return readTree(log, analysisId)
+        .andThen((tree) => (tree.subject === null ? ok([]) : listProvLogParts(tree.subject.id, entries)).map((stored) => ({ ...tree, stored })))
         .mapErr((error): ProvLogError => databaseFailed(error))
         .andThen(({ checkpoint, subject, stored }): Result<Plan | null, ProvLogError> => {
-            if (subject?.head && subject.head.leafIndex >= (checkpoint?.treeSize ?? 0)) return ok(null);
+            if (isPastTheTree({ checkpoint, subject })) return ok(null);
             const known = new Map<string, KnownEvent>();
             for (const row of stored) {
                 const identity = storedIdentityOf(row, { origin: log.origin, analysisId });
@@ -516,25 +652,66 @@ function planAppend(log: ProvLog, analysisId: string, entries: readonly Entry[])
                 known.set(event, { parts, contents: contents.set(part, content) });
             }
             const salt = subject?.salt ?? random32();
-            return Result.combine([computeSubjectKey(salt, subjectOf(analysisId)), subject?.head ? headOf(subject.head) : ok(null)])
-                .mapErr(({ type }): ProvLogError => retry(`the last leaf of the analysis in the provenance log is damaged: ${type}`))
-                .andThen(([subjectKey, head]) =>
-                    // `leavesOf` proves the newest leaf with the tree, and that leaf has the key that the salt must give.
-                    subject !== null && subject.head?.subjectKey !== subjectKey
-                        ? err(retry("the subject of the analysis in the provenance log is damaged: its salt does not give the key of its newest leaf"))
-                        : leavesOf(log, entries, { checkpoint, subjectKey, head, known }).map((made) => ({ ...made, checkpoint, salt })),
-                );
+            const chain: Result<Chain, ProvLogRetry> =
+                subject === null
+                    ? computeSubjectKey(salt, subjectOf(analysisId))
+                          .map((subjectKey) => ({ subjectKey, head: null }))
+                          .mapErr(({ type }) => retry(`the analysis has no subject key: ${type}`))
+                    : chainOf(analysisId, subject);
+            return chain.andThen(({ subjectKey, head }) =>
+                leavesOf(log, entries, { checkpoint, subjectKey, head, known }).map((made) => ({ ...made, checkpoint, salt })),
+            );
         });
 }
 
-function headOf({ leafIndex, ...record }: ProvLogLeafRow): Result<SubjectHead, LeafRecordError> {
-    return formatLeafRecord(record).map((text) => ({ kind: record.kind, subjectSeq: record.subjectSeq, leafIndex, leafHash: leafRecordHash(text) }));
+/** The `redact` that ends the chain of the analysis, on the tree of this moment. It writes nothing. `null`: another process changed the log. */
+async function planErase(log: ProvLog, analysisId: string, signer: ProvSigner): Promise<Result<Plan | null, ProvLogError>> {
+    const read = readTree(log, analysisId);
+    if (read.isErr()) return err(databaseFailed(read.error));
+    const { checkpoint, subject } = read.value;
+    if (subject === null || isPastTheTree(read.value)) return ok(null);
+    return chainOf(analysisId, subject)
+        .asyncAndThen(({ subjectKey, head }) =>
+            signStatement(signer, {
+                kind: "redact",
+                predicate: { origin: log.origin, subjectKey, throughSeq: head.subjectSeq, throughLeafHash: head.leafHash, reason: "analysis-deleted" },
+            })
+                .mapErr(({ type }): ProvLogError => retry(`the record of the erase has no signature: ${type}`))
+                .andThen((envelope) => seal(envelope))
+                .andThen((sealed) => leavesOf(log, [{ ...sealed, kind: "redact", event: null }], { checkpoint, subjectKey, head, known: new Map() })),
+        )
+        .map((made) => ({ ...made, checkpoint, salt: subject.salt }));
+}
+
+/** The nonce and the commitment of a new entry. */
+function seal(envelope: string): Result<Sealed, ProvLogRetry> {
+    const nonce = random32();
+    return computeCommitment(nonce, utf8.encode(envelope))
+        .map((commitment) => ({ envelope, nonce, commitment }))
+        .mapErr(({ type }) => retry(`an entry has no commitment: ${type}`));
+}
+
+/** Where the next leaf of an analysis goes. `head` is `null` for its first one. */
+type Chain<Head extends SubjectHead | null = SubjectHead | null> = { readonly subjectKey: string; readonly head: Head };
+
+/** The chain of a stored subject. `leavesOf` proves its newest leaf with the tree, and that leaf has the key that the salt must give. */
+function chainOf(analysisId: string, { salt, head }: ProvLogSubject): Result<Chain<SubjectHead>, ProvLogRetry> {
+    return computeSubjectKey(salt, subjectOf(analysisId))
+        .mapErr(({ type }) => retry(`the subject of the analysis in the provenance log is damaged: ${type}`))
+        .andThen((subjectKey) => {
+            if (head?.subjectKey !== subjectKey)
+                return err(retry("the subject of the analysis in the provenance log is damaged: its salt does not give the key of its newest leaf"));
+            const { leafIndex, ...record } = head;
+            return formatLeafRecord(record)
+                .mapErr(({ type }) => retry(`the last leaf of the analysis in the provenance log is damaged: ${type}`))
+                .map((text) => ({ subjectKey, head: { kind: record.kind, subjectSeq: record.subjectSeq, leafIndex, leafHash: leafRecordHash(text) } }));
+        });
 }
 
 function leavesOf(
     log: ProvLog,
-    entries: readonly Entry[],
-    tree: { checkpoint: ProvLogCheckpoint | null; subjectKey: string; head: SubjectHead | null; known: Map<string, KnownEvent> },
+    entries: readonly (Entry | Redact)[],
+    tree: Chain & { checkpoint: ProvLogCheckpoint | null; known: Map<string, KnownEvent> },
 ): Result<Pick<Plan, "leaves" | "hashes" | "root">, ProvLogError> {
     const { checkpoint, subjectKey, known } = tree;
     let { head } = tree;
@@ -547,13 +724,19 @@ function leavesOf(
             return err(retry("the tree of the provenance log is damaged: its newest checkpoint has another root"));
         if (head !== null && Buffer.from(present(read([storedHashIndex(0, head.leafIndex)])[0])).toString("hex") !== head.leafHash)
             return err(retry("the last leaf of the analysis in the provenance log is damaged: the tree has another hash"));
-        for (const [at, { kind, event, part, parts, content, envelope, nonce, commitment }] of entries.entries()) {
-            const same = known.get(event) ?? { parts, contents: new Map<number, string>() };
-            const stored = same.contents.get(part);
-            if (stored === content) continue;
-            if (stored !== undefined || same.parts !== parts) return err({ type: "refused", entry: at, reason: "replay-differs" });
-            known.set(event, same);
-            same.contents.set(part, content);
+        for (const [at, entry] of entries.entries()) {
+            const { kind, envelope, nonce, commitment } = entry;
+            let columns: Pick<NewProvLogLeaf, "event" | "part" | "parts"> = { event: null, part: null, parts: null };
+            if (entry.event !== null) {
+                const { event, part, parts, content } = entry;
+                const same = known.get(event) ?? { parts, contents: new Map<number, string>() };
+                const stored = same.contents.get(part);
+                if (stored === content) continue;
+                if (stored !== undefined || same.parts !== parts) return err({ type: "refused", entry: at, reason: "replay-differs" });
+                known.set(event, same);
+                same.contents.set(part, content);
+                columns = { event, part, parts };
+            }
             const leafIndex = size + leaves.length;
             const before = head;
             const record = nextLeafRecord(before, { kind, subjectKey, commitment });
@@ -561,7 +744,7 @@ function leavesOf(
             if (made.isErr()) return err(retry(`no leaf can come after the last leaf of the analysis: ${made.error.type}`));
             const { text, next } = made.value;
             head = next;
-            leaves.push({ ...record, leafIndex, event, part, parts, envelope, nonce });
+            leaves.push({ ...record, leafIndex, ...columns, envelope, nonce });
             const first = storedHashIndex(0, leafIndex);
             for (const [i, hash] of storedHashes(leafIndex, leafHash(utf8.encode(text)), read).entries()) hashes.set(first + i, hash);
         }

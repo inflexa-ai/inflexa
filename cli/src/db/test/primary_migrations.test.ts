@@ -637,20 +637,43 @@ describe("migration 14 — the shape of the tables", () => {
         }
     });
 
-    test("deleted_projects has no foreign key, and refuses an id that is absent, empty, or repeated, and a bad time", () => {
-        const db = migratedMemoryDb();
-        expect(db.query("PRAGMA foreign_key_list(deleted_projects)").all()).toEqual([]);
-        const insert = (id: string | null, createdAt: number | string | null): void => {
-            db.query("INSERT INTO deleted_projects (id, created_at) VALUES (?, ?)").run(id, createdAt);
+    test.each(["deleted_projects", "deleted_analyses"])(
+        "%s has no foreign key, and refuses an id that is absent, empty, or repeated, and a bad time",
+        (table) => {
+            const db = migratedMemoryDb();
+            expect(db.query(`PRAGMA foreign_key_list(${table})`).all()).toEqual([]);
+            const insert = (id: string | null, createdAt: number | string | null): void => {
+                db.query(`INSERT INTO ${table} (id, created_at) VALUES (?, ?)`).run(id, createdAt);
+            };
+
+            insert("p1", 0);
+
+            expect(() => insert("p1", 1)).toThrow("UNIQUE constraint failed");
+            expect(() => insert(null, 1)).toThrow("NOT NULL constraint failed");
+            expect(() => insert("p2", null)).toThrow("NOT NULL constraint failed");
+            expect(() => insert("", 1)).toThrow("CHECK constraint failed");
+            for (const bad of [-1, 1.5, "soon"]) expect(() => insert("p2", bad)).toThrow("CHECK constraint failed");
+        },
+    );
+
+    test("migration 22 writes one row for the analyses that an earlier CLI deleted, and none for an analysis of the table", () => {
+        const db = new Database(":memory:");
+        db.run("PRAGMA foreign_keys = ON");
+        const to = (version: number): void => {
+            runMigrations(
+                db,
+                migrations.filter((m) => m.version <= version),
+            )._unsafeUnwrap();
         };
+        to(21);
+        db.run("INSERT INTO anchors (id, created_at, updated_at, cached_path, marker_written, last_seen) VALUES ('n1', 1, 1, '/a', 1, 1)");
+        db.run("INSERT INTO projects (id, created_at, updated_at, name) VALUES ('p1', 1, 1, 'P1')");
+        db.run("INSERT INTO analyses (id, created_at, updated_at, name, slug, anchor_id, project_id) VALUES ('a1', 1, 1, 'A', 'a', 'n1', 'p1')");
 
-        insert("p1", 0);
+        to(22);
 
-        expect(() => insert("p1", 1)).toThrow("UNIQUE constraint failed");
-        expect(() => insert(null, 1)).toThrow("NOT NULL constraint failed");
-        expect(() => insert("p2", null)).toThrow("NOT NULL constraint failed");
-        expect(() => insert("", 1)).toThrow("CHECK constraint failed");
-        for (const bad of [-1, 1.5, "soon"]) expect(() => insert("p2", bad)).toThrow("CHECK constraint failed");
+        expect(db.query("SELECT id, created_at FROM deleted_analyses").all()).toEqual([{ id: "before-this-table", created_at: 0 }]);
+        expect(db.query("SELECT id FROM analyses").all()).toEqual([{ id: "a1" }]);
     });
 
     test("the column of the project of an analysis has no NOT NULL, and the triggers refuse a NULL and guard the items", () => {

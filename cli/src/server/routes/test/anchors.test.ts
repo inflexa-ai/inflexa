@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { okAsync, ResultAsync } from "neverthrow";
@@ -17,14 +17,18 @@ import { repairAnchorAt } from "../../../modules/anchor/backstop.ts";
 import { readMarker, writeMarker } from "../../../modules/anchor/marker.ts";
 import { resolveWorkspaceRootPort } from "../../../modules/project/legacy_inputs.ts";
 import { lockProjectOfAnalysis, lockProjects } from "../../../modules/project/project.ts";
+import { provLog } from "../../../modules/prov/log_store.ts";
+import { resetSigningForTests } from "../../../modules/prov/signing.ts";
 import { attachTestSource, freshDb, insertTestAnalysis, itemsOf } from "../../../test_support/db.ts";
 import { hungMarker, releaseHungMarker } from "../../../test_support/hung_marker.ts";
 import { arrayContaining, stringContaining } from "../../../test_support/matchers.ts";
+import { appendTestEntry } from "../../../test_support/prov_log.ts";
 import { errorBody, jsonBody } from "../../../test_support/response_body.ts";
 import { idleBoot } from "../../../test_support/server.ts";
 import { shortenLimit, until } from "../../../test_support/until.ts";
 import type { ServerBoot } from "../../boot.ts";
-import { anchorRoutes, type AnchorRouteOpts } from "../anchors.ts";
+import { planTextCleanup } from "../../text_cleanup.ts";
+import { anchorRoutes, DEFAULT_ANCHOR_ROUTE_OPTS, type AnchorRouteOpts } from "../anchors.ts";
 
 // The routes alone, with no app and no bearer check: `app.test.ts` covers those. The purge and the busy gate
 // are fakes, because each needs Postgres. The routes only give the runtime handle to those two fakes, thus any
@@ -56,6 +60,8 @@ function opts(busy: (analysisId: string) => BusyReason[] = () => []): { opts: An
                 purged.push(analysisId);
                 return okAsync<AnalysisPurgeOutcome, PgError>(PURGED);
             },
+            provLog,
+            planTextCleanup: () => undefined,
             lockProjects,
             lookAt: (path) => lookAtPath(path),
         },
@@ -112,6 +118,7 @@ beforeEach(() => {
 afterEach(() => {
     for (const dir of created) rmSync(dir, { recursive: true, force: true });
     created.length = 0;
+    resetSigningForTests(null);
 });
 
 describe("POST /api/v1/anchors/repair", () => {
@@ -546,6 +553,57 @@ describe("POST /api/v1/anchors/prune", () => {
                 .map((a) => a.id),
         ).toEqual(["b1"]);
         expect(getAnchor("D3")._unsafeUnwrap()).not.toBeNull();
+    });
+
+    test("an analysis whose entries the provenance log cannot erase stops the prune before the first purge (scenario: A damaged key and a prune)", async () => {
+        const key = join(tmp(), "prov_key.json");
+        resetSigningForTests(key);
+        seedDead("D1", ["a1"]);
+        const logged = "0190a000-0000-7000-8000-00000000000b";
+        // The analysis with entries is not the first one of its anchor, because the prune must ask for each one.
+        seedDead("D2", ["b1", logged]);
+        await appendTestEntry(logged);
+        const t = opts();
+        const prune = async (): Promise<Response> => post(anchorRoutes(readyBoot, t.opts), "/prune", {});
+        const good = readFileSync(key);
+        resetSigningForTests(key);
+        writeFileSync(key, "not json");
+
+        const refused = await prune();
+        expect(refused.status).toBe(409);
+        const { message } = await errorBody(refused);
+        expect(message).toStartWith(`Nothing was pruned, because the provenance log cannot erase the entries of analysis ${logged} now.`);
+        expect(message).toContain(`${key} is damaged`);
+        expect([t.purged, getAnchor("D1")._unsafeUnwrap()?.id]).toEqual([[], "D1"]);
+
+        writeFileSync(key, good);
+        expect(await jsonBody(prune())).toMatchObject({ pruned: ["D1", "D2"], purged: 3 });
+    });
+
+    test("a prune that stops at a delete names the analysis, the reason, and the count of the deleted analyses", async () => {
+        seedDead("D1", ["a1", "a2"]);
+        const unflushed = { ...provLog, deleteAnalysis: () => okAsync({ unflushed: "the disk is full" }) };
+
+        const response = await post(anchorRoutes(readyBoot, { ...opts().opts, provLog: unflushed }), "/prune", {});
+
+        expect(response.status).toBe(500);
+        expect((await errorBody(response)).message).toBe(
+            "The prune stopped at analysis a1: its delete is not on the disk, and a loss of power can bring it back, because the disk is full. " +
+                "Deleted analyses: 1. Each anchor and each other analysis stays. Run `inflexa prune` again once the cause is fixed.",
+        );
+    });
+
+    test("a prune plans the cleanup of the old text, and not one with no analysis", async () => {
+        let cleanups = 0;
+        const routes = anchorRoutes(readyBoot, { ...opts().opts, planTextCleanup: () => (cleanups += 1) });
+        seedDead("D1");
+        await jsonBody(post(routes, "/prune", {}));
+        seedDead("D2", ["b1"]);
+
+        const response = await post(routes, "/prune", {});
+
+        expect([response.status, cleanups]).toEqual([200, 1]);
+        expect(DEFAULT_ANCHOR_ROUTE_OPTS.planTextCleanup).toBe(planTextCleanup);
     });
 
     test("work that starts after the check stops the prune before the purge of its analysis, with each row present", async () => {

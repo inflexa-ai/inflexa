@@ -9,7 +9,9 @@ import type { BusyReason } from "../../../api/analyses.ts";
 import { runCliAsync } from "../../../test_support/cli.ts";
 import { freshDb, insertTestAnalysis } from "../../../test_support/db.ts";
 import { startTestServer, type TestServer } from "../../../test_support/server.ts";
-import { insertAnchor, updateAnchorCachedPath } from "../../../db/primary_mutation.ts";
+import { stringContaining } from "../../../test_support/matchers.ts";
+import { deleteAnalysis, insertAnchor, updateAnchorCachedPath } from "../../../db/primary_mutation.ts";
+import { db } from "../../../db/primary.ts";
 import { getAnchor, listAnalysesByAnchor, listAnchorHomes, type AnchorHome } from "../../../db/primary_query.ts";
 import type { Analysis } from "../../../types/analysis.ts";
 import type { Anchor } from "../../../types/anchor.ts";
@@ -19,6 +21,7 @@ import { asStr256 } from "../../../lib/types.ts";
 import { canonicalPathAsync } from "../../../lib/paths.ts";
 import { reclaimDeadAnchors, stillDeadAnchors, type PurgeAnalysisFn } from "../backstop.ts";
 import { missingDriveAt } from "../missing_drive.ts";
+import { provLog } from "../../prov/log_store.ts";
 import { writeMarker } from "../marker.ts";
 
 const created: string[] = [];
@@ -166,7 +169,7 @@ describe("prune reclaims Postgres before it touches SQLite", () => {
         const seeded = seedDeadAnchor(2);
         const t = recordingPurge();
 
-        const outcome = await reclaimDeadAnchors(listed(), t.purge, idle);
+        const outcome = await reclaimDeadAnchors(listed(), t.purge, idle, provLog);
 
         expect(outcome.isOk()).toBe(true);
         expect(t.purged.toSorted()).toEqual(seeded.map((a) => a.id).toSorted());
@@ -183,7 +186,7 @@ describe("prune reclaims Postgres before it touches SQLite", () => {
         insertAnchor({ id: DEAD_ANCHOR, createdAt: 1, updatedAt: 1, cachedPath: "/gone/forever", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
         const t = recordingPurge();
 
-        const outcome = await reclaimDeadAnchors(listed(), t.purge, idle);
+        const outcome = await reclaimDeadAnchors(listed(), t.purge, idle, provLog);
 
         // Nothing to reclaim ⇒ the purge, and with it the need for a booted runtime, never comes.
         expect(t.purged).toEqual([]);
@@ -198,7 +201,7 @@ describe("prune reclaims Postgres before it touches SQLite", () => {
         // ahead of the purges for every analysis but that one.
         const failing = recordingPurge((attempt) => attempt === 2);
 
-        const aborted = await reclaimDeadAnchors(listed(), failing.purge, idle);
+        const aborted = await reclaimDeadAnchors(listed(), failing.purge, idle, provLog);
 
         expect(aborted._unsafeUnwrapErr()).toMatchObject({ type: "purge_failed", cause: pgErr });
         // Including the analysis whose purge DID succeed: the anchor is deleted as a unit, so keeping
@@ -209,12 +212,74 @@ describe("prune reclaims Postgres before it touches SQLite", () => {
         // The recovery the abort promises: the anchor is still dead, the analyses are still listed, and
         // the purge is idempotent — so running it again is all it takes.
         const retry = recordingPurge();
-        const outcome = await reclaimDeadAnchors(listed(), retry.purge, idle);
+        const outcome = await reclaimDeadAnchors(listed(), retry.purge, idle, provLog);
 
         expect(outcome.isOk()).toBe(true);
         expect(retry.purged.toSorted()).toEqual(seeded.map((a) => a.id).toSorted());
         expect(survivingAnalysisIds()).toEqual([]);
         expect(deadAnchor()).toBeNull();
+    });
+
+    test("an analysis that another process deleted during the purges does not stop the prune", async () => {
+        seedDeadAnchor(2);
+        const purge: PurgeAnalysisFn = (analysisId) => {
+            if (analysisId === "analysis-0") deleteAnalysis(analysisId)._unsafeUnwrap();
+            return okAsync(PURGED);
+        };
+
+        const outcome = await reclaimDeadAnchors(listed(), purge, idle, provLog);
+
+        expect(outcome._unsafeUnwrap()).toEqual({ pruned: [DEAD_ANCHOR], purged: 2 });
+        expect(survivingAnalysisIds()).toEqual([]);
+    });
+
+    test("a failed delete of an analysis stops the prune and keeps the anchor, and the re-run completes", async () => {
+        const [kept] = seedDeadAnchor(2);
+        const alone = { id: "anchor-alone", path: "/gone/alone" };
+        insertAnchor({ id: alone.id, createdAt: 1, updatedAt: 1, cachedPath: alone.path, markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        const dead = [...listed(), { anchorId: alone.id, path: alone.path, analyses: [] }];
+        const conn = db()._unsafeUnwrap();
+        conn.run("CREATE TEMP TRIGGER fault BEFORE DELETE ON analyses WHEN OLD.id = 'analysis-0' BEGIN SELECT RAISE(ABORT, 'a fault'); END");
+
+        const stopped = await reclaimDeadAnchors(dead, recordingPurge().purge, idle, provLog);
+
+        expect(stopped._unsafeUnwrapErr()).toMatchObject({
+            type: "delete_failed",
+            analysisId: "analysis-0",
+            reason: stringContaining("a fault"),
+            deleted: 0,
+        });
+        expect(survivingAnalysisIds()).toContain(kept?.id ?? "");
+        expect([deadAnchor()?.id, getAnchor(alone.id)._unsafeUnwrap()?.id]).toEqual([DEAD_ANCHOR, alone.id]);
+
+        conn.run("DROP TRIGGER fault");
+        const outcome = await reclaimDeadAnchors(listed(), recordingPurge().purge, idle, provLog);
+        expect(outcome._unsafeUnwrap().pruned).toEqual([DEAD_ANCHOR]);
+    });
+
+    test("a delete that is not on the disk stops the prune, and the count has it", async () => {
+        seedDeadAnchor(2);
+        const unflushed = { ...provLog, deleteAnalysis: (id: string) => provLog.deleteAnalysis(id).map(() => ({ unflushed: "the disk is full" })) };
+
+        const stopped = await reclaimDeadAnchors(listed(), recordingPurge().purge, idle, unflushed);
+
+        expect(stopped._unsafeUnwrapErr()).toMatchObject({ type: "delete_failed", reason: stringContaining("the disk is full"), deleted: 1 });
+        expect(survivingAnalysisIds()).toHaveLength(1);
+        expect(deadAnchor()?.id).toBe(DEAD_ANCHOR);
+    });
+
+    test("a failed delete of the anchors leaves them with no analysis, and the re-run completes", async () => {
+        seedDeadAnchor(2);
+        const conn = db()._unsafeUnwrap();
+        conn.run("CREATE TEMP TRIGGER fault BEFORE DELETE ON anchors BEGIN SELECT RAISE(ABORT, 'a fault'); END");
+
+        const stopped = await reclaimDeadAnchors(listed(), recordingPurge().purge, idle, provLog);
+
+        expect(stopped._unsafeUnwrapErr()).toMatchObject({ type: "sqlite_failed", cause: { cause: { message: "a fault" } } });
+        expect([survivingAnalysisIds(), deadAnchor()?.id]).toEqual([[], DEAD_ANCHOR]);
+
+        conn.run("DROP TRIGGER fault");
+        expect((await reclaimDeadAnchors(listed(), recordingPurge().purge, idle, provLog))._unsafeUnwrap()).toEqual({ pruned: [DEAD_ANCHOR], purged: 0 });
     });
 });
 

@@ -156,6 +156,7 @@ describe("the state of the workbench", () => {
             "/analyses/:analysisId",
             analysisRoutes(boot, {
                 ...DEFAULT_ANALYSIS_ROUTE_OPTS,
+                planTextCleanup: () => undefined,
                 busyReasons: () => Promise.resolve([]),
                 moveAnalysis: () => okAsync(false),
                 disposeWorkspace: () => okAsync({ kind: "absent" }),

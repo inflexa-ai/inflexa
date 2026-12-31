@@ -71,7 +71,7 @@ The flush comes before the comparison, and not after it. Each append that other 
 
 | # | Rule | Place | Test |
 | --- | --- | --- | --- |
-| A1 | Each success moves the anchor after its flush, to a checkpoint from before the flush. A failure is a WARN and never fails an append | `append`, `moveAnchor` | `log_store.test.ts`: "A flush fails, and the same request comes again", "the anchor gets the checkpoint from before the flush", "The anchor cannot be written", "The disk refuses the flush of the anchor" |
+| A1 | Each success, and each refusal that a stored entry proves, moves the anchor after its flush, to a checkpoint from before the flush. A failure is a WARN and never fails an append | `append`, `moveAnchor` | `log_store.test.ts`: "A flush fails, and the same request comes again", "A refusal whose stored entry is not on the disk", "the anchor gets the checkpoint from before the flush", "The anchor cannot be written", "The disk refuses the flush of the anchor" |
 | A2 | The anchor moves only to a larger tree of the log that contains it, by a comparison right before the rename. Nobody writes over a `conflict`, over a file that nobody read, or over a damaged file that did not move away. Only the appends of other processes between the comparison and the rename can go away | `replaceAnchor` | `log_store.test.ts`: "Another process moves the anchor to a larger tree", "Another process moves the anchor during a signature", "The anchor cannot be read", "a damaged file that cannot move away" |
 | A3 | A log that does not contain the anchored tree signs nothing, also in a new try: `retry` and an ERROR. A log that contains it never stops | `append` | `log_store.test.ts`: an old copy of `agent.db`, also one that has no entry, one that grew to the size of the anchor, and one that grew past it, "The anchor shows a rollback before a new try", "Another signer adds a signature" |
 | A4 | A log with entries and no good anchor is `not checked`, `UNANCHORED`, and the next append repairs the anchor | `anchorOf`, `moveAnchor` | `log_store.test.ts`: "No anchor", "The file is damaged", "One changed byte" |
@@ -89,7 +89,7 @@ The flush comes before the comparison, and not after it. Each append that other 
 | Moment | What is left | What comes next |
 | --- | --- | --- |
 | Before the commit | The old log and the old anchor | The recorder sends the entries again |
-| After the commit, before the move, also when the flush failed | The log is ahead of the anchor | The recorder sends the entries again, and that request moves the anchor |
+| After the commit, before the move, also when the flush failed | The log is ahead of the anchor | The recorder sends the entries again, and that request moves the anchor, also when its answer is a refusal |
 | From the write of the temporary file to the rename | The old anchor, and a `.tmp` file of about 0.3 KB that nobody reads or removes | The same as above |
 | Between the rename of a damaged file and the new file | No file, and a `.tmp` file | `UNANCHORED`, then the next append makes the file |
 

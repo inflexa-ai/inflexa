@@ -1579,6 +1579,8 @@ describe("POST {A}/run/:runId/cancel", () => {
             busyReasons: () => Promise.resolve(live ? ["run"] : []),
             runningProfiles: () => Promise.resolve([]),
             purgeFor: failing("purgeFor"),
+            provLog: { checkErase: failing("checkErase"), deleteAnalysis: failing("deleteAnalysis") },
+            planTextCleanup: failing("planTextCleanup"),
             lockProjects,
             lookAt: failing("lookAt"),
         });

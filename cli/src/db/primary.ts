@@ -22,7 +22,9 @@ export function db(): Result<Database, DbError> {
     try {
         ensureDir(env.dbPath);
         conn = new Database(env.dbPath);
-        conn.run("PRAGMA busy_timeout = 5000");
+        // The cleanup of the server holds the write lock for 4 to 10 ms for each MB of the database, and a write that gives up loses the
+        // work of its process.
+        conn.run("PRAGMA busy_timeout = 60000");
         // Before `journal_mode`, which writes the header of a database in a different mode.
         const supported = supportedVersion(conn, migrations);
         if (supported.isErr()) {

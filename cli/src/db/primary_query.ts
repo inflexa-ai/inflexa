@@ -2243,6 +2243,21 @@ export function listDeletedProjects(limit: number): Result<string[], DbError> {
     );
 }
 
+/** The last delete of an analysis. A later delete of the same id has a greater `createdAt`. */
+export type DeletedAnalysis = { readonly id: string; readonly createdAt: number };
+
+/**
+ * At most `limit` deleted analyses whose old bytes can still exist, the oldest delete first. Read them before `wipeDeletedText`,
+ * because it does not remove the text of a later delete. The id `before-this-table` stands for the analyses that an earlier CLI
+ * deleted.
+ */
+export function listDeletedAnalyses(limit: number): Result<DeletedAnalysis[], DbError> {
+    return tryQuery("listDeletedAnalyses", (conn) =>
+        // The statement selects each field by name, so the row shape holds.
+        conn.query<DeletedAnalysis, [number]>("SELECT id, created_at AS createdAt FROM deleted_analyses ORDER BY created_at, id LIMIT ?").all(limit),
+    );
+}
+
 // --- Data model: the provenance log ---
 
 /** A log of provenance entries. Its origin names one tree. */

@@ -39,7 +39,9 @@ import type { HarnessRuntime } from "../../modules/harness/runtime.ts";
 import type { ServerBoot } from "../boot.ts";
 import { workspaceBusyReasons } from "../busy_gate.ts";
 import { absolutePath, apiError, internalError, readBody, unavailableDetails, type ServerEnv } from "../http.ts";
+import { planTextCleanup } from "../text_cleanup.ts";
 import { lockProjects } from "../../modules/project/project.ts";
+import { eraseReason, provLog, type AnalysisEraser } from "../../modules/prov/log_store.ts";
 
 /**
  * What the anchor routes read beyond SQLite and the disk. Tests replace each one. `R` is the runtime handle: the
@@ -52,6 +54,9 @@ export type AnchorRouteOpts<R = HarnessRuntime> = {
     readonly runningProfiles: (projectIds: readonly string[], runtime: R | null) => Promise<string[] | "unreadable">;
     /** The purge of the Postgres footprint of an analysis, over the pool of the booted runtime. */
     readonly purgeFor: (runtime: R) => PurgeAnalysisFn;
+    readonly provLog: AnalysisEraser;
+    /** Plan the removal of the old text of the deleted analyses from the database files. */
+    readonly planTextCleanup: (boot: ServerBoot<R>) => void;
     /** The locks that a prune holds. */
     readonly lockProjects: typeof lockProjects;
     /** The look of a prune at the recorded folder of an anchor, and of a repair and a relocate at the path that they leave. */
@@ -75,6 +80,8 @@ export const DEFAULT_ANCHOR_ROUTE_OPTS: AnchorRouteOpts = {
     // Through the per-pool memo: the booted pool outlives each prune, and an adapter for each prune would
     // leave handlers on it that nothing takes back off (see `analysisPurgeFor`).
     purgeFor: (runtime) => (analysisId) => analysisPurgeFor(runtime.pool).purgeAnalysis(analysisId),
+    provLog,
+    planTextCleanup,
     lockProjects,
     lookAt: (path) => lookAtPath(path),
 };
@@ -327,12 +334,30 @@ export function anchorRoutes<R>(boot: ServerBoot<R>, opts: AnchorRouteOpts<R>): 
                 runtime === null
                     ? () => errAsync({ type: "connection_failed", op: "prune:no_runtime", cause: "the harness runtime is not ready" })
                     : opts.purgeFor(runtime);
-            return (await reclaimDeadAnchors(prunable, purge, (analysisId) => opts.busyReasons([analysisId], runtime))).match(
+            const reclaimed = await reclaimDeadAnchors(prunable, purge, (analysisId) => opts.busyReasons([analysisId], runtime), opts.provLog);
+            if (needsPurge) opts.planTextCleanup(boot);
+            return reclaimed.match(
                 ({ pruned, purged }) => c.json({ dryRun: false, dead, pruned, skipped, purged, kept: unclear } satisfies PruneAnchorsResponse),
                 (e) => {
                     switch (e.type) {
                         case "sqlite_failed":
                             return internalError(c, e.cause, "delete the rows of the dead anchors");
+                        case "erase_refused":
+                            return apiError(
+                                c,
+                                "conflict",
+                                `Nothing was pruned, because the provenance log cannot erase the entries of analysis ${e.analysisId} now. ${eraseReason(e.cause)}`,
+                            );
+                        case "delete_failed":
+                            getLogger("server").error(
+                                { reason: e.reason, analysisId: e.analysisId, deleted: e.deleted },
+                                "a prune stopped at the delete of an analysis",
+                            );
+                            return apiError(
+                                c,
+                                "internal_error",
+                                `The prune stopped at analysis ${e.analysisId}: ${e.reason}. Deleted analyses: ${e.deleted}. Each anchor and each other analysis stays. Run \`inflexa prune\` again once the cause is fixed.`,
+                            );
                         case "busy":
                             return apiError(
                                 c,

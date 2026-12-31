@@ -2,7 +2,7 @@ import { sep } from "node:path";
 import { err, ok, Result, ResultAsync } from "neverthrow";
 // The harness's Postgres error union, aliased so it never reads as the SQLite `DbError` this file also
 // carries — the two are different stores with different recoveries, and a prune abort has to name which.
-import type { AnalysisPurgeOutcome, DbError as PgError } from "@inflexa-ai/harness";
+import type { AnalysisPurgeOutcome, DbError as PgError, ProvLogError } from "@inflexa-ai/harness";
 import type { BusyReason } from "../../api/analyses.ts";
 import type { KeptAnchorView, UnclearPlace } from "../../api/anchors.ts";
 import type { Anchor } from "../../types/anchor.ts";
@@ -12,6 +12,7 @@ import { deletePrunedAnchors, relocateAnchors, relocatePrefixRefusal, type Reloc
 import type { PathLook } from "../../lib/fs.ts";
 import { canonicalPathAsync } from "../../lib/paths.ts";
 import { withinDeadline } from "../../lib/timer.ts";
+import { eraseReason, type AnalysisEraser } from "../prov/log_store.ts";
 import { readMarker, type MarkerError } from "./marker.ts";
 import { classifyMarkerSighting, forgetSearchMisses, pointAnchorAt, resolveAnchor } from "./anchor.ts";
 import { missingDriveAt } from "./missing_drive.ts";
@@ -259,13 +260,18 @@ export async function stillDeadAnchors(
  * Why a prune stopped. The prune is its own recovery: the folders are still gone, so a new run selects
  * the same anchors, and the purge is idempotent, so a second purge of an analysis costs nothing.
  *
+ * `erase_refused` comes before each purge: the provenance log cannot erase the entries of the analysis now.
  * `purge_failed` and `busy` come before the SQLite stage, thus each anchor and analysis row is still present.
  * `busy` names an analysis that work entered after the check of the caller, and the next run keeps its anchor.
- * `sqlite_failed` leaves each row too, because the deletes are one transaction. The next run purges and deletes again.
+ * `delete_failed` can leave some of the analyses deleted, because each delete is a transaction of its own. `deleted` is their
+ * count. Each anchor stays, and the next run purges and deletes the rest.
+ * `sqlite_failed` after the deletes leaves each anchor with no analysis, and the next run deletes it.
  */
 export type PruneError =
+    | { type: "erase_refused"; analysisId: string; cause: ProvLogError }
     | { type: "purge_failed"; analysisId: string; cause: PgError }
     | { type: "busy"; analysisId: string; reasons: [BusyReason, ...BusyReason[]] }
+    | { type: "delete_failed"; analysisId: string; reason: string; deleted: number }
     | { type: "sqlite_failed"; cause: DbError };
 
 /** What a completed prune did: the ids of the deleted anchors, and the count of the purged analyses. */
@@ -292,6 +298,8 @@ export type PurgeAnalysisFn = (analysisId: string) => ResultAsync<AnalysisPurgeO
  * before its own steps. The caller checks each analysis first, and the check runs again directly before
  * each purge, because a turn, a run, or a profile can start on an analysis while the purges before it run.
  *
+ * `provLog` deletes each analysis with its entries in the provenance log. It must take each erase before the first purge.
+ *
  * `dead` names the analyses that the caller read under the locks of their projects, and only those go. The folder can
  * come back during the purges: a repair or a relocation then gives the anchor a new path, and a person can make a new
  * analysis in it. The purge of an anchor stops at a new path, and the anchor stays in both cases.
@@ -300,7 +308,14 @@ export async function reclaimDeadAnchors(
     dead: readonly AnchorHome[],
     purge: PurgeAnalysisFn,
     busyReasons: (analysisId: string) => Promise<BusyReason[]>,
+    provLog: AnalysisEraser,
 ): Promise<Result<PruneReclaim, PruneError>> {
+    for (const { analyses } of dead) {
+        for (const { id: analysisId } of analyses) {
+            const erasable = await provLog.checkErase(analysisId);
+            if (erasable.isErr()) return err({ type: "erase_refused", analysisId, cause: erasable.error });
+        }
+    }
     const purgedIds: string[] = [];
     // Sequential, and it stops at the first failure: a purge that cannot complete means the rest of this
     // prune must not proceed, and naming the analysis it stopped on makes the abort actionable.
@@ -316,10 +331,16 @@ export async function reclaimDeadAnchors(
             purgedIds.push(analysisId);
         }
     }
-    return deletePrunedAnchors(
-        purgedIds,
-        dead.map(({ anchorId, path }) => ({ id: anchorId, path })),
-    )
+    for (const [before, analysisId] of purgedIds.entries()) {
+        const outcome = await provLog.deleteAnalysis(analysisId);
+        if (outcome.isErr()) return err({ type: "delete_failed", analysisId, reason: eraseReason(outcome.error), deleted: before });
+        // A disk that did not take this delete does not take the next one.
+        if (outcome.value !== "deleted" && outcome.value !== "absent") {
+            const reason = `its delete is not on the disk, and a loss of power can bring it back, because ${outcome.value.unflushed}`;
+            return err({ type: "delete_failed", analysisId, reason, deleted: before + 1 });
+        }
+    }
+    return deletePrunedAnchors(dead.map(({ anchorId, path }) => ({ id: anchorId, path })))
         .map((pruned) => {
             forgetSearchMisses(pruned);
             return { pruned, purged: purgedIds.length };

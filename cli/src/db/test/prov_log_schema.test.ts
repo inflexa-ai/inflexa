@@ -1,8 +1,9 @@
 import { Database, SQLiteError } from "bun:sqlite";
 import { afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { fstatSync, readdirSync, readSync } from "node:fs";
+import { fstatSync, readdirSync, readFileSync, readSync } from "node:fs";
 import { ok } from "neverthrow";
 
+import { env } from "../../lib/env.ts";
 import { errnoCode } from "../../lib/fs.ts";
 import { present } from "../../lib/present.ts";
 import { freshDb, resetDb } from "../../test_support/db.ts";
@@ -34,7 +35,7 @@ import {
     type ProvLogCheckpoint,
     type ProvLogPart,
 } from "../primary_query.ts";
-import { withTransaction } from "../util.ts";
+import { wipeDeletedText, withTransaction } from "../util.ts";
 
 const LOG_TABLES = ["prov_logs", "prov_log_leaves", "prov_log_hashes", "prov_log_checkpoints", "prov_log_subjects", "prov_log_payloads"] as const;
 type LogTable = (typeof LOG_TABLES)[number];
@@ -949,10 +950,11 @@ describe("the functions of the log", () => {
         expect(rowsOf(LOG_TABLES)).toEqual(before);
     });
 
-    const rowsOfAll = (): unknown[] => rowsOf([...LOG_TABLES, "analyses", "prov_log_documents"]);
+    const rowsOfAll = (): unknown[] => rowsOf([...LOG_TABLES, "analyses", "prov_log_documents", "deleted_analyses"]);
+    const deletedIds = (): { id: string }[] => db.query<{ id: string }, []>("SELECT id FROM deleted_analyses ORDER BY created_at").all();
     const FOREIGN_KEY = { type: "constraint_violation", constraint: "foreign_key" };
     const FIRST_REDACT = "prov_log_leaves.kind is a redact in the first leaf of its subject";
-    const NOT_ALONE = "a write that replaces or erases a text of the provenance log cannot be in another transaction";
+    const NOT_ALONE = "a write to the provenance log cannot be in another transaction";
 
     test("no table keeps the row of an analysis after its erase: only the subjects of the log refuse its delete", () => {
         const keepers = db.query(
@@ -981,9 +983,10 @@ describe("the functions of the log", () => {
         expect(getProvLogSubject(1, "analysis:b")._unsafeUnwrap()).toEqual(other);
         expect(rowsOf(["analyses WHERE id = 'a'", "prov_log_documents WHERE analysis_id = 'a'"])).toEqual([[], []]);
         expect(rowsOf(others)).toEqual(before);
+        expect(deletedIds()).toEqual([{ id: "before-this-table" }, { id: "a" }]);
     });
 
-    test("a fault after the erase takes the erase and the delete of the row back", () => {
+    test("a fault after the erase takes the erase, the delete of the row, and the row of deleted_analyses back", () => {
         insertDocument("a");
         const before = rowsOfAll();
         db.run(`CREATE TRIGGER fault BEFORE INSERT ON prov_log_checkpoints WHEN NOT EXISTS (SELECT 1 FROM analyses WHERE id = 'a')
@@ -1020,6 +1023,25 @@ describe("the functions of the log", () => {
             expect(getProvLogSubject(1, "analysis:a")._unsafeUnwrap()).toBeNull();
             expect(db.query("SELECT analysis_id FROM prov_log_documents").all()).toEqual([{ analysis_id: "b" }]);
             expect(db.query("PRAGMA foreign_key_check").all()).toEqual([]);
+        });
+
+        test("the erase of an analysis whose row is gone makes a cleanup due, and the cleanup leaves no byte of it", () => {
+            insertNext("prov_log_leaves");
+            insertNext("prov_log_payloads", { event: "entry event-of-a", part: 1, envelope: "text-of-a|".repeat(1000) });
+            insertNext("prov_log_hashes");
+            insertNext("prov_log_checkpoints");
+            db.query("UPDATE prov_log_documents SET document = ? WHERE analysis_id = 'a'").run("document-of-a|".repeat(1000));
+            const found = (): string[] => {
+                const files = ["", "-wal"].map((suffix) => readFileSync(env.dbPath + suffix, "latin1")).join();
+                return ["event-of-a", "text-of-a", "document-of-a", "analysis:a", "analysis:b"].filter((text) => files.includes(text));
+            };
+
+            expect(appendAt(3, [leafAt(3, { ...REDACT, subjectSeq: 2, prevLeafIndex: 2 })], [4, 5, 6])._unsafeUnwrap()).toBe("appended");
+
+            expect(deletedIds()).toEqual([{ id: "before-this-table" }, { id: "a" }]);
+            expect(found()).toEqual(["event-of-a", "text-of-a", "document-of-a", "analysis:a", "analysis:b"]);
+            wipeDeletedText("wipe")._unsafeUnwrap();
+            expect(found()).toEqual(["analysis:b"]);
         });
 
         test("an entry and a document write nothing until the row is back (scenario: A late entry)", () => {
@@ -1241,6 +1263,7 @@ describe("the functions of the log", () => {
             { log_id: 1, leaf_index: 2 },
             { log_id: 2, leaf_index: 1 },
         ]);
+        expect(deletedIds()).toEqual([{ id: "before-this-table" }, { id: "a" }]);
     });
 
     test("the append of a redact erases its analysis in each log, and the closed logs keep each other row (scenario: An analysis with entries in an older log)", () => {
@@ -1297,6 +1320,61 @@ describe("the functions of the log", () => {
             cause: { message: "prov_log_checkpoints.tree_size has a leaf with no entry" },
         });
         expect(rowsOfAll()).toEqual(before);
+    });
+
+    test("no byte of an erased analysis stays in agent.db and agent.db-wal", () => {
+        let state = 3;
+        const random = (below: number): number => (state = (state * 1_103_515_245 + 12_345) % 2 ** 31) % below;
+        const pad32 = (text: string): Buffer => Buffer.from(text.padEnd(32, "."));
+        const heads = new Map<string, { subjectSeq: number; leafIndex: number }>();
+        db = freshDb();
+        for (const id of ["a", "b"]) insertAnalysis(id);
+        insertNext("prov_logs", { id: 1, origin: "log.example/1" });
+        let size = 0;
+        let hashIndex = 0;
+        const append = (id: string, count: number, change: Partial<NewProvLogLeaf> = {}): void => {
+            const hashes = new Map<number, Uint8Array>();
+            const leaves = Array.from({ length: count }, (_, i): NewProvLogLeaf => {
+                const leafIndex = size + i;
+                const head = heads.get(id) ?? { subjectSeq: -1, leafIndex: -1 };
+                heads.set(id, { subjectSeq: head.subjectSeq + 1, leafIndex });
+                // A leaf completes one subtree for each trailing zero bit of the size after it.
+                for (let left = leafIndex + 1; ; left /= 2) {
+                    hashes.set(hashIndex++, bytes(3));
+                    if (left % 2 !== 0) break;
+                }
+                return leafAt(leafIndex, {
+                    subjectKey: hex(id.charCodeAt(0)),
+                    subjectSeq: head.subjectSeq + 1,
+                    prevLeafIndex: head.leafIndex,
+                    prevLeafHash: hex(head.leafIndex < 0 ? 0 : 8),
+                    event: `entry event-of-${id}/${random(1e6)}/${leafIndex}${"n".repeat(random(150))}`,
+                    envelope: `text-of-${id}|`.repeat(1 + random(60)),
+                    nonce: pad32(`nonce-of-${id}/${leafIndex}`),
+                    ...change,
+                });
+            });
+            const note = noteOf("log.example/1", size + count);
+            expect(appendProvLog({ size, salt: pad32(`salt-of-${id}`), leaves, hashes, note, logId: 1, subject: `analysis:${id}` })._unsafeUnwrap()).toBe(
+                "appended",
+            );
+            size += count;
+        };
+        const found = (id: string): Record<string, boolean> => {
+            const files = ["", "-wal"].map((suffix) => readFileSync(env.dbPath + suffix, "latin1")).join();
+            return Object.fromEntries(
+                ["text-of-", "event-of-", "nonce-of-", "salt-of-", "analysis:", "document-of-"].map((name) => [name, files.includes(name + id)]),
+            );
+        };
+        for (let i = 0; i < 40; i++) append(random(10) === 0 ? "b" : "a", 1 + random(20));
+        for (const id of ["a", "b"]) writeProvLogDocument(id, "a".repeat(64), `document-of-${id}|`.repeat(1000))._unsafeUnwrap();
+        const all = { "text-of-": true, "event-of-": true, "nonce-of-": true, "salt-of-": true, "analysis:": true, "document-of-": true };
+        expect([found("a"), found("b")]).toEqual([all, all]);
+
+        append("a", 1, { ...REDACT, envelope: "{}", nonce: bytes(5) });
+        wipeDeletedText("wipe")._unsafeUnwrap();
+
+        expect([found("a"), found("b")]).toEqual([Object.fromEntries(Object.keys(all).map((name) => [name, false])), all]);
     });
 
     describe("the entries of the wanted parts", () => {
