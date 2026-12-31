@@ -3,6 +3,7 @@ import type { Pool } from "pg";
 
 import { presentFirst } from "../../lib/present.js";
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { asKept, keepingRecorder, keptFacts } from "../../__tests__/setup/prov-facts.js";
 import { createThreadHistory } from "../../memory/thread-history.js";
 import { createThreadStore, type ThreadStore } from "../../memory/thread-store.js";
 import { archiveThreadRow } from "../../memory/__fixtures__/archive-thread.js";
@@ -10,6 +11,7 @@ import type { MemoryPort } from "../../memory/port.js";
 import { createPostgresMemory } from "../../memory/postgres-memory.js";
 import { upsertAnalysis } from "../../state/analyses.js";
 import { seedStepItem } from "../../state/__fixtures__/items.js";
+import { refuseCommits } from "../../state/test/__fixtures__/act-notes.js";
 import type { ActSession, SessionProvenanceEvent } from "../../provenance/seam.js";
 import { reportSessionSeeds } from "../__fixtures__/report-session-seeds.js";
 import { createReportSessionRuntime } from "../report-session-runtime.js";
@@ -301,6 +303,45 @@ describe("spawnReportSession observation", () => {
 
         expect(events).toEqual([]);
         expect(await reportThreadCount()).toBe(0);
+    });
+});
+
+describe("the entry of a report session in the provenance log", () => {
+    const ANALYSIS = "aaaaaaaa-0000-4000-8000-000000000001";
+    const by = { model: "test-model" };
+
+    beforeEach(async () => {
+        await seedConversation("p1", ANALYSIS, "Parent");
+        spawn = createReportSessionSpawn({ pool, memory, provRecorder: keepingRecorder(pool) });
+    });
+
+    it("has the parent, the person, the model, and the time of the row, one time for two spawns of one id", async () => {
+        const first = (await spawn.spawnReportSession("p1", BRIEF, "child-of-step", SESSION, by))._unsafeUnwrap();
+        (await spawn.spawnReportSession("p1", BRIEF, "child-of-step", SESSION, by))._unsafeUnwrap();
+
+        const atMs = first.createdAt.getTime();
+        expect(await keptFacts(pool, ANALYSIS)).toEqual(
+            asKept([
+                { type: "session_created", analysisId: ANALYSIS, threadId: "child-of-step", kind: "report", parentThreadId: "p1", userId: "u-1", by, atMs },
+            ]),
+        );
+    });
+
+    it("goes with the session when the transaction of the session fails after it", async () => {
+        await refuseCommits(pool, "cortex_analysis_threads");
+
+        const failed = (await spawn.spawnReportSession("p1", BRIEF, undefined, SESSION, by))._unsafeUnwrapErr();
+
+        expect(failed).toMatchObject({ op: "thread-store.createThread:commit" });
+        expect(await reportThreadCount()).toBe(0);
+        expect(await keptFacts(pool, ANALYSIS)).toEqual([]);
+    });
+
+    it("is absent for a session that the store has from before the log", async () => {
+        const before = createReportSessionSpawn({ pool, memory });
+        for (const spawner of [before, spawn]) (await spawner.spawnReportSession("p1", BRIEF, "child-of-step", SESSION, by))._unsafeUnwrap();
+
+        expect(await keptFacts(pool, ANALYSIS)).toEqual([]);
     });
 });
 

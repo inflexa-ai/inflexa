@@ -19,6 +19,7 @@ import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
 import { readToolCallRecord } from "../../define-tool.js";
 import { createSessionWorkspaceMutator, createWorkspaceMutator, type LandedWrite, type WorkspaceMutator } from "../mutator.js";
+import { makeCall } from "../../__fixtures__/tool-context.js";
 import { createEditFileTool } from "../edit-file.js";
 import { createWriteFileTool } from "../write-file.js";
 import { ProvenanceCollector } from "../../../provenance/collector.js";
@@ -39,7 +40,7 @@ const STEP = "step-1";
 /** Write, then record the write the way the fold of a tool does. */
 async function writeAndRecord(mutator: WorkspaceMutator, args: Parameters<WorkspaceMutator["writeFile"]>[0]) {
     const result = await mutator.writeFile(args);
-    if (result.status === "ok") mutator.recordWrite(result.record, { model: "test-model" }, args.session);
+    if (result.status === "ok") mutator.recordWrite(result.record, { model: "test-model" }, args.ctx.session);
     return result;
 }
 
@@ -81,7 +82,7 @@ describe("WorkspaceMutator provenance recording", () => {
 
         const content = "id,value\n1,42\n";
         const contentBytes = Buffer.from(content, "utf8");
-        const result = await writeAndRecord(mutator, { path: "output/x.csv", content, toolName: "write_file", invocationId: "inv-1", session });
+        const result = await writeAndRecord(mutator, { path: "output/x.csv", content, toolName: "write_file", ctx: makeCall("inv-1", session) });
         expect(result.status).toBe("ok");
 
         const records = collector.getRecords();
@@ -107,7 +108,7 @@ describe("WorkspaceMutator provenance recording", () => {
         const workingDir = stepWritePrefix({ workspaceRoot, runId: RUN, stepId: STEP });
         const mutator = createWorkspaceMutator({ workspaceRoot, analysisId: ANALYSIS, workingDir, lineageCollector: collector, lookAtFiles });
 
-        await writeAndRecord(mutator, { path: "x.csv", content: "one", toolName: "write_file", invocationId: "inv-1", session });
+        await writeAndRecord(mutator, { path: "x.csv", content: "one", toolName: "write_file", ctx: makeCall("inv-1", session) });
 
         const path = `${folder}/work/x.csv`;
         const now = await lookAtFiles([path]);
@@ -122,8 +123,7 @@ describe("WorkspaceMutator provenance recording", () => {
             path: "../../../../../other/x.csv",
             content: "x",
             toolName: "write_file",
-            invocationId: "inv-1",
-            session,
+            ctx: makeCall("inv-1", session),
         });
         expect(scoped.status).toBe("out_of_scope");
         expect(scopeCollector.getRecords()).toHaveLength(0);
@@ -134,8 +134,7 @@ describe("WorkspaceMutator provenance recording", () => {
             path: `/${ANALYSIS}/data/inputs/x.csv`,
             content: "x",
             toolName: "write_file",
-            invocationId: "inv-1",
-            session,
+            ctx: makeCall("inv-1", session),
         });
         expect(prefixed.status).toBe("out_of_prefix");
         expect(prefixCollector.getRecords()).toHaveLength(0);
@@ -144,7 +143,7 @@ describe("WorkspaceMutator provenance recording", () => {
     test("a collector-less mutator writes successfully and records nothing (result unchanged)", async () => {
         const mutator = buildMutator();
         const content = "id,value\n1,42\n";
-        const result = await mutator.writeFile({ path: "output/x.csv", content, toolName: "write_file", invocationId: "inv-1", session });
+        const result = await mutator.writeFile({ path: "output/x.csv", content, toolName: "write_file", ctx: makeCall("inv-1", session) });
         expect(result.status).toBe("ok");
         if (result.status === "ok") {
             expect(result.bytesWritten).toBe(Buffer.byteLength(content, "utf8"));
@@ -185,8 +184,7 @@ describe("WorkspaceMutator provenance recording", () => {
             path: "output/notes.md",
             content: "# notes\n",
             toolName: "write_file",
-            invocationId: "inv-1",
-            session,
+            ctx: makeCall("inv-1", session),
         });
 
         const records = collector.getRecords();
@@ -213,7 +211,7 @@ describe("the atomic landing of a confined write", () => {
     });
 
     const write = (content: string, beforeLand?: (write: LandedWrite) => Promise<void>) =>
-        mutator.writeFile({ path: "output/x.csv", content, toolName: "write_file", invocationId: "inv-1", session, beforeLand });
+        mutator.writeFile({ path: "output/x.csv", content, toolName: "write_file", ctx: makeCall("inv-1", session), beforeLand });
 
     test("stages the whole new file beside the target, and the target keeps the old file until the rename", async () => {
         await write("old\n");
@@ -285,8 +283,7 @@ describe("a step write below a directory that is a symbolic link", () => {
             path,
             content: "new\n",
             toolName: "write_file",
-            invocationId: "inv-1",
-            session,
+            ctx: makeCall("inv-1", session),
             beforeLand,
         });
 
@@ -318,7 +315,7 @@ describe("a step write below a directory that is a symbolic link", () => {
             workingDir: stepWritePrefix({ workspaceRoot: link, runId: RUN, stepId: STEP }),
         });
 
-        const result = await linked.writeFile({ path: "output/x.csv", content: "new\n", toolName: "write_file", invocationId: "inv-1", session });
+        const result = await linked.writeFile({ path: "output/x.csv", content: "new\n", toolName: "write_file", ctx: makeCall("inv-1", session) });
 
         expect(result.status).toBe("ok");
         expect(readFileSync(join(workingDir, "output", "x.csv"), "utf8")).toBe("new\n");
@@ -391,7 +388,7 @@ describe("the writes of the profile of a source", () => {
         mkdirSync(join(basePath, "sources", "s1", "files"), { recursive: true });
         const { mutator } = profilerOf("s1");
         for (const path of ["/project/s1/new.csv", "/s2/runs/data-profile/x.csv", `/s1/../files/new.csv`]) {
-            const result = await mutator.writeFile({ path, content: "x", toolName: "write_file", invocationId: `inv-${path}`, session: profileSession("s1") });
+            const result = await mutator.writeFile({ path, content: "x", toolName: "write_file", ctx: makeCall(`inv-${path}`, profileSession("s1")) });
             expect(result.status).toBe("out_of_scope");
         }
         expect(readdirSync(join(basePath, "sources", "s1", "files"))).toEqual([]);
@@ -401,8 +398,8 @@ describe("the writes of the profile of a source", () => {
         const first = profilerOf("s1");
         const second = profilerOf("s2");
 
-        await first.mutator.writeFile({ path: "notes.txt", content: "one", toolName: "write_file", invocationId: "inv-1", session: profileSession("s1") });
-        await second.mutator.writeFile({ path: "notes.txt", content: "two", toolName: "write_file", invocationId: "inv-2", session: profileSession("s2") });
+        await first.mutator.writeFile({ path: "notes.txt", content: "one", toolName: "write_file", ctx: makeCall("inv-1", profileSession("s1")) });
+        await second.mutator.writeFile({ path: "notes.txt", content: "two", toolName: "write_file", ctx: makeCall("inv-2", profileSession("s2")) });
 
         expect(readFileSync(join(first.workingDir, "notes.txt"), "utf8")).toBe("one");
         expect(readFileSync(join(second.workingDir, "notes.txt"), "utf8")).toBe("two");
@@ -452,8 +449,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
                 path: `notes/${index}.md`,
                 content: "x",
                 toolName: "write_file",
-                invocationId: `inv-${index}`,
-                session: writer,
+                ctx: makeCall(`inv-${index}`, writer),
             });
         }
 
@@ -470,8 +466,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
             path: "notes/summary.md",
             content,
             toolName: "write_file",
-            invocationId: "inv-1",
-            session: chatSession,
+            ctx: makeCall("inv-1", chatSession),
         });
         expect(result.status).toBe("ok");
         if (result.status === "ok") {
@@ -504,7 +499,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
             "/project/src1/new.csv",
             "/B/runs/r1/de/work/output/x.csv",
         ]) {
-            const result = await writeAndRecord(mutator, { path, content: "{}", toolName: "write_file", invocationId: `inv-${path}`, session: chatSession });
+            const result = await writeAndRecord(mutator, { path, content: "{}", toolName: "write_file", ctx: makeCall(`inv-${path}`, chatSession) });
             expect(result.status).toBe("out_of_scope");
         }
         expect(readdirSync(join(basePath, ANALYSIS, ".sandbox", "exec-records"))).toEqual([]);
@@ -520,8 +515,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
             path: "notes/exec-records/x.json",
             content: "{}",
             toolName: "write_file",
-            invocationId: "inv-link",
-            session: chatSession,
+            ctx: makeCall("inv-link", chatSession),
         });
 
         expect(result.status).toBe("out_of_scope");
@@ -538,7 +532,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
             },
         });
 
-        await writeAndRecord(mutator, { path: "notes/summary.md", content: "# notes\n", toolName: "write_file", invocationId: "inv-1", session: chatSession });
+        await writeAndRecord(mutator, { path: "notes/summary.md", content: "# notes\n", toolName: "write_file", ctx: makeCall("inv-1", chatSession) });
 
         expect(synced).toHaveLength(1);
         expect(synced[0]).toMatchObject({
@@ -558,8 +552,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
             path: "../outside/x.csv",
             content: "x",
             toolName: "write_file",
-            invocationId: "inv-1",
-            session: chatSession,
+            ctx: makeCall("inv-1", chatSession),
         });
         expect(escaped.status).toBe("out_of_scope");
 
@@ -567,8 +560,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
             path: "/other-analysis/x.csv",
             content: "x",
             toolName: "write_file",
-            invocationId: "inv-1",
-            session: chatSession,
+            ctx: makeCall("inv-1", chatSession),
         });
         expect(foreign.status).toBe("out_of_scope");
 
@@ -588,8 +580,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
             path: "leak/x.csv",
             content: "x",
             toolName: "write_file",
-            invocationId: "inv-1",
-            session: chatSession,
+            ctx: makeCall("inv-1", chatSession),
         });
         expect(result.status).toBe("out_of_prefix");
         expect(existsSync(join(outside, "x.csv"))).toBe(false);
@@ -615,8 +606,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
                 path: `${segment}/x.csv`,
                 content: "x",
                 toolName: "write_file",
-                invocationId: `inv-${attempt}`,
-                session: chatSession,
+                ctx: makeCall(`inv-${attempt}`, chatSession),
             });
             const plant = (async () => {
                 for (let turn = 0; turn < attempt % 7; turn++) {
@@ -652,7 +642,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
             "data/inputs/f1/new.csv",
             "data/inputs",
         ]) {
-            const result = await writeAndRecord(mutator, { path, content: "x", toolName: "write_file", invocationId: "inv-1", session: chatSession });
+            const result = await writeAndRecord(mutator, { path, content: "x", toolName: "write_file", ctx: makeCall("inv-1", chatSession) });
             expect(refusalOf(result)).toEqual({ status: "read_only", path, namesInputs: true });
         }
 
@@ -671,7 +661,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         await symlink("../data/inputs/f1", join(basePath, ANALYSIS, "notes", "staged"));
 
         const path = "notes/staged/counts.csv";
-        const result = await writeAndRecord(mutator, { path, content: "x", toolName: "write_file", invocationId: "inv-1", session: chatSession });
+        const result = await writeAndRecord(mutator, { path, content: "x", toolName: "write_file", ctx: makeCall("inv-1", chatSession) });
 
         expect(refusalOf(result)).toEqual({ status: "read_only", path, namesInputs: true });
         expect(readFileSync(join(inputDir, "counts.csv"), "utf8")).toBe("gene,count\n");
@@ -684,7 +674,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         mkdirSync(join(basePath, ANALYSIS, "data"), { recursive: true });
         symlinkSync("inputs", join(basePath, ANALYSIS, "data", "inputs"));
 
-        const write = (path: string) => mutator.writeFile({ path, content: "x", toolName: "write_file", invocationId: `inv-${path}`, session: chatSession });
+        const write = (path: string) => mutator.writeFile({ path, content: "x", toolName: "write_file", ctx: makeCall(`inv-${path}`, chatSession) });
 
         expect(await write("notes/a.md")).toMatchObject({ status: "ok" });
         expect(readFileSync(join(basePath, ANALYSIS, "notes", "a.md"), "utf8")).toBe("x");
@@ -714,7 +704,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
         const own = `runs/${RUN}/${STEP}/output/de.csv`;
 
         for (const path of [own, `/${ANALYSIS}/${own}`, `runs/${RUN}/new.md`, "runs", "RUNS/r9/x.csv", "notes/linked/de.csv"]) {
-            const result = await writeAndRecord(mutator, { path, content: "x", toolName: "write_file", invocationId: "inv-1", session: chatSession });
+            const result = await writeAndRecord(mutator, { path, content: "x", toolName: "write_file", ctx: makeCall("inv-1", chatSession) });
             expect(result).toMatchObject({ status: "read_only", path });
             expect(reasonHolds(result, "conversation-sessions/thread-1/")).toBe(true);
         }
@@ -761,8 +751,7 @@ describe("createSessionWorkspaceMutator (chat context)", () => {
             path: "notes/b.md",
             content: "b",
             toolName: "write_file",
-            invocationId: "inv-1",
-            session: chatSession,
+            ctx: makeCall("inv-1", chatSession),
         });
         expect(result.status).toBe("ok");
         expect(readFileSync(join(basePath, ANALYSIS, "notes", "b.md"), "utf8")).toBe("b");

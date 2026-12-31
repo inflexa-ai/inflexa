@@ -14,7 +14,7 @@ import { errorOf } from "./thrown.js";
  * Compute SHA-256 hash of in-memory content.
  * Returns `sha256:<hex>` format.
  */
-export function computeSha256(content: Buffer | Uint8Array): string {
+export function computeSha256(content: Buffer | Uint8Array): `sha256:${string}` {
     return `sha256:${createHash("sha256").update(content).digest("hex")}`;
 }
 

@@ -91,6 +91,7 @@ const NO_CLIENT: KnowledgeClient = {
 const NO_MUTATOR: WorkspaceMutator = {
     writeFile: ({ path }) => Promise.resolve({ status: "out_of_scope", path }),
     recordWrite: () => undefined,
+    keepEarlierRun: () => Promise.resolve(),
 };
 
 /** A lease that holds no sandbox: the definition of the template tool does not depend on it. */

@@ -25,6 +25,10 @@ export const DEFAULT_CALL_LEASE_MS = 60_000;
 
 export type CallState = "running" | "done" | "failed" | "canceled" | "interrupted";
 
+/** The columns of a call that an update ends, which {@link endedCallOf} reads. A thread with no row gives no analysis, and its call still ends. */
+const ENDED_COLUMNS = `call_id, short_id, thread_id, turn_id, tool_call_id, tool,
+    (SELECT threads.analysis_id FROM cortex_analysis_threads threads WHERE threads.thread_id = cortex_background_calls.thread_id) AS analysis_id`;
+
 /**
  * The sweep: a live in-memory call with no process becomes `interrupted`. A call has no process when it is of this
  * executor and of an earlier incarnation (a restart), or when its lease expired (a process that never comes back).
@@ -35,7 +39,7 @@ export const SWEEP_INTERRUPTED_SQL = `UPDATE cortex_background_calls
   WHERE state = 'running' AND class = 'memory'
     AND ((executor_id = $1 AND incarnation <> $2) OR lease_expires_at < clock_timestamp())
     AND thread_id = ANY($3::text[])
-  RETURNING call_id, short_id, thread_id, tool`;
+  RETURNING ${ENDED_COLUMNS}`;
 
 /** The threads of the calls that the sweep marks. The sweep takes their event locks before it marks a call. */
 export const SWEEP_THREADS_SQL = `SELECT DISTINCT thread_id FROM cortex_background_calls
@@ -129,39 +133,85 @@ export type CallEnd = {
 
 /**
  * End a live call of the incarnation, and put its item, in one transaction. False when the incarnation holds no live
- * row: a sweep, a stop, or a later incarnation got there first, thus the late end writes nothing.
+ * row: a sweep, a stop, or a later incarnation got there first, thus the late end writes nothing and does not run `also`.
  */
-export function endCall(pool: Connectable, end: CallEnd): ResultAsync<boolean, DbError> {
+export function endCall(pool: Connectable, end: CallEnd, also?: AlsoOfEndedCalls): ResultAsync<boolean, DbError> {
     const threadId = end.item.threadId;
     return withTransaction(pool, "background.endCall", (client) =>
         lockThreadEvents(client, [threadId])
             .andThen(() =>
-                tryMutation("background.endCall.row", () =>
-                    client.query(
+                tryMutation("background.endCall.row", async () => {
+                    const { rows } = await client.query(
                         `UPDATE cortex_background_calls
                             SET state = $2, ended_reason = $3, usage = $4::jsonb, ended_at = clock_timestamp(), updated_seq = ${NEXT_EVENT_SEQ}
-                          WHERE call_id = $1 AND state = 'running' AND incarnation = $5`,
+                          WHERE call_id = $1 AND state = 'running' AND incarnation = $5
+                          RETURNING ${ENDED_COLUMNS}`,
                         [end.callId, end.state, end.reason ?? null, end.usage === undefined ? null : JSON.stringify(end.usage), end.incarnation],
-                    ),
-                ),
+                    );
+                    return rows.map(endedCallOf);
+                }),
             )
-            .andThen((result) =>
-                (result.rowCount ?? 0) === 0
+            .andThen((ended) =>
+                ended.length === 0
                     ? okAsync(false)
-                    : putItemWith(client, end.item).andThen(() => signalThreads(client, [threadId], "call").map(() => true)),
+                    : putItemWith(client, end.item)
+                          .andThen(() => signalThreads(client, [threadId], "call"))
+                          .andThen((): ResultAsync<void, DbError> => also?.(client, ended) ?? okAsync(undefined))
+                          .map(() => true),
             ),
     );
 }
 
-const SweptRowSchema = z.object({ call_id: z.string(), short_id: z.string(), thread_id: z.string(), tool: z.string() });
+const EndedRowSchema = z.object({
+    call_id: z.string(),
+    short_id: z.string(),
+    thread_id: z.string(),
+    turn_id: z.string(),
+    tool_call_id: z.string(),
+    tool: z.string(),
+    analysis_id: z.string().nullable(),
+});
 
-export type SweptCall = { readonly callId: string; readonly shortId: string; readonly threadId: string; readonly tool: string };
+export type EndedCall = {
+    readonly callId: string;
+    readonly shortId: string;
+    readonly threadId: string;
+    readonly turnId: string;
+    readonly toolCallId: string;
+    readonly tool: string;
+    /** The analysis of the thread. `null`: the thread has no row. */
+    readonly analysisId: string | null;
+};
+
+/**
+ * Runs in the transaction that ended the calls, after their items, and its `err` rolls the end back. It does not run when
+ * no call ended.
+ */
+export type AlsoOfEndedCalls = (client: TransactionQuerier, calls: readonly EndedCall[]) => ResultAsync<void, DbError>;
+
+function endedCallOf(row: unknown): EndedCall {
+    const parsed = EndedRowSchema.parse(row);
+    return {
+        callId: parsed.call_id,
+        shortId: parsed.short_id,
+        threadId: parsed.thread_id,
+        turnId: parsed.turn_id,
+        toolCallId: parsed.tool_call_id,
+        tool: parsed.tool,
+        analysisId: parsed.analysis_id,
+    };
+}
 
 /**
  * Mark each call with no process as `interrupted`, and put its item, in one transaction. The item does not wake the
  * thread: the next turn of the thread reads it.
  */
-export function sweepInterrupted(pool: Connectable, identity: ProcessIdentity, itemOf: (call: SweptCall) => InboxItemInput): ResultAsync<SweptCall[], DbError> {
+export function sweepInterrupted(
+    pool: Connectable,
+    identity: ProcessIdentity,
+    itemOf: (call: EndedCall) => InboxItemInput,
+    also?: AlsoOfEndedCalls,
+): ResultAsync<EndedCall[], DbError> {
     return markInterrupted(
         pool,
         "background.sweep",
@@ -169,6 +219,7 @@ export function sweepInterrupted(pool: Connectable, identity: ProcessIdentity, i
         SWEEP_INTERRUPTED_SQL,
         [identity.executorId, identity.incarnation],
         itemOf,
+        also,
     );
 }
 
@@ -179,8 +230,8 @@ export function sweepInterrupted(pool: Connectable, identity: ProcessIdentity, i
 export function interruptChildCalls(
     pool: Connectable,
     callIds: readonly string[],
-    itemOf: (call: SweptCall) => InboxItemInput,
-): ResultAsync<SweptCall[], DbError> {
+    itemOf: (call: EndedCall) => InboxItemInput,
+): ResultAsync<EndedCall[], DbError> {
     if (callIds.length === 0) return okAsync([]);
     return markInterrupted(
         pool,
@@ -188,7 +239,7 @@ export function interruptChildCalls(
         { sql: "SELECT DISTINCT thread_id FROM cortex_background_calls WHERE call_id = ANY($1::text[])", params: [callIds] },
         `UPDATE cortex_background_calls SET state = 'interrupted', ended_reason = 'process', ended_at = clock_timestamp(), updated_seq = ${NEXT_EVENT_SEQ}
           WHERE call_id = ANY($1::text[]) AND state = 'running' AND class = 'child' AND thread_id = ANY($2::text[])
-          RETURNING call_id, short_id, thread_id, tool`,
+          RETURNING ${ENDED_COLUMNS}`,
         [callIds],
         itemOf,
     );
@@ -204,15 +255,17 @@ function markInterrupted(
     threads: { readonly sql: string; readonly params: readonly unknown[] },
     sql: string,
     params: readonly unknown[],
-    itemOf: (call: SweptCall) => InboxItemInput,
-): ResultAsync<SweptCall[], DbError> {
+    itemOf: (call: EndedCall) => InboxItemInput,
+    also?: AlsoOfEndedCalls,
+): ResultAsync<EndedCall[], DbError> {
     return withTransaction(pool, op, (client) =>
         tryQuery(`${op}.threads`, async () => {
             const { rows } = await client.query<{ thread_id: string }>(threads.sql, [...threads.params]);
             return rows.map((row) => row.thread_id);
         })
             .andThen((threadIds) => lockThreadEvents(client, threadIds).map(() => threadIds))
-            .andThen((threadIds) => markRows(client, op, sql, [...params, threadIds], itemOf)),
+            .andThen((threadIds) => markRows(client, op, sql, [...params, threadIds], itemOf))
+            .andThrough((ended): ResultAsync<void, DbError> => (also === undefined || ended.length === 0 ? okAsync(undefined) : also(client, ended))),
     );
 }
 
@@ -221,16 +274,13 @@ function markRows(
     op: string,
     sql: string,
     params: readonly unknown[],
-    itemOf: (call: SweptCall) => InboxItemInput,
-): ResultAsync<SweptCall[], DbError> {
+    itemOf: (call: EndedCall) => InboxItemInput,
+): ResultAsync<EndedCall[], DbError> {
     return tryMutation(`${op}.rows`, async () => {
         const { rows } = await client.query(sql, [...params]);
-        return rows.map((row): SweptCall => {
-            const parsed = SweptRowSchema.parse(row);
-            return { callId: parsed.call_id, shortId: parsed.short_id, threadId: parsed.thread_id, tool: parsed.tool };
-        });
-    }).andThen((swept) =>
-        swept
+        return rows.map(endedCallOf);
+    }).andThen((ended) =>
+        ended
             .reduce<ResultAsync<void, DbError>>(
                 (chain, call) => chain.andThen(() => putItemWith(client, itemOf(call)).map(() => undefined)),
                 okAsync(undefined),
@@ -238,11 +288,11 @@ function markRows(
             .andThen(() =>
                 signalThreads(
                     client,
-                    swept.map((call) => call.threadId),
+                    ended.map((call) => call.threadId),
                     "call",
                 ),
             )
-            .map(() => swept),
+            .map(() => ended),
     );
 }
 

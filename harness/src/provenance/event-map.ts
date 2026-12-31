@@ -23,6 +23,7 @@ import type { AnsweredBy } from "./answered-by.js";
 import { entryCommandLine, entrySource, entryTemplate, entryText } from "./entry-text.js";
 import { callKeyOf, hashOf, idText, setOf } from "./event-id.js";
 import { type DownloadedFile, type FileRead, type NamedFile, sourceOf, type WrittenFile } from "./file-name.js";
+import type { WritingTool } from "./turn-call.js";
 import type { TemplateRender } from "./types.js";
 
 type InRun = { readonly analysisId: string; readonly runId: string };
@@ -42,8 +43,8 @@ type InTurn = {
 
 /** What each tool call has. `atMs` is the start of the call. */
 type Call = AnsweredBy & { readonly callId: string; readonly atMs: number };
-type TurnCall = InTurn & Call & { readonly userId: string };
-type StepCall = InStep & Call;
+export type TurnCall = InTurn & Call & { readonly userId: string };
+export type StepCall = InStep & Call;
 
 /** One fact of the harness. Each id of a person is opaque. Each model is an id with no vendor. */
 export type ProvFact =
@@ -96,7 +97,7 @@ export type ProvFact =
           readonly by: "command" | "step" | (AnsweredBy & { readonly callId: string; readonly tool: string; readonly template?: TemplateRender });
       } & InStep)
     | ({ readonly type: "step_file_read"; readonly file: FileRead } & InStep)
-    | ({ readonly type: "turn_file_written"; readonly tool: string; readonly file: WrittenFile; readonly template?: TemplateRender } & TurnCall)
+    | ({ readonly type: "turn_file_written"; readonly tool: WritingTool; readonly file: WrittenFile; readonly template?: TemplateRender } & TurnCall)
     | ({ readonly type: "turn_file_read"; readonly tool: string; readonly file: FileRead } & TurnCall)
     | ({
           readonly type: "script_run";
@@ -134,10 +135,8 @@ export type ProvFact =
       } & TurnCall)
     | ({ readonly type: "report_previewed"; readonly documentHash: string } & TurnCall)
     | ({ readonly type: "report_version_recorded"; readonly versionId: string; readonly replaced: boolean } & TurnCall)
-    /** A stop cut a call that can have written files, and nobody knows them. */
-    | ({ readonly type: "call_interrupted"; readonly callId: string } & InTurn)
-    /** The process of a turn was gone at the stop of the turn, thus its last facts can be absent. */
-    | ({ readonly type: "turn_interrupted" } & InTurn);
+    /** A call can have files that no fact names: it lost its process, or it failed after it had them. */
+    | ({ readonly type: "call_interrupted"; readonly callId: string } & (InTurn | InStep));
 
 const BLOCK_EVENTS = {
     add: "report_block_added",
@@ -401,8 +400,6 @@ function mappedOf(fact: ProvFact, actors: ProvActors): Mapped {
         }
         case "call_interrupted":
             return { ...ofCall(fact, "interrupted"), event: "interrupted" };
-        case "turn_interrupted":
-            return { eventId: `turn:${hashOf(fact.turnId)}/interrupted`, scope: scopeOfTurn(fact), event: "interrupted" };
         default: {
             const exhaustive: never = fact;
             return exhaustive;

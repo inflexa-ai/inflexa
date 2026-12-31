@@ -60,8 +60,9 @@ import { recordScriptRun, type ScriptFailure } from "./metrics.js";
 import type { ScratchFile, ScriptRead, ScriptRunRecord, ScriptScratch } from "./scratch.js";
 import { analysisScopeOf, type AnalysisScope } from "../../auth/types.js";
 import { cutMiddle, cutText } from "../../lib/text.js";
+import { writesFiles, type WritingTool } from "../../provenance/turn-call.js";
 
-export const RUN_SCRIPT_TOOL_ID = "run_script";
+export const RUN_SCRIPT_TOOL_ID = "run_script" satisfies WritingTool;
 
 /** The deadline of one script, for each lookup in it together. */
 const SCRIPT_TIMEOUT_MS = 180_000;
@@ -188,6 +189,8 @@ type ScriptState = {
     readonly trackPending: (invocationId: string, finalize: () => Promise<void>) => void;
     readonly untrackPending: (invocationId: string) => void;
     readonly runFinish: (body: () => Promise<void>) => Promise<void>;
+    /** Take a write that started. The script waits for it at its end, because nothing runs a write again after the script has a result. */
+    readonly trackWrite: (write: Promise<unknown>) => void;
     readonly finalizePending: () => Promise<void>;
     readonly snapshotCalls: () => readonly ScriptCall[];
     readonly snapshotReads: () => readonly ScriptRead[];
@@ -368,12 +371,15 @@ async function runNestedCall(
             const runTool = (): ReturnType<Tool["execute"]> => {
                 if (state.isClosing() || isAborted()) return Promise.reject(new Error(`${tool.id}: the script ended before the call started`));
                 started = performance.now();
-                return tool.execute(parsed.data, {
+                const running = tool.execute(parsed.data, {
                     ...ctx,
                     invocationId,
+                    turn: ctx.turn && { ...ctx.turn, atMs: Date.now() },
                     signal: callSignal,
                     script: { code: state.code, description: state.description },
                 });
+                if (writesFiles(tool.id)) state.trackWrite(running);
+                return running;
             };
             let result: Awaited<ReturnType<Tool["execute"]>>;
             try {
@@ -753,7 +759,7 @@ function buildRunScriptTool(
             const startedAt = performance.now();
             // A list, a search, and the record of a derivation show the title, thus it has the redaction of the detail of the call.
             const title = normalizeDetail(description) ?? "Script";
-            const script = await scratch?.saveScript({ session: ctx.session, invocationId: ctx.invocationId, code });
+            const script = await scratch?.saveScript({ ctx, code });
             const caller = ctx.session.provenance;
             const tracker = createSubAgentActivityTracker();
             // The tracker reads the call of the script first, thus each nested call belongs to it. Only a call of the
@@ -778,6 +784,7 @@ function buildRunScriptTool(
             const writesByIndex: Array<readonly ScratchFile[] | undefined> = [];
             const pendingFinishes = new Map<string, () => Promise<void>>();
             const inFlightFinishes = new Set<Promise<void>>();
+            const startedWrites: Promise<unknown>[] = [];
             const compact = <T>(entries: readonly (T | undefined)[]): T[] => {
                 const out: T[] = [];
                 for (const entry of entries) if (entry !== undefined) out.push(entry);
@@ -830,6 +837,9 @@ function buildRunScriptTool(
                     void promise.then(cleanup, cleanup);
                     return promise;
                 },
+                trackWrite: (write) => {
+                    startedWrites.push(write);
+                },
                 finalizePending: async () => {
                     closing = true;
                     const failures: unknown[] = [];
@@ -843,6 +853,7 @@ function buildRunScriptTool(
                         pendingFinishes.clear();
                         collect(await Promise.allSettled(pending.map((finalize) => finalize())));
                         collect(await Promise.allSettled([...inFlightFinishes]));
+                        await Promise.allSettled(startedWrites);
                     } finally {
                         settled = true;
                     }

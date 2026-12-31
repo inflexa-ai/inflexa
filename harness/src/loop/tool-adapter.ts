@@ -142,6 +142,8 @@ export type ToolRunContext = {
     readonly turnUsage: AgentRunUsage;
     /** The model that wrote a call of the run. */
     readonly answeredByOf: (toolCallId: string) => AnsweredBy;
+    /** The workflow of the loop. The body gives it, because a call that can move to the background runs outside the context of DBOS. */
+    readonly turnId?: string;
     readonly capabilities: ProviderCapabilities;
     /** Keeps the text of each cut result. Absent: the run cuts, and it keeps nothing. */
     readonly store?: ToolOutputStore;
@@ -453,7 +455,7 @@ async function runToolCall(
     const background = run.background;
     // A call can move to the background only inside its step, because the step records its placeholder.
     const promotable = background !== undefined && tool.inline !== true && tool.startsWorkflow !== true && DBOS.isInStep();
-    const work = (): Promise<SettledCall | HostFailedCall | Backgrounded> => {
+    const work = (ctx: ToolContext): Promise<SettledCall | HostFailedCall | Backgrounded> => {
         if (!promotable) return settleCall(tool, input, ctx, run, showsValues);
         // The end of a promoted call runs outside the step, where the key of a kept text has no workflow, thus the
         // step names the reference first.
@@ -486,7 +488,7 @@ async function runToolCall(
         // The end of this body gives the turn to the next call, and the step of this call is recorded only later. Thus the
         // failure cuts the reply here, before the next call can start.
         try {
-            const done = await work();
+            const done = await work({ ...ctx, turn: run.turnId === undefined ? undefined : { turnId: run.turnId, atMs: Date.now() } });
             if ("kind" in done && done.kind === "host_failed") run.cutReply(hostErrorOf(done));
             return done;
         } catch (err) {

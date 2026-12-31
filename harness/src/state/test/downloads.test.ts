@@ -10,6 +10,7 @@ import { findDownloads, readDownloadSources, writeDownloads, type DownloadRow } 
 import { ensureIndexRootRow } from "../index-root-profiles.js";
 import { initCortexState } from "../init.js";
 import { upsertListedFiles } from "../listed-files.js";
+import { countOf, makeNotes, notesOf, REFUSED, refuseCommits, transactionsOf, writeNote, writeNoteAndFail } from "./__fixtures__/act-notes.js";
 import { begin, blockedBehind } from "./__fixtures__/locks.js";
 
 let pool: Pool;
@@ -118,6 +119,55 @@ describe("a write", () => {
             { file_key: "k-a", index_root_id: "s2", request_key: "url:y" },
             { file_key: "k-c", index_root_id: "s1", request_key: "url:x" },
         ]);
+    });
+});
+
+describe("a function that a write runs in its transaction", () => {
+    beforeEach(async () => {
+        await makeNotes(pool);
+    });
+
+    it("commits with the rows and their kept keys", async () => {
+        (await writeDownloads(pool, request(["a", "b"]), (client) => writeNote(client, "placed")))._unsafeUnwrap();
+
+        expect(await notesOf(pool)).toEqual(["placed"]);
+        expect(await countOf(pool, "cortex_downloads")).toBe(2);
+        expect(await transactionsOf(pool, ["cortex_downloads", "cortex_unlisted_keys", "notes"])).toBe(1);
+    });
+
+    it("rolls the write back when it fails, and the write gives its error", async () => {
+        const written = await writeDownloads(pool, request(["a"]), (client) => writeNoteAndFail(client, "placed"));
+
+        expect(written._unsafeUnwrapErr()).toBe(REFUSED);
+        for (const table of ["cortex_downloads", "cortex_unlisted_keys", "notes"]) expect(await countOf(pool, table)).toBe(0);
+    });
+
+    it("leaves nothing when the write fails after it", async () => {
+        await refuseCommits(pool, "cortex_downloads");
+        let ran = 0;
+        const written = await writeDownloads(pool, request(["a"]), (client) => {
+            ran += 1;
+            return writeNote(client, "placed");
+        });
+
+        expect(written._unsafeUnwrapErr().op).toBe("downloads.write:commit");
+        expect(ran).toBe(1);
+        for (const table of ["cortex_downloads", "notes"]) expect(await countOf(pool, table)).toBe(0);
+    });
+
+    it("runs alone in a transaction when no file has a row", async () => {
+        const failed = await writeDownloads(pool, [], (client) => writeNoteAndFail(client, "lost"));
+        expect(failed._unsafeUnwrapErr()).toBe(REFUSED);
+        expect(await notesOf(pool)).toEqual([]);
+
+        (await writeDownloads(pool, [], (client) => writeNote(client, "no key")))._unsafeUnwrap();
+        expect(await notesOf(pool)).toEqual(["no key"]);
+    });
+
+    it("needs no connection when there is no row and no function", async () => {
+        const away = { connect: () => Promise.reject(new Error("no connection")) };
+
+        expect((await writeDownloads(away, [])).isOk()).toBe(true);
     });
 });
 

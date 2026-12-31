@@ -400,8 +400,7 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
                 path: script_path ?? `${answer.template.id}.${language}`,
                 content: bound.script,
                 toolName: RUN_TEMPLATE_TOOL_ID,
-                invocationId: ctx.invocationId,
-                session: ctx.session,
+                ctx,
                 template: render,
             });
             if (written.status !== "ok") {
@@ -419,8 +418,7 @@ export function createRunTemplateTool(deps: RunTemplateDeps): Tool<z.infer<typeo
                         path: file.path,
                         content: file.content,
                         toolName: RUN_TEMPLATE_TOOL_ID,
-                        invocationId: ctx.invocationId,
-                        session: ctx.session,
+                        ctx,
                     });
                     if (companion.status !== "ok") {
                         return ok({

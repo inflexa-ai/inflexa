@@ -12,6 +12,7 @@ import { basename, dirname, join } from "node:path";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { stepWritePrefix } from "../../../workspace/paths.js";
 import { createWorkspaceMutator, DEFAULT_LANDING_FILES, type LandingFiles } from "../mutator.js";
+import { makeCall } from "../../__fixtures__/tool-context.js";
 
 const ANALYSIS = "analysis-001";
 const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1" } });
@@ -44,7 +45,7 @@ describe("a directory that becomes a symbolic link during a write", () => {
         writeFileSync(join(inputFiles, "counts.csv"), "a,b\n");
         const dir = swapped === "output" ? output : workingDir;
         mkdirSync(start === "absent" ? dirname(dir) : output, { recursive: true });
-        const write = { path: "output/counts.csv", content: "new\n", toolName: "write_file", invocationId: "inv-1", session } as const;
+        const write = { path: "output/counts.csv", content: "new\n", toolName: "write_file", ctx: makeCall("inv-1", session) } as const;
         if (start === "with a file of a dead process") {
             let left = "";
             await createWorkspaceMutator({ workspaceRoot, analysisId: ANALYSIS, workingDir }).writeFile({

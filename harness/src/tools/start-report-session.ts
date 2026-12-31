@@ -33,6 +33,7 @@ import { createThreadStore, type ThreadInputError, type ThreadType } from "../me
 import type { MemoryPort } from "../memory/port.js";
 import { defineTool, type Tool, type ToolError } from "./define-tool.js";
 import { durableStepKey, stepUuid } from "./workspace/edit-file.js";
+import type { ProvFactKeeper } from "../provenance/recorder.js";
 import type { ProvenanceSeam } from "../provenance/seam.js";
 import { analysisScopeOf, type AgentSession } from "../auth/types.js";
 
@@ -90,6 +91,8 @@ export type StartReportSessionToolDeps = {
      * The tool emits nothing of its own.
      */
     readonly provenance?: ProvenanceSeam;
+    /** Absent on a host with no provenance log. */
+    readonly provRecorder?: Pick<ProvFactKeeper, "recordIn">;
     /** Optional memory port passed to the report-session spawn for the frozen seed snapshot. */
     readonly memory?: MemoryPort;
     readonly logger?: Logger;
@@ -138,6 +141,7 @@ export function createStartReportSessionTool(deps: StartReportSessionToolDeps): 
         pool: deps.pool,
         anchorSession: deps.anchorSession,
         provenance: deps.provenance,
+        provRecorder: deps.provRecorder,
         memory: deps.memory,
         logger: deps.logger,
     });

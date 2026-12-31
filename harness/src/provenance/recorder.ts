@@ -88,7 +88,8 @@ export type ProvRecorder = {
     readonly record: (facts: readonly ProvFact[]) => ResultAsync<void, DbError>;
     /**
      * Keep the facts in the transaction of their act. An `err` says that they are not kept, thus the act must roll back. Give
-     * the facts that another writer can also have in the order of their ids, else two transactions can wait for each other.
+     * the facts that another writer can also have in the order of their ids, else two transactions can wait for each other. It
+     * sets a limit for each lock and for a silent session, to the end of the transaction.
      */
     readonly recordIn: (client: TransactionQuerier, facts: readonly ProvFact[]) => ResultAsync<void, DbError>;
     /**
@@ -226,7 +227,11 @@ export function createProvRecorder(deps: {
      */
     function insertIn(client: TransactionQuerier, rows: readonly ProvEventRow[]): ResultAsync<number | DbError, DbError> {
         const run = (text: string): ResultAsync<undefined, DbError> => tryMutation("provRecorder.savepoint", () => client.query(text)).map(() => undefined);
-        return run("SAVEPOINT prov_events").andThen(() =>
+        // The limits last until the end of the transaction, also the one of an act, thus they are the limits of `lockRun`. The
+        // server ends a silent session, because a host that is lost here would keep the names of its facts locked. A wait for a
+        // lock is no silence.
+        const limits = `SET LOCAL idle_in_transaction_session_timeout = '30s'; SET LOCAL lock_timeout = ${String(times.lockMs)}`;
+        return run(`${limits}; SAVEPOINT prov_events`).andThen(() =>
             insertInto(client, rows)
                 .andThen((added) => run("RELEASE SAVEPOINT prov_events").map((): number | DbError => added))
                 .orElse((error) => {
@@ -241,9 +246,8 @@ export function createProvRecorder(deps: {
     }
 
     /**
-     * One try in a transaction of its own. An end of the session rolls it back, thus an `err` keeps nothing. The server ends a
-     * session that is silent for a minute, because a host that is lost here would keep the names of its facts locked. A wait
-     * for a lock is no silence, thus it has a limit of its own, and each try that ends there gives a warning.
+     * One try in a transaction of its own. An end of the session rolls it back, thus an `err` keeps nothing. Each try that waits
+     * too long for a lock gives a warning.
      */
     async function attempt(facts: readonly ProvFact[], last?: ProvFact): Promise<Result<void, DbError>> {
         const session = await tryMutation("provRecorder.connect", () => pool.connect());
@@ -253,9 +257,7 @@ export function createProvRecorder(deps: {
         const analysisIds = new Set<string>();
         let destroy = true;
         try {
-            const kept = await run(
-                `BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL idle_in_transaction_session_timeout = '60s'; SET LOCAL lock_timeout = ${String(times.lockMs)}`,
-            )
+            const kept = await run("BEGIN ISOLATION LEVEL READ COMMITTED")
                 .andThen(() => new ResultAsync(keepFacts(client, facts, analysisIds)))
                 // The insert of `last` waits for each other execution that has its name, thus only one of them adds the row.
                 .andThen(() => (last === undefined ? ok(1) : new ResultAsync(keepFacts(client, [last], analysisIds))))

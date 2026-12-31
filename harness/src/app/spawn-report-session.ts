@@ -68,6 +68,7 @@ import { createThreadStore, type Thread, type ThreadInputError, type ThreadPage,
 import type { MemoryPort } from "../memory/port.js";
 import { createPostgresMemory } from "../memory/postgres-memory.js";
 import { renderReportMemorySeedFromView } from "../memory/render.js";
+import type { ProvFactKeeper } from "../provenance/recorder.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../provenance/seam.js";
 import type { EnsureSessionStateResult } from "./report-session-runtime.js";
 
@@ -161,6 +162,8 @@ export type ReportSessionSpawnDeps = {
      * authoring site.
      */
     readonly provenance?: ProvenanceSeam;
+    /** Absent on a host with no provenance log. */
+    readonly provRecorder?: Pick<ProvFactKeeper, "recordIn">;
     /** Optional memory port used to snapshot analysis memory into the report seed. Defaults to Postgres memory over `pool`. */
     readonly memory?: MemoryPort;
     /** Operational logging seam. An omitted logger falls back to the no-op. */
@@ -273,7 +276,7 @@ function pickNewestChild(children: readonly Thread[]): NewestReportChild | null 
  * working memory from it, the same way the chat-turn preparation does.
  */
 export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSessionSpawn {
-    const { pool } = deps;
+    const { pool, provRecorder } = deps;
     const log = (deps.logger ?? createNoopLogger()).named("spawn-report-session");
     const store = createThreadStore(pool);
     const history = createThreadHistory(pool);
@@ -400,6 +403,21 @@ export function createReportSessionSpawn(deps: ReportSessionSpawnDeps): ReportSe
                                 // The seed rides as a record, not as user input: nobody typed it in
                                 // the child thread, and a record is displayed but it never opens a turn.
                                 firstTurn: conversationRecordTurn(composeSeed(brief, memorySeed)),
+                                also:
+                                    provRecorder &&
+                                    ((client, { threadId, analysisId, createdAt }) =>
+                                        provRecorder.recordIn(client, [
+                                            {
+                                                type: "session_created",
+                                                analysisId,
+                                                threadId,
+                                                kind: "report",
+                                                parentThreadId,
+                                                userId,
+                                                by,
+                                                atMs: createdAt.getTime(),
+                                            },
+                                        ])),
                             }),
                         )
                         // The pin follows the seed. `pinSessionSnapshot` never

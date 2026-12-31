@@ -53,6 +53,9 @@ describe("activityForTool", () => {
         recordWrite: () => {
             throw new Error("mutator.recordWrite: not driven by this test");
         },
+        keepEarlierRun: () => {
+            throw new Error("mutator.keepEarlierRun: not driven by this test");
+        },
     };
     const tools = [
         createWriteFileTool({ mutator: notDrivenMutator }),

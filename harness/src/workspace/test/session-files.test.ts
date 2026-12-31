@@ -20,6 +20,7 @@ import { makeSession } from "../../providers/__fixtures__/session.js";
 import type { Querier } from "../../state/db.js";
 import { searchFiles } from "../../state/file-search.js";
 import { createScriptScratch } from "../../tools/script/scratch.js";
+import { makeCall } from "../../tools/__fixtures__/tool-context.js";
 import { createSessionWorkspaceMutator } from "../../tools/workspace/mutator.js";
 import { conversationSessionDir } from "../paths.js";
 import { createNameSessionFiles, type NameSessionFiles, withSessionItems, type SessionFileWrite, type SyncSessionFile } from "../session-files.js";
@@ -73,7 +74,7 @@ function scratchWith(syncSessionFile: SyncSessionFile, nameSessionFiles?: NameSe
 async function writeFile(syncSessionFile: SyncSessionFile, path: string, content: string, threadId = THREAD): Promise<void> {
     const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId } });
     const mutator = mutatorWith(syncSessionFile);
-    const result = await mutator.writeFile({ path, content, toolName: "write_file", invocationId: "inv-1", session });
+    const result = await mutator.writeFile({ path, content, toolName: "write_file", ctx: makeCall("inv-1", session) });
     expect(result.status).toBe("ok");
     if (result.status === "ok") mutator.recordWrite(result.record, { model: "test-model" }, session);
 }
@@ -107,7 +108,7 @@ describe("each session file is one item", () => {
         const deps = { pool, logger: createCapturingLogger() };
         const scratch = scratchWith(withSessionItems(deps, undefined), createNameSessionFiles(deps));
         const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } });
-        const script = await scratch.saveScript({ session, invocationId: "call-9", code: "return 1;" });
+        const script = await scratch.saveScript({ ctx: makeCall("call-9", session), code: "return 1;" });
         const written = await scratch.writeDerived({ session, invocationId: "call-9", name: "top.csv", content: "gene,padj\nTP53,1\n" });
         if (script === undefined || written.status !== "written") throw new Error("the scratch directory wrote no file");
 
@@ -127,7 +128,7 @@ describe("each session file is one item", () => {
         const scratch = scratchWith(withSessionItems({ pool, logger: createCapturingLogger() }, undefined));
         const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: THREAD } });
 
-        await scratch.saveScript({ session, invocationId: "call-9", code: "return 1;" });
+        await scratch.saveScript({ ctx: makeCall("call-9", session), code: "return 1;" });
         const written = await scratch.writeDerived({ session, invocationId: "call-9", name: "top.csv", content: "gene,padj\nTP53,1\n" });
 
         expect(written.status).toBe("written");
@@ -219,7 +220,7 @@ describe("each session file is one item", () => {
     it("refuses a write_file write of a session with no thread, and lands no byte", async () => {
         const session = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1" } });
         const mutator = mutatorWith(withSessionItems({ pool, logger: createCapturingLogger() }, undefined));
-        const write = mutator.writeFile({ path: "notes/a.md", content: "a", toolName: "write_file", invocationId: "i", session });
+        const write = mutator.writeFile({ path: "notes/a.md", content: "a", toolName: "write_file", ctx: makeCall("i", session) });
         await expect(write).rejects.toThrow("needs the thread");
         expect(existsSync(join(root, "notes/a.md"))).toBe(false);
     });

@@ -90,7 +90,7 @@ export function factsWithTexts(analysisId: string, text: string): ProvFact[] {
         },
         { type: "step_file_written", ...step, file: written, by: { callId: "c3", model: "m", tool: "run_template", template } },
         ...reads.map((file): ProvFact => ({ type: "step_file_read", ...step, file })),
-        { type: "turn_file_written", ...turn, tool: "run_template", file: { ...written, path: "conversation-sessions/t-1/de.R" }, template },
+        { type: "turn_file_written", ...turn, tool: "write_file", file: { ...written, path: "conversation-sessions/t-1/de.R" }, template },
         ...reads.map((file): ProvFact => ({ type: "turn_file_read", ...turn, tool: "read_file", file })),
         { type: "script_run", ...turn, reads, writes: [], tools: [], ok: true },
         { type: "files_downloaded", ...turn, request: 0, files },

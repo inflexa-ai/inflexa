@@ -366,7 +366,7 @@ describe("a long list of facts", () => {
             },
         };
         (await recorderOf({ database: watched }).record([ended]))._unsafeUnwrap();
-        expect(limits).toEqual([{ silence: "1min", wait: "10s" }]);
+        expect(limits).toEqual([{ silence: "30s", wait: "10s" }]);
         expect(await limitsOf(pool)).toEqual([{ silence: "0", wait: "0" }]);
     });
 });
@@ -503,7 +503,7 @@ describe("a defect of a fact", () => {
 
     test("a fact whose run has an id that is no UUID: a gap, and one error for the content that is lost", async () => {
         const badId = started({ runId: "r-1" });
-        const cut: ProvFact = { type: "turn_interrupted", analysisId: A, threadId: "t-1", turnId: "turn-1", runId: null };
+        const cut: ProvFact = { type: "call_interrupted", analysisId: A, threadId: "t-1", turnId: "turn-1", runId: null, callId: "c-1" };
         (await recorderOf().record([badId, cut]))._unsafeUnwrap();
         expect(errorsOf()).toEqual([idOf(badId)]);
         await sendAll();
@@ -762,13 +762,14 @@ describe("a wait", () => {
 
     test("A lock does not come in time in the transaction of an act: the act cannot commit, and the fact is not a gap", async () => {
         await pool.query("CREATE TABLE act (done boolean)");
-        const recorder = recorderOf();
+        const recorder = recorderOf({ times: { lockMs: 50 } });
         const holder = await pool.connect();
         const act = await pool.connect();
         try {
             await holder.query("BEGIN");
             (await recorder.recordIn(holder, [started()]))._unsafeUnwrap();
-            await act.query("BEGIN; SET LOCAL lock_timeout = '50ms'; INSERT INTO act VALUES (true)");
+            expect((await holder.query("SHOW idle_in_transaction_session_timeout")).rows).toEqual([{ idle_in_transaction_session_timeout: "30s" }]);
+            await act.query("BEGIN; INSERT INTO act VALUES (true)");
             expect((await recorder.recordIn(act, [started()]))._unsafeUnwrapErr()).toMatchObject({ cause: { code: "55P03" } });
             await act.query("COMMIT");
             await holder.query("ROLLBACK");
@@ -1115,7 +1116,7 @@ describe("the log", () => {
     });
 
     test("a gap that the log has with another content ends the work on the fact", async () => {
-        const cut: ProvFact = { type: "turn_interrupted", analysisId: A, threadId: "t-1", turnId: "turn-1", runId: null };
+        const cut: ProvFact = { type: "call_interrupted", analysisId: A, threadId: "t-1", turnId: "turn-1", runId: null, callId: "c-1" };
         const { eventId, scope } = entryOf(cut, actors, keepAllTexts);
         const gap = { origin, analysisId: A, eventId, reason: "interrupted", eventIds: [eventId], scope, orders: [7] };
         (await log.append(A, [(await signStatement(signer, { kind: "gap", predicate: gap }))._unsafeUnwrap()]))._unsafeUnwrap();

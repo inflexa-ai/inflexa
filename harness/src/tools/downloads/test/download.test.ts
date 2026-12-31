@@ -1,9 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 
@@ -12,9 +12,13 @@ import type { Pool } from "pg";
 import { z } from "zod";
 
 import { withSchema } from "../../../__tests__/setup/postgres.js";
+import { asKept, keepingRecorder, keptFacts } from "../../../__tests__/setup/prov-facts.js";
 import type { CuratedDataset } from "../../../downloads/datasets.js";
 import type { CompletedFile, CompletedPlace, ProjectDownloads } from "../../../downloads/port.js";
 import type { NetworkOpts, ResolvedAddress } from "../../../downloads/request.js";
+import type { DownloadSource } from "../../../downloads/source.js";
+import type { ProvFact } from "../../../provenance/event-map.js";
+import { fileOf } from "../../../provenance/file-name.js";
 import type { ActSession, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import type { HostFiles } from "../../../workspace/host-files.js";
 import type { ResolveProjectView } from "../../../workspace/project-view.js";
@@ -971,4 +975,241 @@ test("the cleanup removes only an old partial folder of the tool", async () => {
     serve("ftp.ensembl.org/a.txt", "a");
     await itemOf(urls("https://ftp.ensembl.org/a.txt"));
     expect((await readdir(folder)).sort()).toEqual([".download-notes", "ftp.ensembl.org"]);
+});
+
+describe("the provenance log", () => {
+    const ANALYSIS = "aaaaaaaa-0000-4000-8000-000000000001";
+    const RUN = "11111111-0000-4000-8000-000000000001";
+    const x = "https://ftp.ensembl.org/pub/x.fa.gz";
+    const y = "https://ftp.ensembl.org/pub/y.fa.gz";
+    const chat = makeSession({ scope: { kind: "analysis", analysisId: ANALYSIS, projectId: "p1", threadId: "t-1" } });
+    const step = { ...chat, runFrame: { runId: RUN, stepId: "qc" } };
+    const call = { callId: "c1", model: "test-model", atMs: 7 };
+    const inChat = { analysisId: ANALYSIS, threadId: "t-1", turnId: "turn-1", runId: null, userId: chat.identity.user, ...call };
+    const inStep = { analysisId: ANALYSIS, runId: RUN, stepId: "qc", ...call };
+
+    beforeEach(() => {
+        serve("ftp.ensembl.org/pub/x.fa.gz", "ACGT");
+        serve("ftp.ensembl.org/pub/y.fa.gz", "TT");
+    });
+    afterEach(async () => {
+        await pool.query("DROP TRIGGER IF EXISTS refuse_source ON cortex_downloads");
+        await pool.query("DELETE FROM cortex_prov_events");
+    });
+
+    async function download(source: Source, session: ToolContext["session"] = chat, over: Partial<DownloadToolDeps> = {}): Promise<readonly DownloadedItem[]> {
+        const tool = toolWith({ provRecorder: keepingRecorder(pool), ...over });
+        const ctx: ToolContext = { ...makeToolContext().ctx, invocationId: "c1", session, turn: { turnId: "turn-1", atMs: 7 } };
+        return (await tool.execute(tool.inputSchema.parse({ source, reason: REASON }), ctx))._unsafeUnwrap().downloads;
+    }
+
+    function placed(name: string, size: number, url: string) {
+        const source: DownloadSource = { kind: "url", url };
+        return fileOf({ path: `/project/${ROOT}/downloads/ftp.ensembl.org/pub/${name}` }, { kind: "downloaded", version: "1", size, source });
+    }
+
+    async function sourceRows(): Promise<number> {
+        return (await pool.query("SELECT 1 FROM cortex_downloads")).rows.length;
+    }
+
+    /** The ledger refuses each row, as a fault of the server does. */
+    async function refuseSources(): Promise<void> {
+        await pool.query("CREATE OR REPLACE FUNCTION refuse_source() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no source'; END $$");
+        await pool.query("CREATE TRIGGER refuse_source BEFORE INSERT ON cortex_downloads FOR EACH ROW EXECUTE FUNCTION refuse_source()");
+    }
+
+    /** The name of the gap of the call, from the name of a fact of the same call. */
+    function gapOf(fact: ProvFact): ReturnType<typeof asKept>[number] {
+        const [kept] = asKept([fact]);
+        return { eventId: `${kept?.eventId.split("/download:")[0] ?? ""}/interrupted`, gap: "interrupted", delta: null };
+    }
+
+    test("has one entry for each request, with the person, the model, and the source of each file", async () => {
+        const items = await download(urls(x, y));
+
+        expect(items.map(({ status }) => status)).toEqual(["downloaded", "downloaded"]);
+        const expected: ProvFact[] = [
+            { type: "files_downloaded", ...inChat, request: 0, files: [placed("x.fa.gz", 4, x)] },
+            { type: "files_downloaded", ...inChat, request: 1, files: [placed("y.fa.gz", 2, y)] },
+        ];
+        expect(await keptFacts(pool, ANALYSIS)).toEqual(asKept(expected));
+    });
+
+    test("has an entry for each request that places the same version of one file", async () => {
+        const onePlace: ProjectDownloads["filesComplete"] = (_session, _folder, files) => {
+            hosted.set("downloads/one.fa.gz", Buffer.alloc(4));
+            return okAsync(files.map((): CompletedPlace => ({ kind: "placed", indexRootId: ROOT, path: "downloads/one.fa.gz", version: "1" })));
+        };
+        serve("ftp.ensembl.org/pub/y.fa.gz", "ACGT");
+
+        await download(urls(x, y), chat, { options: { port: portWith({ filesComplete: onePlace }) } });
+
+        const kept = await keptFacts(pool, ANALYSIS);
+        expect(new Set(kept.map(({ eventId }) => eventId)).size).toBe(2);
+        expect([x, y].map((url) => JSON.stringify(kept.map(({ delta }) => delta)).includes(url))).toEqual([true, true]);
+    });
+
+    test.each([
+        ["one of two files", ["b.txt"], 1],
+        ["none of them", ["a.csv", "b.txt"], 0],
+    ])("has each placed file when the host gives a key for %s", async (_name, without, rows) => {
+        const url = "https://ftp.ensembl.org/pub/set.tgz";
+        serve("ftp.ensembl.org/pub/set.tgz", gzipSync(tarOf({ "a.csv": "a,b\n", "b.txt": "bb" })));
+        for (const name of without) keyless.add(`downloads/ftp.ensembl.org/pub/set/${name}`);
+
+        const [item] = await download({ kind: "urls", urls: [url], extract: true });
+
+        expect(item).toMatchObject({ status: "downloaded", files: 2 });
+        expect(await sourceRows()).toBe(rows);
+        const files = [placed("set/a.csv", 4, url), placed("set/b.txt", 2, url)];
+        expect(await keptFacts(pool, ANALYSIS)).toEqual(asKept([{ type: "files_downloaded", ...inChat, request: 0, files }]));
+    });
+
+    test("has more than one entry for a large archive, thus one entry never holds the process for long", async () => {
+        const names = Array.from({ length: 1_001 }, (_, index) => `set/f${String(index)}.txt`);
+        serve("ftp.ensembl.org/pub/set.tgz", gzipSync(tarOf(Object.fromEntries(names.map((name) => [name.slice("set/".length), "x"])))));
+
+        await download({ kind: "urls", urls: ["https://ftp.ensembl.org/pub/set.tgz"], extract: true });
+
+        const texts = (await keptFacts(pool, ANALYSIS)).map(({ delta }) => JSON.stringify(delta));
+        const inEach = texts.map((text) => names.filter((name) => text.includes(name)));
+        expect(inEach.map((some) => some.length)).toEqual([1_000, 1]);
+        expect(new Set(inEach.flat())).toEqual(new Set(names));
+        // The archive has more than 1,000 files, and a machine with other work can take longer than the 5 s of the runner.
+    }, 30_000);
+
+    test("has the scope of the run and the step for a download in a step", async () => {
+        await download(urls(x), step);
+
+        const expected: ProvFact = { type: "files_downloaded", ...inStep, request: 0, files: [placed("x.fa.gz", 4, x)] };
+        expect(await keptFacts(pool, ANALYSIS)).toEqual(asKept([expected]));
+    });
+
+    test.each([
+        ["a chat", chat, inChat],
+        ["a step", step, inStep],
+    ])("has a gap and no entry in %s when the ledger refuses the source", async (_name, session, by) => {
+        await refuseSources();
+
+        const [item] = await download(urls(x), session);
+
+        expect(item).toMatchObject({ status: "failed" });
+        expect(await sourceRows()).toBe(0);
+        const fact: ProvFact = { type: "files_downloaded", ...by, request: 0, files: [placed("x.fa.gz", 4, x)] };
+        expect(await keptFacts(pool, ANALYSIS)).toEqual([gapOf(fact)]);
+    });
+
+    test("has a gap when the host cannot give the keys of the placed files", async () => {
+        const fileKeysOf: HostFiles["fileKeysOf"] = () => errAsync({ type: "read_failed", op: "test.keys", cause: new Error("the host is away") });
+        const readAccess = createReadAccess({ files: { ...hostFiles, fileKeysOf }, resolveProjectView });
+
+        const [item] = await download(urls(x), chat, { readAccess });
+
+        expect(item).toMatchObject({ status: "failed" });
+        const fact: ProvFact = { type: "files_downloaded", ...inChat, request: 0, files: [placed("x.fa.gz", 4, x)] };
+        expect(await keptFacts(pool, ANALYSIS)).toEqual([gapOf(fact)]);
+    });
+
+    const twoFiles: Source = { kind: "urls", urls: ["https://ftp.ensembl.org/pub/set.tgz"], extract: true };
+    const serveTwoFiles = (): void => serve("ftp.ensembl.org/pub/set.tgz", gzipSync(tarOf({ "a.csv": "a", "b.txt": "b" })));
+    /** The first file of a download lands, and then another file takes the place of the second one. `atSecond` gets the path of the second one. */
+    function publishOne(atSecond: (from: string) => Promise<void> = () => Promise.resolve()): typeof publishFile {
+        let moves = 0;
+        return async (from, to) => {
+            moves += 1;
+            if (moves === 1) return publishFile(from, to);
+            await atSecond(from);
+            throw Object.assign(new Error("another file came"), { code: "EEXIST" });
+        };
+    }
+
+    test("has a gap when a file came into the folder and the move of the next one fails", async () => {
+        serveTwoFiles();
+
+        const [item] = await download(twoFiles, chat, { publish: publishOne() });
+
+        expect(item).toMatchObject({ status: "failed" });
+        expect(await tree()).toHaveLength(1);
+        expect(await keptFacts(pool, ANALYSIS)).toMatchObject([{ gap: "interrupted" }]);
+    });
+
+    test("has the gap also when nothing can remove the partial folder", async () => {
+        serveTwoFiles();
+        let locked = "";
+        const publish = publishOne(async (from) => {
+            locked = dirname(from);
+            await chmod(locked, 0o500);
+        });
+
+        try {
+            await expect(download(twoFiles, chat, { publish })).rejects.toThrow();
+        } finally {
+            await chmod(locked, 0o700);
+        }
+
+        expect(await keptFacts(pool, ANALYSIS)).toMatchObject([{ gap: "interrupted" }]);
+    });
+
+    test("has a gap when the host gives no answer for the files in the folder", async () => {
+        const filesComplete: ProjectDownloads["filesComplete"] = () => errAsync({ reason: "the project cannot show them now", suspend: false });
+
+        const [item] = await download(urls(x), chat, { options: { port: portWith({ filesComplete }) } });
+
+        expect(item).toMatchObject({ status: "failed" });
+        expect(await keptFacts(pool, ANALYSIS)).toMatchObject([{ gap: "interrupted" }]);
+    });
+
+    test.each([
+        ["one of its files", 1, ["interrupted", null]],
+        ["none of its files", 0, ["interrupted"]],
+    ])("has a gap when the host gives a place for %s and says nothing of the others", async (_name, answers, gaps) => {
+        serveTwoFiles();
+        const port = portWith();
+        const filesComplete: ProjectDownloads["filesComplete"] = (...args) => port.filesComplete(...args).map((places) => places.slice(0, answers));
+
+        await download(twoFiles, chat, { options: { port: { ...port, filesComplete } } });
+
+        expect(new Set((await keptFacts(pool, ANALYSIS)).map(({ gap }) => gap))).toEqual(new Set(gaps));
+    });
+
+    test("a call with no turn gives the project no file, because the log could not name it", async () => {
+        const tool = toolWith({ provRecorder: keepingRecorder(pool) });
+
+        await expect(tool.execute(tool.inputSchema.parse({ source: urls(x), reason: REASON }), { ...makeToolContext().ctx, session: chat })).rejects.toThrow(
+            "needs the turn of its loop",
+        );
+
+        expect(await tree()).toEqual([]);
+    });
+
+    test("has nothing of a download that stops before its first move", async () => {
+        await mkdir(join(folder, "ftp.ensembl.org/pub"), { recursive: true });
+        await writeFile(join(folder, "ftp.ensembl.org/pub/x.fa.gz"), "another file");
+
+        const [item] = await download(urls(x));
+
+        expect(item).toMatchObject({ status: "failed" });
+        expect(await keptFacts(pool, ANALYSIS)).toEqual([]);
+    });
+
+    test("keeps no source without its entry", async () => {
+        const recorder = keepingRecorder(pool);
+        const recordIn = (): ReturnType<typeof recorder.recordIn> => errAsync({ type: "mutation_failed", op: "test.recordIn", cause: new Error("no entry") });
+
+        const [item] = await download(urls(x), chat, { provRecorder: { ...recorder, recordIn } });
+
+        expect(item).toMatchObject({ status: "failed" });
+        expect(await sourceRows()).toBe(0);
+        expect(await keptFacts(pool, ANALYSIS)).toMatchObject([{ gap: "interrupted" }]);
+    });
+
+    test("has nothing of a download that the project did not take", async () => {
+        const filesComplete: ProjectDownloads["filesComplete"] = (_session, _folder, files) =>
+            okAsync(files.map((): CompletedPlace => ({ kind: "failed", reason: "no room" })));
+
+        const [item] = await download(urls(x), chat, { options: { port: portWith({ filesComplete }) } });
+
+        expect(item).toMatchObject({ status: "failed" });
+        expect(await keptFacts(pool, ANALYSIS)).toEqual([]);
+    });
 });

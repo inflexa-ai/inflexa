@@ -3,20 +3,22 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
 import { zipSync } from "fflate";
-import { okAsync } from "neverthrow";
+import { ok, okAsync, ResultAsync } from "neverthrow";
+import { z } from "zod";
 
 import { computeSha256 } from "../../../lib/fs-helpers.js";
 import type { ActSession, SessionProvenanceEvent } from "../../../provenance/seam.js";
 import { makeSession } from "../../../providers/__fixtures__/session.js";
 import { diskVersionOf } from "../../../workspace/confined-open.js";
-import { createWorkspaceFilesystem } from "../../../workspace/filesystem.js";
+import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../../../workspace/filesystem.js";
 import { conversationSessionDir } from "../../../workspace/paths.js";
 import { makeToolContext } from "../../__fixtures__/tool-context.js";
-import { readToolCallRecord, type Tool, type ToolContext } from "../../define-tool.js";
+import { defineTool, readToolCallRecord, type Tool, type ToolContext } from "../../define-tool.js";
 import { ProvenanceCollector } from "../../../provenance/collector.js";
 import { createWorkspaceReadLineage } from "../../../provenance/workspace-reads.js";
 import { createReadPdfTool, createScriptFileTools, ReadTableOutputSchema } from "../file-tools.js";
@@ -35,6 +37,7 @@ let root: string;
 let events: SessionProvenanceEvent[];
 let sessions: ActSession[];
 let scratch: ScriptScratch;
+let workspaceFs: WorkspaceFilesystem;
 let tools: Map<string, Tool>;
 
 function ctx(invocationId = "call-1"): ToolContext {
@@ -70,10 +73,8 @@ beforeEach(() => {
             },
         },
     });
-    const list = createScriptFileTools({
-        workspaceFs: createWorkspaceFilesystem(diskReads({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot })),
-        scratch,
-    });
+    workspaceFs = createWorkspaceFilesystem(diskReads({ resolveProjectView: () => Promise.resolve(EMPTY_PROJECT_VIEW), resolveWorkspaceRoot }));
+    const list = createScriptFileTools({ workspaceFs, scratch });
     tools = new Map(list.map((t) => [t.id, t]));
 });
 
@@ -485,7 +486,7 @@ describe("the scratch directory", () => {
         });
         const session = ctx().session;
 
-        await syncing.saveScript({ session, invocationId: "call-9", code: "return 1;" });
+        await syncing.saveScript({ ctx: { ...makeToolContext().ctx, session, invocationId: "call-9" }, code: "return 1;" });
         const written = await syncing.writeDerived({ session, invocationId: "call-9", name: "top.csv", content: "gene\nTP53\n" });
 
         expect(written.status).toBe("written");
@@ -496,9 +497,41 @@ describe("the scratch directory", () => {
         expect(Buffer.from(synced[1]?.content ?? []).toString("utf8")).toBe("gene\nTP53\n");
     });
 
+    test("has each derived file before the result of its script, also one that the script did not wait for", async () => {
+        const started = Promise.withResolvers<undefined>();
+        let isNoticed = false;
+        const slow = createScriptScratch({
+            resolveWorkspaceRoot: () => Promise.resolve(root),
+            sessionDir: conversationSessionDir,
+            syncSessionFile: () => {
+                started.resolve(undefined);
+                return ResultAsync.fromSafePromise(
+                    sleep(50).then(() => {
+                        isNoticed = true;
+                    }),
+                );
+            },
+        });
+        const writeDerived = createScriptFileTools({ workspaceFs, scratch: slow }).filter(({ id }) => id === "write_derived");
+        const untilStarted = defineTool({
+            id: "until_started",
+            description: "Wait until the derived file is in its place.",
+            inputSchema: z.object({}),
+            view: "none",
+            describeCall: "none",
+            concurrent: true,
+            execute: () => started.promise.then(() => ok({})),
+        });
+
+        const code = 'void tools.write_derived({ name: "late.csv", content: "a" }); await tools.until_started({}); return 1;';
+        const result = await createRunScriptTool([...writeDerived, untilStarted]).execute({ description: "Derive a file.", code }, ctx());
+
+        expect({ ok: result._unsafeUnwrap().ok, isNoticed }).toEqual({ ok: true, isNoticed: true });
+    });
+
     test("saves a script under the id of its call, and a scope with no thread saves nothing", async () => {
-        const saved = await scratch.saveScript({ session: ctx().session, invocationId: "toolu_01", code: "return 1;" });
-        const none = await scratch.saveScript({ session: makeSession(), invocationId: "toolu_02", code: "return 2;" });
+        const saved = await scratch.saveScript({ ctx: { ...ctx(), invocationId: "toolu_01" }, code: "return 1;" });
+        const none = await scratch.saveScript({ ctx: { ...ctx(), session: makeSession(), invocationId: "toolu_02" }, code: "return 2;" });
 
         expect(saved?.path).toBe(`${conversationSessionDir(THREAD)}/scripts/toolu_01.js`);
         expect(readFileSync(join(root, conversationSessionDir(THREAD), "scripts/toolu_01.js"), "utf8")).toBe("return 1;");

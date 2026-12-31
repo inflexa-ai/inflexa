@@ -1,5 +1,5 @@
 import { singleCatalog } from "../../catalog/owner.js";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,16 +10,27 @@ import { startHostProcess, until, type HostProcess } from "../../__tests__/setup
 import { silentLogger } from "../../__tests__/setup/logger.js";
 import { newDatabase, type OwnDatabase } from "../../__tests__/setup/own-database.js";
 import { getTestPool } from "../../__tests__/setup/postgres.js";
+import { asKept, keptFacts } from "../../__tests__/setup/prov-facts.js";
 import { Pool } from "pg";
 
 import { createInMemoryCatalog } from "../../catalog/memory.js";
 import { conversationDeps, constructionSandbox, constructionWorkflows } from "../__fixtures__/construction-core.js";
+import type { HostChat } from "../__fixtures__/prov-log-host.js";
 import { bootHarness, type BootHarnessDeps } from "../boot.js";
 
+import { putItem } from "../../inbox/items.js";
+import { defaultKindRegistry } from "../../inbox/kinds.js";
 import { tryMutation, withTransaction } from "../../lib/db-result.js";
+import { computeSha256 } from "../../lib/fs-helpers.js";
+import { createThreadStore, type ThreadStore } from "../../memory/thread-store.js";
+import { callKeyOf } from "../../provenance/event-id.js";
+import type { ProvFact } from "../../provenance/event-map.js";
+import { fileOf } from "../../provenance/file-name.js";
+import { recordThreadProject } from "../../state/active-turns.js";
 import { initCortexState } from "../../state/init.js";
 import { upsertAnalysis, upsertPlan } from "../../state/index.js";
 import { insertProvEvents } from "../../state/prov-events.js";
+import { conversationSessionDir } from "../../workspace/paths.js";
 import { EMPTY_PROJECT_VIEW } from "../../workspace/project-view.js";
 import { QUIET_LOOK } from "../../tasks/__fixtures__/look-ports.js";
 
@@ -261,5 +272,172 @@ describe("bootHarness", () => {
             },
             TIMEOUT_MS,
         );
+
+        describe("that runs a chat", () => {
+            let workspace: string;
+            let store: ThreadStore;
+            beforeEach(async () => {
+                workspace = await mkdtemp(join(tmpdir(), "prov-log-host-"));
+                store = createThreadStore(db.pool);
+                (await upsertAnalysis(db.pool, analysisId))._unsafeUnwrap();
+            });
+            afterEach(async () => {
+                await rm(workspace, { recursive: true, force: true });
+            });
+
+            const start = (chat: HostChat, env: Record<string, string> = {}): HostProcess =>
+                startHostProcess(HOST, db.pool, { PROV_ANALYSIS_ID: analysisId, PROV_WORKSPACE: workspace, PROV_CHAT: JSON.stringify(chat), ...env });
+            const writeFile = (path: string, content: string) => ({ tool: "write_file", input: { path, content } });
+            const script = (code: string, background: boolean) => ({ tool: "run_script", input: { description: "Write a file.", code, background } });
+            /** The turns of the person that the host ended, in their order. */
+            const turnsOf = ({ lines }: HostProcess): string[] =>
+                lines().flatMap((line) => (line.startsWith("turn ") && line.endsWith(" done") ? [line.split(" ")[1] ?? ""] : []));
+            const ofChat = async () =>
+                (await keptFacts(db.pool, analysisId)).filter(({ eventId }) => eventId.startsWith("session:") || eventId.startsWith("call:"));
+
+            function written(threadId: string, turnId: string, callId: string, path: string, content: string): ProvFact {
+                const hash = computeSha256(Buffer.from(content));
+                const file = fileOf({ analysisId, path }, { kind: "written", hash, size: content.length, isLast: true });
+                const call = { analysisId, threadId, turnId, runId: null, callId, atMs: 0, userId: "u-42", model: "scripted-model" };
+                return { type: "turn_file_written", ...call, tool: "write_file", file };
+            }
+
+            it(
+                "has the start of a conversation of the host one time, each file of its turns, and its report session (scenario: A conversation of the host)",
+                async () => {
+                    const { thread } = (await store.resolveConversationThread(analysisId, "u-42"))._unsafeUnwrap();
+                    const { threadId, createdAt } = thread;
+                    (await store.createThread({ threadId: "report-1", analysisId, type: "report", userId: "u-42" }))._unsafeUnwrap();
+                    const brief = { title: "QC", objective: "Explain it", audience: ["The lab"], findings: [], exclusions: [], openQuestions: [] };
+
+                    host = start(
+                        [
+                            { threadId, call: writeFile("a.md", "one") },
+                            { threadId, call: script('await tools.write_file({ path: "b.md", content: "two" }); return 1;', false) },
+                            { threadId, call: { tool: "start_report_session", input: brief } },
+                            // The host made this report session before the log, thus nobody knows its model.
+                            { threadId: "report-1" },
+                            { threadId, call: { tool: "start_agent", input: { role: "planner", brief: "Plan it.", request: "Plan it." } } },
+                        ],
+                        { PROV_LOG: "away" },
+                    );
+                    await host.said("booted");
+
+                    const [first = "", second = ""] = turnsOf(host);
+                    expect(turnsOf(host)).toHaveLength(5);
+                    const { rows: planners } = await db.pool.query("SELECT 1 FROM cortex_analysis_threads WHERE thread_type = 'planner'");
+                    expect(planners).toHaveLength(1);
+                    const { threads } = (await store.listThreads({ analysisId, type: "report" }))._unsafeUnwrap();
+                    const report = threads.find((one) => one.threadId !== "report-1");
+                    const started = { type: "session_created", analysisId, userId: "u-42" } as const;
+                    const sessions: ProvFact[] = [
+                        { ...started, threadId, kind: "conversation", atMs: createdAt.getTime() },
+                        {
+                            ...started,
+                            threadId: report?.threadId ?? "",
+                            kind: "report",
+                            parentThreadId: threadId,
+                            by: { model: "scripted-model" },
+                            atMs: report?.createdAt.getTime() ?? 0,
+                        },
+                    ];
+                    const kept = await ofChat();
+                    expect(kept.filter(({ eventId }) => eventId.startsWith("session:"))).toEqual(asKept(sessions));
+                    const files = kept.filter(({ eventId }) => eventId.startsWith("call:"));
+                    const expected = [written(threadId, first, "c1", "a.md", "one"), written(threadId, second, "c1:1", "b.md", "two")];
+                    expect(files.map(({ eventId, gap }) => ({ eventId, gap }))).toEqual(asKept(expected).map(({ eventId, gap }) => ({ eventId, gap })));
+                    for (const { delta } of files) for (const id of ["agent-user-u-42", "scripted-model"]) expect(JSON.stringify(delta)).toContain(id);
+                },
+                TIMEOUT_MS,
+            );
+
+            it(
+                "has the entry of a write in the background, with the turn of the chat (scenario: A write in each place of a chat)",
+                async () => {
+                    const { threadId } = (await store.resolveConversationThread(analysisId, "u-42"))._unsafeUnwrap().thread;
+                    host = start([{ threadId, call: script('await tools.write_file({ path: "b.md", content: "two" }); return 1;', true) }], {
+                        PROV_LOG: "away",
+                    });
+                    await host.said("booted");
+
+                    const files = async () => (await ofChat()).filter(({ eventId }) => eventId.startsWith("call:"));
+                    await until("the entry of the write", async () => (await files()).length > 0);
+                    const [expected] = asKept([written(threadId, turnsOf(host)[0] ?? "", "c1:1", "b.md", "two")]);
+                    expect((await files()).map(({ eventId, gap }) => ({ eventId, gap }))).toEqual([{ eventId: expected?.eventId ?? "", gap: null }]);
+                },
+                TIMEOUT_MS,
+            );
+
+            it(
+                "has a gap for a script that finds its own file from an earlier run (scenario: A script that runs again)",
+                async () => {
+                    const { threadId } = (await store.resolveConversationThread(analysisId, "u-42"))._unsafeUnwrap().thread;
+                    await Bun.write(join(workspace, conversationSessionDir(threadId), "scripts/c1.js"), "return 1;");
+
+                    host = start([{ threadId, call: script("return 1;", false) }], { PROV_LOG: "away" });
+                    await host.said("booted");
+
+                    const calls = (await ofChat()).filter(({ eventId }) => eventId.startsWith("call:"));
+                    const eventId = `call:${callKeyOf({ turnId: turnsOf(host)[0] ?? "", callId: "c1" })}/interrupted`;
+                    expect(calls).toEqual([{ eventId, gap: "interrupted", delta: null }]);
+                },
+                TIMEOUT_MS,
+            );
+
+            it(
+                "has the start of a conversation that only a run wakes",
+                async () => {
+                    const { threadId } = (await store.resolveConversationThread(analysisId, "u-42"))._unsafeUnwrap().thread;
+                    (await recordThreadProject(db.pool, threadId, "p1"))._unsafeUnwrap();
+                    const payload = { callId: "x", shortId: "c-x", tool: "lookup", summary: "ended" };
+                    (await putItem(db.pool, defaultKindRegistry().itemOf("call.done", { threadId, source: "call:x", payload })))._unsafeUnwrap();
+
+                    host = start([]);
+
+                    await until("the start of the conversation", async () => (await ofChat()).length === 1);
+                    expect((await ofChat()).map(({ eventId }) => eventId)).toEqual([`session:${threadId}/created`]);
+                },
+                TIMEOUT_MS,
+            );
+
+            it(
+                "keeps no end of a background write whose recorder stopped, and the next start gives its gap (scenario: The recorder stops before the fact)",
+                async () => {
+                    const { threadId } = (await store.resolveConversationThread(analysisId, "u-42"))._unsafeUnwrap().thread;
+                    const code = 'await tools.write_file({ path: "late.md", content: "x" }); return 1;';
+                    host = start([{ threadId, call: script(code, true) }], { PROV_REFUSED_FACT: "/file:" });
+                    await host.said("booted");
+                    await host.said("refused 1");
+                    host.go();
+                    await host.said("stopped");
+                    const stateOfCall = async (): Promise<unknown[]> =>
+                        (await db.pool.query<{ state: string }>("SELECT state FROM cortex_background_calls")).rows;
+                    expect(await stateOfCall()).toEqual([{ state: "running" }]);
+                    const [turnId = ""] = turnsOf(host);
+                    await host.kill();
+
+                    host = start([]);
+                    await host.said("booted");
+
+                    expect(await stateOfCall()).toEqual([{ state: "interrupted" }]);
+                    const [, ...later] = await ofChat();
+                    expect(later).toEqual([{ eventId: `call:${callKeyOf({ turnId, callId: "c1" })}/interrupted`, gap: "interrupted", delta: null }]);
+                },
+                TIMEOUT_MS,
+            );
+
+            it(
+                "keeps nothing on a host with no log",
+                async () => {
+                    const { threadId } = (await store.resolveConversationThread(analysisId, "u-42"))._unsafeUnwrap().thread;
+                    host = start([{ threadId, call: writeFile("a.md", "one") }], { PROV_LOG: "none" });
+                    await host.said("booted");
+
+                    expect(await readFile(join(workspace, "a.md"), "utf8")).toBe("one");
+                    expect(await ofChat()).toEqual([]);
+                },
+                TIMEOUT_MS,
+            );
+        });
     });
 });

@@ -58,8 +58,7 @@ export function createWriteFileTool(deps: WriteFileDeps): Tool<z.infer<typeof Wr
                 path,
                 content,
                 toolName: "write_file",
-                invocationId: ctx.invocationId,
-                session: ctx.session,
+                ctx,
             });
             if (write.status !== "ok") return ok(write);
             const { record, ...result } = write;

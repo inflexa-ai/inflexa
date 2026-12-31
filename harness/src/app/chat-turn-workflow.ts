@@ -64,8 +64,8 @@ import type { RunAgentTurns } from "../agents/run-agent-turn.js";
 import { createTurnInbox } from "./turn-inbox.js";
 import { chatFrameOfPart, readCallParts } from "../background/call-parts.js";
 import { backgroundOf, type BackgroundItem } from "../background/descriptor.js";
-import { endCall, PROCESS_INCARNATION, promotedChildrenOf, readCall as readCallRow, type CallState } from "../background/call-rows.js";
-import { createBackgroundCalls, runOutside, signalTargetOfCall, type BackgroundCalls } from "../background/promote.js";
+import { endCall, PROCESS_INCARNATION, promotedChildrenOf, readCall as readCallRow, type CallEnd, type CallState } from "../background/call-rows.js";
+import { createBackgroundCalls, keepGapsOf, runOutside, signalTargetOfCall, type BackgroundCalls } from "../background/promote.js";
 import { setSubAgentCalls } from "../loop/sub-agent.js";
 import { clearPausesOfWork } from "../state/paused-work.js";
 import { isWorkflowCancellation } from "../runtime/dbos.js";
@@ -90,6 +90,7 @@ import {
     type TurnTransport,
 } from "./chat-turn.js";
 import { CHAT_STREAM_KEY, createTurnStreamWriter, readChatTurn, type TurnFrame } from "../loop/chat-stream.js";
+import type { ProvFactKeeper } from "../provenance/recorder.js";
 import { credentialGuard, liveAuth, liveIdentity, turnCredentials, withRootTurn, type CredentialFor } from "../loop/turn-credentials.js";
 import { assembleMessages, loadHistoryView, memoryOrgGuard, reauthorizeMemoryCards, sanitizedUserMessage } from "./message-assembly.js";
 import { canonicalTurnReferences, parseStoredTurnReferences, sanitizeTurnReferences } from "./turn-references.js";
@@ -298,6 +299,8 @@ export type ChatTurnWorkflowDeps = RunChatTurnDeps & {
     readonly wakeCapPerHour?: number;
     /** See {@link OnTurnStarted}. Absent: each turn starts. */
     readonly onTurnStarted?: OnTurnStarted;
+    /** Keeps the start of each conversation, and the gap of each background call with no process. Absent on a host with no provenance log. */
+    readonly provRecorder?: Pick<ProvFactKeeper, "record" | "recordIn">;
     /** The wake turns of the run agents. Absent: an item that wakes a run agent thread starts no turn. */
     readonly runAgentTurns?: RunAgentTurns;
 };
@@ -378,6 +381,7 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
         deadlineMs: deps.backgroundDeadlineMs,
         logger: deps.logger,
         wake: (threadId) => wakeThread(threadId),
+        provRecorder: deps.provRecorder,
     });
     setSubAgentCalls(background);
     // A message of the user reaches the turn: the request before its first token starts again, and each running call
@@ -761,7 +765,8 @@ export function registerChatTurns(deps: ChatTurnWorkflowDeps): RegisteredChatTur
                 return { kind: "stopped" };
             }
             // No process holds the call, thus the stop ends its row here.
-            unwrapOrThrow(await endCall(deps.pool, { callId, incarnation: row.incarnation, state: "canceled", reason: "user", item: canceledItem }));
+            const end: CallEnd = { callId, incarnation: row.incarnation, state: "canceled", reason: "user", item: canceledItem };
+            unwrapOrThrow(await endCall(deps.pool, end, keepGapsOf(deps.provRecorder)));
             return { kind: "stopped" };
         },
 
@@ -979,6 +984,15 @@ async function runTurnWorkflow(deps: TurnWorkflowDeps, input: ChatTurnInput, sig
                 throughSeq: endSeq,
             });
             const thread = unwrapOrThrow(await createThreadStore(deps.pool).getThread(input.threadId));
+            // Each turn says the start again, because a host can make a conversation with its own store.
+            if (deps.provRecorder !== undefined && thread?.threadType === "conversation") {
+                const { analysisId, threadId, userId, createdAt } = thread;
+                unwrapOrThrow(
+                    await deps.provRecorder.record([
+                        { type: "session_created", analysisId, threadId, kind: "conversation", userId, atMs: createdAt.getTime() },
+                    ]),
+                );
+            }
             return {
                 endSeq,
                 userMessage: assembled.userMessage,

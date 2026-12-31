@@ -1140,6 +1140,7 @@ async function runSeries(
         emit: opts.emit,
         turnUsage: target.rollups.at(-1) ?? {},
         answeredByOf,
+        turnId: DBOS.workflowID,
         capabilities: active.capabilities,
         // Only the read tool of the agent can read a kept text, thus an agent without it keeps nothing.
         store: agent.tools.some((tool) => tool.id === READ_TOOL_OUTPUT_TOOL_ID) ? opts.toolOutputStore : undefined,

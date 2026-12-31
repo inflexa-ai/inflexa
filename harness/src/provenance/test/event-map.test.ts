@@ -355,16 +355,9 @@ const golden: { readonly [K in ProvFact["type"]]: readonly [Row<K>, ...Row<K>[]]
             eventId: `call:${C}/interrupted`,
             scope: inRun,
         },
-    ],
-    turn_interrupted: [
         {
-            fact: { type: "turn_interrupted", ...inTurn },
-            eventId: `turn:${of('["turn-1"]')}/interrupted`,
-            scope: "chat:t-1",
-        },
-        {
-            fact: { type: "turn_interrupted", ...inTurn, runId: R },
-            eventId: `turn:${of('["turn-1"]')}/interrupted`,
+            fact: { type: "call_interrupted", ...step, callId: "toolu_1" },
+            eventId: `call:${of(`["${R}","qc","toolu_1"]`)}/interrupted`,
             scope: inRun,
         },
     ],
@@ -796,7 +789,7 @@ test("two facts never have one eventId, with each text in each id", () => {
         { type: "script_run", ...turn, reads: [], writes: [], tools: [], ok: true },
         ...texts.flatMap((id): ProvFact[] => [
             { ...golden.session_created[0].fact, threadId: id },
-            { type: "turn_interrupted", ...inTurn, turnId: id },
+            { type: "call_interrupted", ...inTurn, turnId: id, callId: "toolu_1" },
         ]),
     ];
 

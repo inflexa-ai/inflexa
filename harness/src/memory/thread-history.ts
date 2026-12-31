@@ -600,8 +600,8 @@ function touchThread(client: TransactionQuerier, threadId: string, op: string): 
         .map(() => undefined)
         .orElse(() =>
             // Rewind to before the touch so the transaction is usable again
-            // and the write commits. Nothing follows in the chain of a caller,
-            // so COMMIT releases the savepoint on the success path.
+            // and the write commits. The savepoint stays open on each path, and
+            // COMMIT releases it with what a caller writes after the touch.
             tryMutation(`${op}.touchThread.rewind`, () => client.query("ROLLBACK TO SAVEPOINT touch_thread"))
                 .map(() => undefined)
                 .orElse(() => okVoid()),

@@ -50,24 +50,29 @@ import { hasHiddenCharacter, redactSecretForms, redactSecrets, redactSplitSecret
 import { createNoopLogger } from "../../lib/console-logger.js";
 import { unwrapOrThrow } from "../../lib/result.js";
 import { computeSha256File } from "../../lib/fs-helpers.js";
-import type { Connectable } from "../../lib/db-result.js";
+import type { Connectable, TransactionQuerier } from "../../lib/db-result.js";
 import { errnoOf, isAbsent } from "../../lib/fs-result.js";
 import { passGate } from "../../lib/hooks.js";
 import type { Logger } from "../../lib/logger.js";
 import { collapseWhitespace } from "../../lib/text.js";
 import { errorMessageOf } from "../../lib/thrown.js";
+import type { ProvFact } from "../../provenance/event-map.js";
+import { fileOf } from "../../provenance/file-name.js";
+import type { ProvFactKeeper } from "../../provenance/recorder.js";
 import { bindSessionEmit, type ProvenanceSeam } from "../../provenance/seam.js";
+import { callOf, type WritingTool } from "../../provenance/turn-call.js";
 import { projectFileHash } from "../../provenance/types.js";
 import { openBelow, pathThrough } from "../../workspace/confined-open.js";
 import type { Querier } from "../../state/db.js";
 import { findDownloads, writeDownloads, type DownloadRow } from "../../state/downloads.js";
+import { eachPage } from "../../state/file-rows.js";
 import { resolveProjectViewOf, type ResolveProjectView, type ViewSession } from "../../workspace/project-view.js";
 import { toIndexRootFilePath, type ReadAccess } from "../../workspace/read-access.js";
 import type { AskRequest } from "../approval/contract.js";
 import { defineTool, type Tool, type ToolContext, type ToolError } from "../define-tool.js";
 import { archiveKindOf, describeExtractRefusal, extractTarStream, extractZipStream, type ExtractOpts } from "../script/archive.js";
 
-export const DOWNLOAD_TOOL_ID = "download";
+export const DOWNLOAD_TOOL_ID = "download" satisfies WritingTool;
 
 const MAX_URLS = 20;
 const MAX_ARCHIVE_FILES = 50_000;
@@ -162,6 +167,8 @@ export type DownloadToolBase = {
     readonly resolveProjectView: ResolveProjectView;
     readonly readAccess: ReadAccess;
     readonly provenance?: ProvenanceSeam;
+    /** Absent on a host with no provenance log. */
+    readonly provRecorder?: Pick<ProvFactKeeper, "record" | "recordIn">;
     readonly logger?: Logger;
     /** A test gives a local network, a fixed clock, and its own datasets. */
     readonly network?: NetworkOpts;
@@ -451,8 +458,11 @@ export const publishFile = async (from: string, to: string, linkFile: PublishFil
     await unlink(from);
 };
 
+/** If the project can have files of a job that no fact names. */
+type FilesOfJob = { isUnknown: boolean };
+
 /** Move each file of a job to its target. The check before the first move leaves each file out when one has a conflict. */
-async function land(folder: string, files: readonly ArrivedFile[], publish: PublishFile): Promise<Result<void, string>> {
+async function land(folder: string, files: readonly ArrivedFile[], publish: PublishFile, state: FilesOfJob): Promise<Result<void, string>> {
     const realFolder = await realpath(folder);
     const moves: { readonly from: string; readonly to: string; readonly shown: string }[] = [];
     for (const file of files) {
@@ -461,6 +471,8 @@ async function land(folder: string, files: readonly ArrivedFile[], publish: Publ
         if (held.isErr()) return err(held.error);
         if (!held.value) moves.push({ from: file.temp, to, shown: file.target.join("/") });
     }
+    // Also with no move, because an earlier run of the call can have moved each file and kept no fact.
+    state.isUnknown = true;
     for (const { from, to, shown } of moves) {
         await mkdir(dirname(to), { recursive: true });
         // A link can take the place of a folder after a check, thus the file goes through the open folder.
@@ -498,6 +510,7 @@ function heldOnly({ label, requestKey, notes }: Pick<Job, "label" | "requestKey"
 }
 
 export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, DownloadOutput> {
+    const { provRecorder } = deps;
     const { port } = deps.options;
     const network = deps.network ?? DEFAULT_NETWORK_OPTS;
     const now = deps.now ?? Date.now;
@@ -732,8 +745,16 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
         }
     };
 
-    /** Give the files of a job to the host, and record what an agent can read. */
-    const publish = async (job: Job, reason: string, folder: DownloadFolder, arrived: Arrived, ctx: ToolContext): Promise<Result<DownloadedItem, string>> => {
+    /** Give the files of a job to the host, and record what an agent can read. `request` is the position of the job in its call. */
+    const publish = async (
+        job: Job,
+        request: number,
+        reason: string,
+        folder: DownloadFolder,
+        arrived: Arrived,
+        ctx: ToolContext,
+        state: FilesOfJob,
+    ): Promise<Result<DownloadedItem, string>> => {
         const files = arrived.files.map((file) => ({ ...file, path: file.target.join("/") }));
         const gate = await passGate(
             "ProjectDownloads.filesComplete",
@@ -762,8 +783,12 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             ([reason, { count, first }]) =>
                 `no agent can read ${first}${count === 1 ? "" : ` and ${count - 1} more`}, which the download folder holds: ${reason}`,
         );
+        const isAnswered = gate.value.length >= files.length;
         const [head] = placed;
-        if (head === undefined) return err(unread.join("; "));
+        if (head === undefined) {
+            state.isUnknown = !isAnswered;
+            return err(unread.join("; "));
+        }
 
         // The host keeps the path below the folder of the job, thus the rest of the place is the folder.
         const below = arrived.folder === undefined ? "" : `/${head.file.target.slice(arrived.folder.length).join("/")}`;
@@ -780,7 +805,19 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             return [{ fileKey, indexRootId, path, version, sizeBytes, requestKey: job.requestKey, requestPath, requestFiles, source, reason, analysisId }];
         });
         if (rows.length < placed.length) logger.warn("downloaded files have no key, thus no record of their source", { files: placed.length - rows.length });
-        unwrapOrThrow(await writeDownloads(deps.pool, rows));
+        const factOf = (some: typeof placed): ProvFact => ({
+            type: "files_downloaded",
+            ...callOf(ctx),
+            request,
+            files: some.map(({ file: { sizeBytes, source }, indexRootId, path, version }) =>
+                fileOf({ path: toIndexRootFilePath(indexRootId, path) }, { kind: "downloaded", version, size: sizeBytes, source }),
+            ),
+        });
+        // One entry for each page, because the process does nothing else while it makes an entry.
+        const also =
+            provRecorder && ((client: TransactionQuerier) => eachPage(placed, (some) => provRecorder.recordIn(client, [factOf(some)])).map(() => undefined));
+        unwrapOrThrow(await writeDownloads(deps.pool, rows, also));
+        state.isUnknown = !isAnswered;
         const { runId, stepId } = ctx.session.runFrame ?? {};
         emitSession(
             {
@@ -812,6 +849,7 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
 
     const runJob = async (
         job: Job,
+        request: number,
         reason: string,
         folder: DownloadFolder,
         allowance: ByteAllowance,
@@ -822,20 +860,25 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
         if (held !== undefined) return { ...held, source: job.label, notes: job.notes };
         const partial = join(folder.hostPath, `${PARTIAL_PREFIX}${randomUUID()}`);
         livePartials.add(partial);
+        const state: FilesOfJob = { isUnknown: false };
         try {
             await mkdir(partial);
             const failed = (error: string): DownloadedItem => ({ source: job.label, status: "failed", error });
             const arrived = await job.run({ partial, allowance, signal: ctx.signal, progress });
             if (arrived.isErr()) return failed(arrived.error);
-            const landed = await land(folder.hostPath, arrived.value.files, deps.publish ?? publishFile);
+            const landed = await land(folder.hostPath, arrived.value.files, deps.publish ?? publishFile, state);
             if (landed.isErr()) return failed(landed.error);
-            return (await publish(job, reason, folder, arrived.value, ctx)).match((item) => item, failed);
+            return (await publish(job, request, reason, folder, arrived.value, ctx, state)).match((item) => item, failed);
         } catch (cause) {
             if (ctx.signal.aborted) throw cause;
             return { source: job.label, status: "failed", error: errorMessageOf(cause) ?? "the download failed" };
         } finally {
-            await rm(partial, { recursive: true, force: true });
-            livePartials.delete(partial);
+            try {
+                if (state.isUnknown && provRecorder !== undefined) unwrapOrThrow(await provRecorder.record([{ type: "call_interrupted", ...callOf(ctx) }]));
+            } finally {
+                await rm(partial, { recursive: true, force: true });
+                livePartials.delete(partial);
+            }
         }
     };
 
@@ -884,6 +927,8 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             return plan.value.ask;
         },
         execute: async ({ source, reason }, ctx): Promise<Result<DownloadOutput, ToolError>> => {
+            // A call that can have no fact throws here, before the project gets a file.
+            if (provRecorder !== undefined) callOf(ctx);
             const approved = waitingPlans.get(ctx.invocationId);
             waitingPlans.delete(ctx.invocationId);
             const plan = approved === undefined ? await planOf(source, ctx.session, ctx.invocationId, ctx.signal) : ok(approved);
@@ -901,7 +946,7 @@ export function createDownloadTool(deps: DownloadToolDeps): Tool<DownloadInput, 
             for (const [index, job] of jobs.entries()) {
                 const position = jobs.length > 1 ? `, file ${index + 1} of ${jobs.length}` : "";
                 const progress: ReportProgress = (text, force) => report(`${text}${position}`, force);
-                downloads.push(await alone(`${hostPath}\0${job.requestKey}`, () => runJob(job, reason, folder, allowance, ctx, progress)));
+                downloads.push(await alone(`${hostPath}\0${job.requestKey}`, () => runJob(job, index, reason, folder, allowance, ctx, progress)));
             }
             const [only] = downloads;
             // Each URL has its own result, and each other source is one download that fails as a whole.

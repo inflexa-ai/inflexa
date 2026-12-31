@@ -173,6 +173,8 @@ export type ToolContext = {
     readonly invocationId: string;
     /** The model that wrote the call. A call of a script has the model that wrote the script. */
     readonly by: AnsweredBy;
+    /** The workflow of the loop that made the call, and the start of the call. A call of a script has the workflow of the script and its own start. Absent outside a workflow. */
+    readonly turn?: { readonly turnId: string; readonly atMs: number };
     readonly session: AgentSession;
     readonly signal: AbortSignal;
     readonly emit: EmitFn;

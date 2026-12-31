@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { Pool } from "pg";
 
 import { withSchema } from "../../__tests__/setup/postgres.js";
+import { computeSha256 } from "../../lib/fs-helpers.js";
 import type { EditIntent, EditIntentStore } from "../../tools/workspace/edit-file.js";
 import { createEditIntentStore } from "../edit-intents.js";
 import { presentAt } from "../../lib/present.js";
@@ -17,7 +18,7 @@ function intent(overrides: Partial<EditIntent> & Pick<EditIntent, "key">): EditI
             {
                 analysisId: "analysis-a",
                 path: "runs/r1/s1/scripts/run.R",
-                hash: "sha256:after",
+                hash: computeSha256(Buffer.from("after")),
                 size: 14,
                 toolName: "edit_file",
                 invocationId: "toolu_01",
@@ -50,7 +51,7 @@ describe("createEditIntentStore", () => {
                     analysisId: "analysis-a",
                     threadId: "t-1",
                     path: "scripts/run.R",
-                    hash: "sha256:after",
+                    hash: computeSha256(Buffer.from("after")),
                     size: 9,
                     toolName: "edit_file",
                     invocationId: "toolu_02",
