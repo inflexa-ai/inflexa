@@ -169,7 +169,7 @@ export function readToolCallRecord(value: unknown): unknown {
  */
 export type ToolContext = {
     /** Stable identity of this AI SDK tool call. Redelivery preserves it; a new
-     * model-issued call receives a new value. */
+     * model-issued call of the turn receives a new value. A call of another turn or thread can hold the same value. */
     readonly invocationId: string;
     /** The model that wrote the call. A call of a script has the model that wrote the script. */
     readonly by: AnsweredBy;
