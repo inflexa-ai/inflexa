@@ -98,7 +98,7 @@ export function isFolderUnreachable(e: ClientError): boolean {
     return e.type === "http" && folderUnreachable.safeParse(e.body.details).success;
 }
 
-/** `DELETE {A}`: the ordered delete of the analysis. 409 `busy` while work holds the folder, and 409 `conflict` for an export with a damaged signing key. */
+/** `DELETE {A}`: the ordered delete of the analysis. 409 `busy` while work holds the folder, and 409 `conflict` for kept files whose export failed. */
 export function deleteAnalysis(
     analysisId: string,
     query: { workspace: WorkspaceDisposalMode; export: DeleteExportFormat; folder?: "lost" },

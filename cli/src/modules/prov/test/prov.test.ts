@@ -44,12 +44,20 @@ import { provModel, serializeProvenance } from "../document.ts";
 import { updateAnalysisProvenance } from "../../../db/primary_mutation.ts";
 import { createAnalysis } from "../../analysis/analysis.ts";
 import { exportAnalysisProvenance } from "../export.ts";
-import { currentUserActor, initProvenanceRecording, flushProvenanceAsync, resetProvenanceRecorderForTests, resolveAnalysisForProv } from "../prov.ts";
+import {
+    currentUserActor,
+    initProvenanceRecording,
+    flushProvenanceAsync,
+    isProvenanceStored,
+    resetProvenanceRecorderForTests,
+    resolveAnalysisForProv,
+} from "../prov.ts";
 import { getAnalysisIntegrity } from "../../../db/primary_query.ts";
 import { resetSigningForTests, loadOrGenerateKeypair } from "../signing.ts";
 import { verifyAnalysisIntegrity } from "../verify.ts";
 import { present } from "../../../lib/present.ts";
 import { parsedJson } from "../../../test_support/json.ts";
+import { captureLog } from "../../../test_support/log_capture.ts";
 import { countOccurrences, literalWithHoles, WORD, WORD_DASH } from "../../../test_support/text_shapes.ts";
 import {
     appendCommandExecuted,
@@ -744,6 +752,25 @@ describe("provenance recorder (bus → in-memory doc → column)", () => {
 
         resetSigningForTests(null);
         rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    test("a flush that the database refuses keeps the record, and the log has the reason", async () => {
+        const dir = mkdtempSync(join(tmpdir(), "prov-refused-flush-"));
+        resetSigningForTests(join(dir, "prov_key.json"));
+        const conn = freshDb();
+        insertAnchor({ id: "anchor1", createdAt: 1, updatedAt: 1, cachedPath: "/tmp/x", markerWritten: true, lastSeen: 1 })._unsafeUnwrap();
+        insertTestAnalysis(analysis);
+        conn.run("CREATE TRIGGER full BEFORE UPDATE ON analyses BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END");
+        const captured = captureLog();
+
+        Bus.emit("inflexa", { type: "prov.analysis_created", analysisId: "a1", actor: system });
+        await flushProvenanceAsync();
+
+        expect(isProvenanceStored("a1")).toBe(false);
+        await captured.stop();
+        expect(captured.lines.find((line) => line.includes("failed to persist provenance"))).toContain("database or disk is full");
+        resetSigningForTests(null);
+        rmSync(dir, { recursive: true, force: true });
     });
 
     test("scenario: A stored history that does not read stays", async () => {

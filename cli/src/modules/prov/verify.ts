@@ -38,7 +38,7 @@ export async function verifyAnalysisIntegrity(analysisId: string): Promise<Prove
     const integrity = getAnalysisIntegrity(analysisId).match(
         (i) => i,
         (e) => {
-            log.error({ analysisId, err: e.type, cause: e.cause }, "failed to read integrity columns");
+            log.error({ analysisId, type: e.type, err: e.cause }, "failed to read integrity columns");
             return null;
         },
     );

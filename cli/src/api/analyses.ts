@@ -177,8 +177,8 @@ export type DeleteConflict = { reason: "folder_unreachable" };
  *
  * - `none` — no export was asked for, or no workspace folder existed to hold one.
  * - `written` — the document and its attestation are in the kept folder.
- * - `written_unflushed` — written, but the recorder flush before it failed, thus the last activity can be missing.
- * - `failed` — nothing was written. The delete continued. A damaged signing key, an export that the key did not sign, or a folder that did not take the export, does not give it: the delete then refuses with 409 `conflict`.
+ * - `written_unflushed` — written, but the recorder flush before it failed, thus the last activity can be missing. Only for a lost folder whose files go too.
+ * - `failed` — no complete export is on the disk. The delete continued. Only for a lost folder whose files go too: with the files kept, the delete refuses with 409 `conflict`.
  */
 export type DeleteExportOutcome = "none" | "written" | "written_unflushed" | "failed";
 
