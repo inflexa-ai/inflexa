@@ -529,8 +529,11 @@ type ShownView = {
  *
  * With `beside`, the app shows the two views beside each other. `linked` says that the person asked to link their filters.
  * Its absence changes no link: the one that the person made stays, and a new comparison starts with none.
+ *
+ * With `ownTab`, the app opens the view in a new tab, also when another tab shows its file: the same call showed the file
+ * before, thus a change of that tab would take the earlier view away.
  */
-export type LiveView = ShownView & { version: typeof VIEW_VERSION; beside?: ShownView & { linked?: true } };
+export type LiveView = ShownView & { version: typeof VIEW_VERSION; ownTab?: true; beside?: ShownView & { linked?: true } };
 
 /** The kind of the view picks the schema of its update, and a bad update reads as absent. */
 function shownView({ view, update }: { readonly view: FileView; readonly update?: unknown }): ShownView {
@@ -551,9 +554,10 @@ const besideSchema = z
     .catch(undefined);
 
 export const LiveViewSchema: z.ZodType<LiveView> = z
-    .object({ version: z.literal(VIEW_VERSION), view: FileViewSchema, update, beside: besideSchema })
-    .transform(({ version, beside, ...first }): LiveView => {
-        const live = { version, ...shownView(first) };
+    .object({ version: z.literal(VIEW_VERSION), view: FileViewSchema, update, ownTab: z.literal(true).optional().catch(undefined), beside: besideSchema })
+    .transform(({ version, ownTab, beside, ...first }): LiveView => {
+        const live: LiveView = { version, ...shownView(first) };
+        if (ownTab === true) live.ownTab = true;
         if (beside === undefined) return live;
         return { ...live, beside: { ...shownView(beside), linked: beside.linked } };
     });

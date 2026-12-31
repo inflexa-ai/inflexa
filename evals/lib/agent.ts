@@ -12,7 +12,7 @@
  */
 
 import { realpathSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 
 import { err, ok, okAsync } from "neverthrow";
 
@@ -67,7 +67,7 @@ import type { FileView } from "@inflexa-ai/harness/contracts/view.js";
 import { readToolResultImages, withToolCallRecord, withToolResultImages, type Tool, type ToolContext, type ToolResultImage } from "@inflexa-ai/harness/tools/define-tool.js";
 import { calledView, readCalledView, type ViewDeps } from "@inflexa-ai/harness/tools/display/called-view.js";
 import { drawView } from "@inflexa-ai/harness/tools/display/draw-view.js";
-import { A_CARD, personGotOf, type PersonGot } from "@inflexa-ai/harness/tools/display/show.js";
+import { A_CARD, placeViews, type AskedPlace, type PersonGot } from "@inflexa-ai/harness/tools/display/placement.js";
 import { rowsText, tableFileName, type Cell } from "@inflexa-ai/harness/tools/script/file-tools.js";
 import { createDrawView } from "@inflexa-ai/harness/report-render/picture.js";
 import { memoryHost, memoryWorkspace } from "@inflexa-ai/harness/workspace/__fixtures__/read-access.js";
@@ -130,7 +130,7 @@ export type WrittenFiles = ReadonlyMap<string, string>;
 
 const WRITE_TOOLS: readonly string[] = ["write_file", "write_derived", "render_chart"];
 
-export const canonicalPath = (path: string): string => (path.startsWith("/") ? path : `/${ANALYSIS_ID}/${path}`);
+export const canonicalPath = (path: string): string => posix.resolve(`/${ANALYSIS_ID}`, path);
 
 /** What the model reads of the ok value of a tool: the value with no call record. */
 type ResultOf<Factory extends (...args: never[]) => unknown> = ValueOf<ReturnType<Factory>>;
@@ -650,9 +650,8 @@ async function calledViews(toolId: string, input: unknown, drawn: (view: unknown
     const open = await readOpenViews(viewReads, ctx);
     const full: FileView[] = [];
     const results: object[] = [];
-    const got: PersonGot[] = [];
+    const asked: AskedPlace[] = [];
     const pictures: ToolResultImage[] = [];
-    const placed = open?.showsBeside === true && (beside === "apart" || beside === "linked") ? beside : undefined;
     let isGallery = !isLook && beside === undefined && isUnknownArray(views) && views.length > 1;
     for (const named of isUnknownArray(views) ? views.map((one) => parseUnknownRecord(one)?.view) : [view]) {
         const path = String(parseUnknownRecord(named)?.path);
@@ -663,7 +662,7 @@ async function calledViews(toolId: string, input: unknown, drawn: (view: unknown
         if (parseStructureUrl(path) !== null) {
             isGallery = false;
             results.push({ path });
-            got.push(A_CARD);
+            asked.push({ kind: "structure" });
             continue;
         }
         const called = await calledView(parsed.value, { readAccess: viewReads, session: ctx.session, open });
@@ -672,7 +671,7 @@ async function calledViews(toolId: string, input: unknown, drawn: (view: unknown
         if (isLook && whole.kind !== "table" && whole.kind !== "file") return refused(`you did not see ${path}, thus do not say what it shows: only the app draws this file. The person sees it with \`show\``);
         if (isLook && whole.kind === "table" && whole.chart === null) return refused("the view names no chart; give `chart` with its type and its columns");
         isGallery &&= isPlain;
-        got.push(personGotOf({ isFirst: got.length === 0, hasViews: open !== undefined, isOpen, isPlain, isChart: whole.kind === "table" && whole.chart !== null && whole.form !== "table", beside: placed }));
+        asked.push({ kind: "file", path: whole.source.path, isOpen, isPlain, isChart: whole.kind === "table" && whole.chart !== null && whole.form !== "table" });
         full.push(whole);
         if (whole.kind === "table" && whole.chart !== null && written.has(whole.source.path)) {
             const real = await drawView(whole, undefined, { workspaceFs: workspaceOf(written), session: ctx.session, draw: drawTable, signal: ctx.signal });
@@ -688,7 +687,13 @@ async function calledViews(toolId: string, input: unknown, drawn: (view: unknown
             results.push({ path, ...answer.ok });
         } else results.push({ path });
     }
-    const personGot = (index: number): PersonGot => (isGallery ? A_CARD : (got[index] ?? A_CARD));
+    const places = placeViews(asked, {
+        open,
+        beside: beside === "apart" || beside === "linked" ? beside : undefined,
+        messages: ctx.messages ?? [],
+        canonicalOf: canonicalPath,
+    });
+    const personGot = (index: number): PersonGot => (isGallery ? A_CARD : (places[index]?.personGot ?? A_CARD));
     const output = isLook ? { outcome: "looked", ...results[0] } : { shown: true, views: results.map((one, index) => ({ ...one, personGot: personGot(index) })) };
     return withToolCallRecord(pictures.length === 0 ? output : withToolResultImages(output, pictures), { views: full } satisfies CalledViews);
 }

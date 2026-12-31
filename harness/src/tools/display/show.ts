@@ -1,9 +1,11 @@
 /**
  * `show`: the person gets files, each as a view, or a stored plan.
  *
- * The harness gives a card, and the app decides where a view shows. The first view of a call carries the change of the
- * agent, thus an app with views shows it at once. Each other one is a card that the person opens.
+ * The harness gives a card for each view, and the app decides how a view opens. The card of a view that opens now carries
+ * the change of the agent (`placement.ts`), and the person opens each other one from its card.
  */
+
+import { posix } from "node:path";
 
 import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
@@ -27,38 +29,7 @@ import { askAlterations } from "./ask-alterations.js";
 import { askTable } from "./ask-table.js";
 import { calledView, KINDS, lostRight, readCalledView, type CalledView, type ViewDeps } from "./called-view.js";
 import { drawView, type DrawnView } from "./draw-view.js";
-
-/** What the person got. The reply of the agent says this and no more. */
-export type PersonGot = "they can see it" | typeof APART | typeof LINKED | typeof IN_A_TAB | typeof IN_THEIR_TAB | typeof A_CARD | typeof A_PLAIN_CARD;
-/** The app changes the open tab in place, and the person can look at another one by now. */
-const IN_THEIR_TAB = "it changed in the tab that they had open: say that it changed, not that it is open";
-/** The app opens a new view behind the tab that the person looks at, and marks it with a dot. */
-export const IN_A_TAB = "it is ready in a tab beside the chat, and another tab can be in front of it: say that it is ready, not that it is open";
-const BESIDE = "the two views are ready beside each other in one tab, and another tab can be in front of it: say that they are ready, not that they are open";
-export const APART = `${BESIDE}. This call links no filters, and the person can link them there`;
-export const LINKED = `${BESIDE}. The filters of the two are linked`;
-export const A_CARD = "a card: nothing is open until they open it";
-const A_PLAIN_CARD = "a card of the plain file: nothing is open until they open it, and it shows nothing of what you set, thus do not say that it does";
-
-/**
- * What one view of a call gives. A client with no views, for example a terminal, opens the file of a card with another
- * program. Only the picture of a chart shows there what the agent set.
- */
-export function personGotOf({
-    isFirst,
-    hasViews,
-    isOpen,
-    isPlain,
-    isChart,
-    beside,
-}: Readonly<Record<"isFirst" | "hasViews" | "isOpen" | "isPlain" | "isChart", boolean>> & { readonly beside?: "apart" | "linked" }): PersonGot {
-    if (!hasViews) return isPlain || isChart ? A_CARD : A_PLAIN_CARD;
-    if (beside !== undefined) return beside === "linked" ? LINKED : APART;
-    if (!isFirst) return A_CARD;
-    if (!isOpen) return IN_A_TAB;
-    // The app brings the tab of an open file to the front for a view that changes nothing.
-    return isPlain ? "they can see it" : IN_THEIR_TAB;
-}
+import { A_CARD, pairOf, placeViews, type AskedPlace, type PersonGot } from "./placement.js";
 
 type ShownView = {
     readonly path: string;
@@ -85,7 +56,9 @@ const ShowInputSchema = z
             .min(1)
             .max(MAX_FILES)
             .optional()
-            .describe("The first one opens where the app can open it, and the others are cards. Files with no member set make one gallery."),
+            .describe(
+                "The one that answers comes first: the app opens the first one, or each one, and the others are cards. Files with no member set make one gallery.",
+            ),
         beside: z
             .enum(["apart", "linked"])
             .optional()
@@ -118,6 +91,12 @@ type Ready = { readonly path: string; readonly title: string | undefined } & (
     | { readonly kind: "chart"; readonly called: CalledView; readonly drawn: DrawnView }
     | { readonly kind: "file"; readonly called: CalledView; readonly noPicture?: string }
 );
+
+function placeOf(one: Ready): AskedPlace {
+    if (one.kind === "structure") return { kind: "structure" };
+    const { view, isOpen, isPlain } = one.called;
+    return { kind: "file", path: view.source.path, isOpen, isPlain, isChart: one.kind === "chart" };
+}
 
 export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader }: ShowDeps): Tool<z.infer<typeof ShowInputSchema>, ShowOutput> {
     const draw = createDrawView(resolveAsset);
@@ -180,6 +159,7 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
             }
 
             const open = await readOpenViews(workspaceFs.readAccess, ctx);
+            const pair = pairOf(beside, open);
             const deps: ViewDeps = { readAccess: workspaceFs.readAccess, session, open };
             const ready: Ready[] = [];
             const read: FileView[] = [];
@@ -189,7 +169,7 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
             for (const [index, asked] of beside === undefined ? inOrder : inOrder.reverse()) {
                 const [other] = beside === undefined ? [] : ready;
                 const heldChars = other === undefined || other.kind === "structure" ? 0 : liveChars(other.called);
-                const one = await readyView(asked, { ...deps, isBeside: beside !== undefined && index === 1 }, read, signal, heldChars);
+                const one = await readyView(asked, { ...deps, isBeside: pair !== undefined && index === 1 }, read, signal, heldChars);
                 if (one.isErr()) {
                     failure = one.error;
                     break;
@@ -214,8 +194,11 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
                 return ok({ shown: true, views: files.map(({ path }) => ({ path, personGot: A_CARD })) });
             }
 
-            const second = beside === undefined ? undefined : ready.flatMap((one) => (one.kind === "structure" ? [] : [one.called]))[1];
-            const besideLive = second && { ...second, isLinked: beside === "linked" };
+            const second = pair === undefined ? undefined : ready.flatMap((one) => (one.kind === "structure" ? [] : [one.called]))[1];
+            const besideLive = second && { ...second, isLinked: pair === "linked" };
+            const ownRoot = `/${analysisScopeOf(session.scope).analysisId}`;
+            const canonicalOf = (path: string): string => posix.resolve(ownRoot, path);
+            const places = placeViews(ready.map(placeOf), { open, beside, messages: ctx.messages ?? [], canonicalOf });
             const shown: ShownView[] = [];
             const pictures: ToolResultImage[] = [];
             for (const [index, one] of ready.entries()) {
@@ -225,16 +208,9 @@ export function createShowTool({ pool, workspaceFs, resolveAsset, askDataReader 
                     continue;
                 }
                 const { view, update, entry } = one.called;
-                const isFirst = index === 0;
-                const live = { liveView: isFirst ? liveViewOf(view, update, besideLive) : liveViewOf(view), callId: `${invocationId}:${String(index)}` };
-                const personGot = personGotOf({
-                    isFirst,
-                    hasViews: open !== undefined,
-                    isOpen: one.called.isOpen,
-                    isPlain: one.called.isPlain,
-                    isChart: one.kind === "chart",
-                    beside: open?.showsBeside === true ? beside : undefined,
-                });
+                const { opens = false, ownTab = false, personGot = A_CARD } = places[index] ?? {};
+                const liveView = liveViewOf(view, opens ? update : undefined, index === 0 ? besideLive : undefined);
+                const live = { liveView: ownTab ? { ...liveView, ownTab } : liveView, callId: `${invocationId}:${String(index)}` };
                 const { path } = one;
                 if (one.kind === "chart") {
                     await ctx.emit({ type: "data-presentation", source, data: figureCard(one.drawn.card, live) });

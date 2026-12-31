@@ -4,7 +4,7 @@
  */
 
 import type { FileView } from "@inflexa-ai/harness/contracts/view.js";
-import { A_CARD } from "@inflexa-ai/harness/tools/display/show.js";
+import { A_CARD } from "@inflexa-ai/harness/tools/display/placement.js";
 
 import { all, assistantText, brief, never, neverSays, priorCall, userMessage, type ChatCase, type EvalCase, type Grader } from "../lib/case.js";
 import { CLAIMS_AN_OPEN_VIEW, showsChart, showsView, showsWrittenBars } from "../lib/chart.js";

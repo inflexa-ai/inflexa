@@ -14,7 +14,12 @@ import { createWorkspaceFilesystem, type WorkspaceFilesystem } from "../../../wo
 /** A message of a person whose app shows `view`, beside `compare` when it compares two, or no file when `view` is absent. */
 export function messageWith(
     view?: object,
-    { compare, cut = [], showsBeside }: { readonly compare?: object; readonly cut?: readonly string[]; readonly showsBeside?: boolean } = {},
+    {
+        compare,
+        cut = [],
+        showsBeside,
+        newTabs,
+    }: { readonly compare?: object; readonly cut?: readonly string[]; readonly showsBeside?: boolean; readonly newTabs?: number } = {},
 ): ModelMessage[] {
     const active = view && { tab: "t", view, compare: compare && { view: compare } };
     const reference = ViewTurnReferenceSchema.parse({
@@ -23,6 +28,7 @@ export function messageWith(
         active,
         cut,
         showsBeside,
+        newTabs,
         screen: { theme: "light", width: 900, height: 600 },
     });
     return [{ role: "user", content: "Color this by process" }, ...referenceRecords([reference])];

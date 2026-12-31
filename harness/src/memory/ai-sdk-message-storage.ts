@@ -112,6 +112,9 @@ const OPEN_VIEW_CUT_KEY = "openViewIsCut";
 /** The {@link HARNESS_PROVIDER_NAMESPACE} key that says that the app opens two views next to each other. */
 const SHOWS_BESIDE_KEY = "showsBeside";
 
+/** The {@link HARNESS_PROVIDER_NAMESPACE} key that holds the most new tabs that the app opens for one reply. */
+const NEW_TABS_KEY = "newTabs";
+
 const ContextKindSchema = z.enum(CONTEXT_KINDS);
 
 /** The kinds of per-turn context that a chat turn stores after its user message. */
@@ -127,6 +130,7 @@ export type ContextRecordMeta = {
     readonly besideView?: View;
     readonly openViewIsCut?: boolean;
     readonly showsBeside?: boolean;
+    readonly newTabs?: number;
 };
 
 /**
@@ -145,6 +149,7 @@ export function contextRecordMessage(kind: ContextKind, text: string, meta?: Con
     if (meta?.besideView !== undefined) harness[BESIDE_VIEW_KEY] = parseJsonAs(JSON.stringify(meta.besideView), z.json());
     if (meta?.openViewIsCut === true) harness[OPEN_VIEW_CUT_KEY] = true;
     if (meta?.showsBeside === true) harness[SHOWS_BESIDE_KEY] = true;
+    if (meta?.newTabs !== undefined) harness[NEW_TABS_KEY] = meta.newTabs;
     return {
         role: "user",
         content: text,
@@ -166,6 +171,7 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
           readonly besideView?: View;
           readonly openViewIsCut?: boolean;
           readonly showsBeside?: boolean;
+          readonly newTabs?: number;
       }
     | undefined {
     const harness = message.providerOptions?.[HARNESS_PROVIDER_NAMESPACE];
@@ -194,6 +200,7 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
         besideView?: View;
         openViewIsCut?: boolean;
         showsBeside?: boolean;
+        newTabs?: number;
     } = {
         kind: kind.data,
         hash,
@@ -209,6 +216,8 @@ export function contextRecordOf(message: ModelMessage | LanguageModelV4Prompt[nu
     if (besideView.success) record.besideView = besideView.data;
     if (harness?.[OPEN_VIEW_CUT_KEY] === true) record.openViewIsCut = true;
     if (harness?.[SHOWS_BESIDE_KEY] === true) record.showsBeside = true;
+    const newTabs = harness?.[NEW_TABS_KEY];
+    if (typeof newTabs === "number") record.newTabs = newTabs;
     return record;
 }
 

@@ -182,13 +182,23 @@ Another sheet and another image MUST start with no state of the open one, but th
 - **WHEN** the agent shows the file as a heatmap
 - **THEN** the opacity is null, and the text stays large
 
-### Requirement: The first view of a call is the one that the agent shows now
+### Requirement: The app decides which views open, and the card and the words say the same
 
-The live view of the first view of a call MUST hold an `update`: the members that the agent named, and the ones that a named one ends. An `update` with no member shows the file and changes nothing. A live view of each other view MUST have no `update`: the person opens it from its card. The one exception is the second view inside `beside` on the live view of the first card, which holds its own `update`. The harness MUST NOT say in what tab a view opens, because the app decides that.
+An app MUST be able to say with `newTabs` of its view reference how many new tabs it opens at most for the views of one reply. The live view of a view that opens MUST hold an `update`: the members that the agent named, and the ones that a named one ends. An `update` with no member shows the file and changes nothing. A live view with no `update` stays a card, and the person opens it. The second view inside `beside` on the live view of the first card holds its own `update`.
+
+With no `newTabs`, only the first view of a call opens. With `newTabs`, these rules decide:
+
+- A view of a file that is open MUST change its tab, and it takes no new one. This holds also for a file that an earlier call of the reply opened.
+- Each other view MUST take a new tab, until the reply took `newTabs` tabs over each call of `show`. Each view above the limit MUST be a card.
+- A later view of a file that the same call already shows MUST take a new tab. Its live view MUST hold `ownTab`, because a change in place would take the earlier view away.
+- Two views beside each other take one tab. With `apart` they take no new one when a tab already holds one of the two files, and with `linked` only when tabs hold the two files.
+- Each form of the path of a file names the same file.
+
+`personGot` of each view MUST come from the same decision: a tab for a view that opens, and a card for each other one. The harness MUST NOT say which tab is in front, because only the app knows it.
 
 An `update` MUST have the members of the kind of its view, with no default. A member of another kind, a selection, and a selected region MUST NOT be in it. When only the `update` is wrong, a reader MUST read it as absent and keep the view.
 
-Two or more files with no named member and with no chart MUST make one gallery card. When one view of a call cannot show, the call MUST show none, and the reason MUST say so.
+Two or more files with no named member and with no chart MUST make one gallery card, also for an app with `newTabs`. When one view of a call cannot show, the call MUST show none, and the reason MUST say so.
 
 #### Scenario: A question with an answer in the open file
 
@@ -199,6 +209,42 @@ Two or more files with no named member and with no chart MUST make one gallery c
 
 - **WHEN** the agent shows two charts
 - **THEN** the turn emits two cards in their order, and only the first one has an `update`
+
+#### Scenario: A pair with an open file takes no new tab
+
+- **GIVEN** a message with an open file, from an app that says `newTabs` with 1
+- **WHEN** a call shows this file beside another one, and a later call of the reply shows a third file
+- **THEN** the third file opens in a tab
+
+#### Scenario: A linked pair takes a new tab, also when one of its files is open
+
+- **GIVEN** a message with an open file, from an app that says `newTabs` with 1
+- **WHEN** a call shows this file linked to another one, and a later call of the reply shows a third file
+- **THEN** the third view is a card
+
+#### Scenario: A file with another form of its path is the same file
+
+- **GIVEN** a message from an app that says `newTabs` with 1
+- **WHEN** a call shows a file by its relative path, and a later call of the reply shows it by its full path
+- **THEN** the second view changes the tab of the first one, and it is not a card
+
+#### Scenario: Each new view opens in a tab
+
+- **GIVEN** a message from an app that says `newTabs`
+- **WHEN** the agent shows two files with a named member
+- **THEN** each card has an `update`, and the result says for each view that it is ready in a tab
+
+#### Scenario: Two charts of one file in one call
+
+- **GIVEN** a message from an app that says `newTabs`
+- **WHEN** the agent shows two charts of one file in one call
+- **THEN** the second live view holds `ownTab`, and the result says for each view that it is in a tab
+
+#### Scenario: The limit counts each call of one reply
+
+- **GIVEN** a message from an app that says `newTabs` with 3
+- **WHEN** the agent shows two files, then one of them again with another file, then one more file
+- **THEN** the last view is a card, and each other one is in a tab
 
 #### Scenario: Three files
 
@@ -212,7 +258,7 @@ Two or more files with no named member and with no chart MUST make one gallery c
 
 ### Requirement: The agent opens two views beside each other
 
-`show` MUST take `beside` for exactly two views of files, `apart` or `linked`. The two views can be of one file or of two files. The live view of the first card MUST then hold the second view as `beside`, with its own `update`. `linked` MUST be true in it for a call with `linked`, and absent for a call with `apart`. The second view MUST have its card too, thus a client that does not know `beside` shows it as a card. An app says with `showsBeside` of its view reference that it can show two views beside each other. For such an app, the result MUST say that the two views are ready beside each other. For each other app, the result MUST say what it says for a call with no `beside`, because the app shows the first view in a tab and the second one as a card.
+`show` MUST take `beside` for exactly two views of files, `apart` or `linked`. The two views can be of one file or of two files. The live view of the first card MUST then hold the second view as `beside`, with its own `update`. `linked` MUST be true in it for a call with `linked`, and absent for a call with `apart`. The second view MUST have its card too, thus a client that does not know `beside` shows it as a card. An app says with `showsBeside` of its view reference that it can show two views beside each other. For such an app, the result MUST say that the two views are ready beside each other. For each other app, the result MUST say what it says for a call with no `beside`. An app with `newTabs` then opens each view in its own tab, and no live view holds `beside`. An app with no `newTabs` shows the first view in a tab and the second one as a card.
 
 The link of the filters is a decision of the person. The description MUST say that `linked` is only for a person who asked to link the filters. An absent `linked` says nothing about the link: an app keeps the link that the person made, and it starts a new comparison with no link. When the result says that two `apart` views are ready beside each other, it MUST say that the call links no filters. A call with `beside` and another count of views, or with a plan or a structure of AlphaFold DB, MUST be refused. A reader that cannot read `beside` MUST keep the rest of the live view.
 
@@ -224,7 +270,7 @@ The link of the filters is a decision of the person. The description MUST say th
 
 #### Scenario: An app that knows no comparison
 
-- **GIVEN** a message from an app with views that does not say `showsBeside`
+- **GIVEN** a message from an app with views that says neither `showsBeside` nor `newTabs`
 - **WHEN** the agent shows two charts with `apart`
 - **THEN** the result says that the first one is a tab and the second one is a card, and it names no comparison
 
