@@ -234,11 +234,13 @@ describe("a line keeps the text before its first secret, and nothing behind it (
         expect(leaks).toEqual([]);
     });
 
-    test("no two secrets in one line leave a part of one (scenario: Two secrets in one line)", () => {
-        const first = "first8k3";
-        const leaks: string[] = [];
-        for (const one of forms) {
+    // One test for each first secret: all pairs in one test come near the time limit on the machine of the CI.
+    test.each(forms.map((form) => [form.name, form] as const))(
+        "no second secret leaves a part of one behind %s (scenario: Two secrets in one line)",
+        (_name, one) => {
+            const first = "first8k3";
             const start = lineOf({ ...one, end: "" }, (one.values?.[0] ?? TAIL).replaceAll(TAIL, first));
+            const leaks: string[] = [];
             for (const other of forms) {
                 for (const separator of [" ", ";", ",", "&&", "|", "\n"]) {
                     for (const value of new Set([other.values?.[0] ?? TAIL, other.values?.at(-1) ?? TAIL])) {
@@ -248,9 +250,9 @@ describe("a line keeps the text before its first secret, and nothing behind it (
                     }
                 }
             }
-        }
-        expect(leaks).toEqual([]);
-    });
+            expect(leaks).toEqual([]);
+        },
+    );
 });
 
 describe("a command keeps the count of its words, and only the word with a secret loses text (scenario: A secret in one word)", () => {
