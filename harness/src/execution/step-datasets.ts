@@ -14,7 +14,7 @@ export type StepEntry =
     | { readonly kind: "dataset"; readonly path: string; readonly dataset: FolderDatasetKind; readonly members: readonly ArtifactManifestEntry[] };
 
 /** The folder whose subfolders can be datasets. It is none itself, because it holds each output of the step. */
-const OUTPUT_DIR = `${STEP_WORK_DIR}/output`;
+const WORK_PREFIX = `${STEP_WORK_DIR}/`;
 
 const PROBE_READS = 16;
 
@@ -29,8 +29,8 @@ async function firstBytes(stepDir: string, path: string, length: number): Promis
 
 /** The entries of a manifest: its files in their order, then its datasets. Only the metadata of a candidate is read. */
 export async function stepEntries(stepDir: string, manifest: readonly ArtifactManifestEntry[]): Promise<StepEntry[]> {
-    const outputs = manifest.filter((file) => file.path.startsWith(`${OUTPUT_DIR}/`));
-    const { datasets } = await findDatasets({ root: OUTPUT_DIR, files: outputs }, (files, length) =>
+    const outputs = manifest.filter((file) => file.path.startsWith(WORK_PREFIX));
+    const { datasets } = await findDatasets({ root: STEP_WORK_DIR, files: outputs }, (files, length) =>
         allWithConcurrency(
             files.map((file) => () => firstBytes(stepDir, file.target ?? file.path, length)),
             PROBE_READS,

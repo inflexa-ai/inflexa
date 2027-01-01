@@ -52,8 +52,17 @@ describe("the entries of a step", () => {
         ]);
     });
 
-    it("keep a 10x matrix directly in the output directory as files, and a store outside of it", async () => {
-        const files = { ...below("work/output", TENX), ...below("work/logs/x.zarr", { "zarr.json": '{"zarr_format":3}' }) };
+    it("finds a store in any subfolder of the work directory", async () => {
+        const chunks = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`c/${i}`, "x"]));
+        const store = below("work/results/visium.spatialdata.zarr", { "zarr.json": '{"zarr_format":3,"node_type":"group"}', ...chunks });
+        expect(await shown(write({ ...store, "work/results/summary.csv": "a\n" }))).toEqual([
+            "work/results/summary.csv",
+            ["work/results/visium.spatialdata.zarr", "zarr", 6],
+        ]);
+    });
+
+    it("keep a 10x matrix directly in the work directory as files, and a store outside of it", async () => {
+        const files = { ...below("work", TENX), ...below("other/x.zarr", { "zarr.json": '{"zarr_format":3}' }) };
         expect(await shown(write(files))).toEqual(Object.keys(files));
     });
 
