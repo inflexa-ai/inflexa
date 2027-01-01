@@ -459,6 +459,40 @@ describe("a view", () => {
         expect(refusalOf(table({ axes: { x: { min: 2, max: 1 } } }))).toContain("`min` is less than `max`.");
         expect(refusalOf(table({ axes: { x: { min: 2 } } }))).toBe("accepted");
     });
+
+    it("supports optional matrix layer, scale transform, and outlier clipping on cells views without emitting defaults", () => {
+        const plain = JSON.stringify(ViewSchema.parse({ kind: "cells", source }));
+        expect(plain).not.toContain("layer");
+        expect(plain).not.toContain("scaleTransform");
+        expect(plain).not.toContain("clipOutliers");
+
+        const full = ViewSchema.parse({ kind: "cells", source, layer: "layers/counts", scaleTransform: "log1p", clipOutliers: true });
+        expect(full).toMatchObject({ layer: "layers/counts", scaleTransform: "log1p", clipOutliers: true });
+        expect(refusalOf({ kind: "cells", source, scaleTransform: "sqrt" })).toContain("scaleTransform");
+        expect(refusalOf({ kind: "cells", source, layer: "" })).toContain("layer");
+    });
+
+    it("supports optional coordinateSystem and spatial overlay state on image views without emitting defaults", () => {
+        const plain = JSON.stringify(ViewSchema.parse({ kind: "image", source }));
+        expect(plain).not.toContain("coordinateSystem");
+        expect(plain).not.toContain("overlay");
+
+        const overlay = {
+            shown: true,
+            table: "square_008um",
+            color: { by: "genes", genes: ["MS4A1"], average: false },
+            opacity: 0.75,
+            pointSize: 3,
+            style: "outline",
+            shapes: ["spots"],
+            labels: ["cell_masks"],
+            points: ["transcripts"],
+        };
+        const full = ViewSchema.parse({ kind: "image", source, coordinateSystem: "global", overlay });
+        expect(full).toMatchObject({ coordinateSystem: "global", overlay });
+        expect(refusalOf({ kind: "image", source, overlay: { shown: true, opacity: 2 } })).toContain("overlay.opacity");
+        expect(refusalOf({ kind: "image", source, overlay: { shown: true, style: "glow" } })).toContain("overlay.style");
+    });
 });
 
 describe("the test of a lasso", () => {
