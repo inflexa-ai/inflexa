@@ -20,9 +20,10 @@ from data_reader.request import Kind, Read
 
 # The names that R gives to its files.
 _R_NAMES = (".rds", ".rdata", ".rda")
-# A format that is a folder has one of these names for its first file: a slide of 3DHISTECH, and a matrix of 10x.
+# A format that is a folder has one of these names for its first file: a slide of 3DHISTECH, a matrix of 10x, or a Zarr root.
 _SLIDE_NAME = ".mrxs"
 _MATRIX_NAME = re.compile(r"(.*)matrix\.mtx(?:\.gz)?", re.IGNORECASE | re.DOTALL)
+_ZARR_ROOTS = ("zarr.json", ".zgroup", ".zmetadata")
 # The letter between the columns of a text file, by the end of its name.
 DELIMITERS = {"csv": ",", "tsv": "\t", "tab": "\t", "txt": "\t", "maf": "\t"}
 _INDEX_ENDINGS = (".bai", ".csi", ".tbi")
@@ -50,6 +51,11 @@ def is_named_matrix(path: str) -> bool:
     return _MATRIX_NAME.fullmatch(path) is not None
 
 
+def is_named_zarr(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1].casefold()
+    return name in _ZARR_ROOTS
+
+
 def has_index(paths: Sequence[str]) -> bool:
     return len(paths) == 2 and paths[1].casefold().endswith(_INDEX_ENDINGS)
 
@@ -61,7 +67,7 @@ def members(paths: Sequence[str], kind: Kind) -> list[int]:
     if matrix := _MATRIX_NAME.fullmatch(paths[0]):
         # The names of one sample have the same text in front.
         return [at for at in others if paths[at].startswith(matrix[1]) and _TABLE_NAMES.fullmatch(paths[at], len(matrix[1]))]
-    if kind in ("volume", "slice", "facts") or is_named_slide(paths[0]):
+    if kind in ("volume", "slice", "facts") or is_named_slide(paths[0]) or is_named_zarr(paths[0]):
         return list(others)
     return [1] if kind in ("coverage", "variants") and has_index(paths) else []
 
