@@ -105,10 +105,12 @@ export function versionTagOfFiles(files: AskedFiles): string {
     return files.map(({ facts }) => versionTagOf(facts)).join(",");
 }
 
-/** `name` with `_` for each character that the grant contract refuses in a path. The reader uses the name only for its extension. */
-function grantName(name: string): string {
+/** `grantPath` when given, else `basename(name)`, with `_` for each character that the grant contract refuses in a path. */
+function grantName(name: string, grantPath?: string): string {
+    let raw = grantPath === undefined ? basename(name) : grantPath;
+    while (raw.startsWith("/")) raw = raw.slice(1);
     // `toWellFormed` replaces a lone surrogate, which the contract refuses too.
-    return Array.from(basename(name).toWellFormed())
+    return Array.from(raw.toWellFormed())
         .map((char) => {
             const code = char.codePointAt(0) ?? 0;
             return char === "\\" || code < 0x20 || (code >= 0x7f && code <= 0x9f) ? "_" : char;
@@ -295,13 +297,14 @@ export function createDataReader(opts: DataReaderOpts = DEFAULT_DATA_READER_OPTS
             files.set(secret, { handle, versionTag: versionTagOf(facts), name, cancelEnd });
             return secret;
         });
-        // The files of a question end with it, and one question can need more files than this.
-        if (by === "files") await Promise.all([...files.keys()].slice(0, Math.max(0, files.size - MAX_OPEN_FILES)).map((oldest) => closeFile(files, oldest)));
+        // The files of a question end with it, and one multi-file grant (such as a Zarr store) never evicts its own handles.
+        const keepAtLeast = Math.max(MAX_OPEN_FILES, secrets.length);
+        if (by === "files") await Promise.all([...files.keys()].slice(0, Math.max(0, files.size - keepAtLeast)).map((oldest) => closeFile(files, oldest)));
 
         const issued = Math.floor(Date.now() / 1000);
         const ends = issued + opts.grantSeconds;
-        const claimed = opened.map(({ facts, name }, at) => ({
-            path: grantName(name),
+        const claimed = opened.map(({ facts, name, grantPath }, at) => ({
+            path: grantName(name, grantPath),
             url: `${reader.value.storageOrigin}/files/${present(secrets[at], "the secret of a file")}`,
             headers: {},
             size: Number(facts.size),
@@ -351,9 +354,10 @@ export function createDataReader(opts: DataReaderOpts = DEFAULT_DATA_READER_OPTS
         },
 
         async ask([first, ...others], read, signal) {
-            const lent = ({ handle, facts, name }: AskedFile): AskedFile => ({
+            const lent = ({ handle, facts, name, grantPath }: AskedFile): AskedFile => ({
                 facts,
                 name,
+                grantPath,
                 handle: {
                     stat: (options) => handle.stat(options),
                     read: (buffer, offset, length, position) => handle.read(buffer, offset, length, position),

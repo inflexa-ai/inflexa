@@ -228,6 +228,55 @@ describe("the grant", () => {
         return path;
     }
 
+    test("a Zarr store folder grants nested relative paths with root metadata first and detects version changes", async () => {
+        const store = join(folder, "study.zarr");
+        mkdirSync(join(store, "X", "indptr", "c"), { recursive: true });
+        mkdirSync(join(store, "obs", "_index", "c"), { recursive: true });
+        writeFileSync(join(store, "zarr.json"), '{"zarr_format":3}');
+        writeFileSync(join(store, "X", "indptr", "c", "0"), "indptr");
+        writeFileSync(join(store, "obs", "_index", "c", "0"), "cells");
+
+        const app = client(standIn().opts);
+        const first = await app.opened(store);
+        const { files } = claimsOf(first.grant);
+        const texts = await Promise.all(files.map(async (one) => [one.path, await (await fetch(one.url)).text()]));
+        expect(texts).toEqual([
+            ["zarr.json", '{"zarr_format":3}'],
+            ["X/indptr/c/0", "indptr"],
+            ["obs/_index/c/0", "cells"],
+        ]);
+
+        // Changing a nested chunk produces a version conflict.
+        writeFileSync(join(store, "X", "indptr", "c", "0"), "indptr-v2");
+        const conflict = await app.grant({ path: store, versionTag: first.versionTag });
+        expect({ status: conflict.status, error: (await errorBody(conflict)).error }).toEqual({ status: 409, error: "conflict" });
+    });
+
+    test("a Zarr store folder with more than 64 files keeps all of its own handles open and refuses outside symlinks", async () => {
+        const workspace = await workspaceOfAnalysis();
+        const store = join(workspace, "large.zarr");
+        mkdirSync(join(store, "X", "c"), { recursive: true });
+        writeFileSync(join(store, ".zgroup"), '{"zarr_format":2}');
+        for (let at = 0; at < 70; at += 1) writeFileSync(join(store, "X", "c", String(at)), `chunk-${at}`);
+
+        const app = client(standIn().opts);
+        const granted = await app.opened(store);
+        const { files } = claimsOf(granted.grant);
+        expect(files).toHaveLength(71);
+        expect(files[0].path).toBe(".zgroup");
+        // Both first and last handles stay open (no self-eviction at 64).
+        expect((await fetch(files[0].url)).status).toBe(200);
+        expect((await fetch(files[70]?.url ?? "")).status).toBe(200);
+
+        // Replacing a nested member with a symlink outside the project is refused.
+        const outside = join(folder, "secret");
+        writeFileSync(outside, "secret");
+        rmSync(join(store, "X", "c", "0"));
+        symlinkSync(outside, join(store, "X", "c", "0"));
+        const refused = await app.grant({ path: store, analysisId: "a1", within: store });
+        expect({ status: refused.status, error: (await errorBody(refused)).error }).toEqual({ status: 403, error: "forbidden" });
+    });
+
     test("the folder of a 10x matrix gives its three files and no other one (scenario: The folder of a 10x matrix)", async () => {
         const path = writeFolder(join(folder, "matrix"), { ...MATRIX_FILES, "README.md": "secret", "cells.h5ad": "secret" });
         const { files } = claimsOf((await client(standIn().opts).opened(path)).grant);
@@ -481,6 +530,23 @@ describe("a question of an agent", () => {
         expect((await ask(session, questionOf("link.h5ad", version)))._unsafeUnwrapErr()).toEqual({ type: "out_of_scope" });
         expect((await ask(session, questionOf("absent.h5ad", version)))._unsafeUnwrapErr()).toEqual({ type: "not_found" });
         expect(reader.started()).toBe(0);
+    });
+
+    test("askReaderOnDisk preserves nested relative paths for Zarr store agent questions", async () => {
+        const app = client(standIn().opts);
+        const { ask } = await askerOver(app);
+        const store = join(folder, "study.zarr");
+        mkdirSync(join(store, "X", "c"), { recursive: true });
+        writeFileSync(join(store, "zarr.json"), "--root");
+        writeFileSync(join(store, "X", "c", "0"), "--chunk0");
+        const firstPath = "study.zarr/zarr.json";
+        const chunkPath = "study.zarr/X/c/0";
+        const q = questionOf(firstPath, await versionNow(firstPath));
+        const answer = await ask(session, {
+            ...q,
+            files: [q.files[0], { root: { kind: "own" }, path: chunkPath, version: await versionNow(chunkPath), size: 8 }],
+        });
+        expect(answer._unsafeUnwrap()).toEqual({ asked: { kind: "facts" }, bytes: "root", others: [["X/c/0", "chunk0"]] });
     });
 
     test("the reader gets each file of a question in its order (scenario: A question about more files)", async () => {
