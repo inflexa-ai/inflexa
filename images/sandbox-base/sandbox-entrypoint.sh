@@ -29,6 +29,14 @@
 # user): exec sandbox-server directly. A K8s NetworkPolicy confines the pod.
 set -e
 
+# PATH can start with a directory of a mounted environment, and a package of a
+# project puts files there. This script runs as root before the firewall is up,
+# thus each command here comes from the system directories of the image. The
+# server gets the PATH of the container again, and it starts by its absolute
+# path, thus no file of an environment can take its place.
+_workload_path=$PATH
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
 # A malformed id must stop the start: a drop to a wrong user is a silent
 # failure of each later command.
 refuse() {
@@ -132,10 +140,12 @@ if [ "${SANDBOX_EGRESS_FIREWALL:-0}" = "1" ]; then
 
     # Drop to the workload user with an empty capability bounding+inheritable
     # set, so the workload cannot regain CAP_NET_ADMIN and flush the rules above.
-    exec setpriv --reuid="$_uid" --regid="$_gid" "$_groups" \
+    PATH=$_workload_path
+    exec /usr/bin/setpriv --reuid="$_uid" --regid="$_gid" "$_groups" \
         --inh-caps=-all --bounding-set=-all \
-        sandbox-server "$@"
+        /usr/local/bin/sandbox-server "$@"
 fi
 
 seed_caches
-exec sandbox-server "$@"
+PATH=$_workload_path
+exec /usr/local/bin/sandbox-server "$@"
