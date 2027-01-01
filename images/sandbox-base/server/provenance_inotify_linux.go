@@ -13,14 +13,24 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-const maxInotifyWatches = 1000
+const (
+	maxInotifyWatches = 1000
+
+	// The kernel drops events when the queue is full, and the usual limit is
+	// 16384 events. A loop of opens makes about 2000 events in 1 ms, thus a longer
+	// sleep fills the queue. A poll(2) with no sleep keeps the queue empty, but
+	// then each open pays for a wake of the reader.
+	inotifyIdleSleep  = 2 * time.Millisecond
+	inotifyBufferSize = 65536
+)
 
 type linuxInotifyWatcher struct {
-	pt     *ProvenanceTracker
-	fd     int
-	wds    map[int]string // watch descriptor → directory path
-	stopCh chan struct{}
-	wg     sync.WaitGroup
+	pt         *ProvenanceTracker
+	fd         int
+	wds        map[int]string // watch descriptor → directory path
+	overflowed bool
+	stopCh     chan struct{}
+	wg         sync.WaitGroup
 }
 
 func newInotifyWatcher(pt *ProvenanceTracker) inotifyWatcher {
@@ -58,7 +68,7 @@ func (w *linuxInotifyWatcher) start(watchDirs []string) {
 				return filepath.SkipDir
 			}
 			wd, err := unix.InotifyAddWatch(fd, path,
-				unix.IN_OPEN|unix.IN_CREATE|unix.IN_DELETE|unix.IN_MOVED_FROM|unix.IN_MOVED_TO)
+				unix.IN_OPEN|unix.IN_CLOSE_NOWRITE|unix.IN_CREATE|unix.IN_DELETE|unix.IN_MOVED_FROM|unix.IN_MOVED_TO)
 			if err != nil {
 				return nil
 			}
@@ -74,7 +84,7 @@ func (w *linuxInotifyWatcher) start(watchDirs []string) {
 }
 
 func (w *linuxInotifyWatcher) readLoop() {
-	buf := make([]byte, 4096)
+	buf := make([]byte, inotifyBufferSize)
 	for {
 		select {
 		case <-w.stopCh:
@@ -86,7 +96,7 @@ func (w *linuxInotifyWatcher) readLoop() {
 				if err == unix.EAGAIN || err == unix.EWOULDBLOCK {
 					select {
 					case <-w.stopCh:
-					case <-time.After(10 * time.Millisecond):
+					case <-time.After(inotifyIdleSleep):
 					}
 					continue
 				}
@@ -125,6 +135,11 @@ func (w *linuxInotifyWatcher) parseEvents(buf []byte) {
 			break
 		}
 
+		if mask&unix.IN_Q_OVERFLOW != 0 && !w.overflowed {
+			w.overflowed = true
+			log.Printf("[provenance] inotify queue overflow: events are lost, id=%s", w.pt.id)
+		}
+
 		if nameLen > 0 {
 			nameBytes := buf[nameStart:nameEnd]
 			idx := 0
@@ -135,8 +150,11 @@ func (w *linuxInotifyWatcher) parseEvents(buf []byte) {
 
 			if dir, ok := w.wds[wd]; ok {
 				fullPath := filepath.Join(dir, name)
-				op := classifyInotifyMask(mask)
-				w.pt.recordOp(op, fullPath, "inotify")
+				if mask&unix.IN_OPEN != 0 {
+					w.pt.recordOpenEvent(fullPath)
+				} else {
+					w.pt.recordOp(classifyInotifyMask(mask), fullPath, "inotify")
+				}
 			}
 		}
 
@@ -151,7 +169,7 @@ func classifyInotifyMask(mask uint32) string {
 	case mask&unix.IN_CREATE != 0, mask&unix.IN_MOVED_TO != 0:
 		return "write"
 	default:
-		return "read" // IN_OPEN
+		return "read" // IN_CLOSE_NOWRITE: the descriptor was open for a read alone
 	}
 }
 
