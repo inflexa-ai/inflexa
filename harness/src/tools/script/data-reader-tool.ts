@@ -9,7 +9,7 @@ import { err, ok, type Result } from "neverthrow";
 import { z } from "zod";
 
 import type { AgentSession } from "../../auth/types.js";
-import { tenxFilesOf } from "../../input-scan/datasets.js";
+import { tenxFilesOf, zarrFilesOf, ZARR_ROOT_NAMES } from "../../input-scan/datasets.js";
 import { allWithConcurrency, sleep } from "../../lib/async-utils.js";
 import { createSlotQueue } from "../../lib/host-workers.js";
 import { unwrapOrThrow } from "../../lib/result.js";
@@ -227,17 +227,29 @@ type NamedFile = { readonly path: string; readonly file: ReadableFile };
 
 /** The entries of a folder that one call lists. */
 const MAX_FOLDER_ENTRIES = 5_000;
+/** The most files of a Zarr store that one reader grant takes (`GRANT_FILES`). */
+const MAX_ZARR_GRANT_FILES = 1_000;
 
-/** Each file of a folder. */
-export async function filesIn(readAccess: Pick<ReadAccess, "list">, session: AgentSession, folder: string): Promise<Result<NamedFile[], Failure>> {
+/** Each file of a folder, optionally walking nested folders recursively. */
+export async function filesIn(
+    readAccess: Pick<ReadAccess, "list">,
+    session: AgentSession,
+    folder: string,
+    { recursive = false, maxFiles = MAX_FOLDER_ENTRIES }: { readonly recursive?: boolean; readonly maxFiles?: number } = {},
+): Promise<Result<NamedFile[], Failure>> {
     const files: NamedFile[] = [];
     let seen = 0;
     let cursor: string | null = null;
     do {
-        const listed: Awaited<ReturnType<ReadAccess["list"]>> = await readAccess.list(session, folder, { cursor });
+        const listed: Awaited<ReturnType<ReadAccess["list"]>> = await readAccess.list(session, folder, { recursive, cursor });
         const page = unwrapOrThrow(listed);
         if (page.kind !== "ok") return err(page.kind === "not_found" ? refusal(NO_FILE) : { type: page.kind });
-        for (const entry of page.entries) if (entry.type === "file") files.push({ path: entry.name, file: entry.file });
+        for (const entry of page.entries) {
+            if (entry.type === "file") {
+                files.push({ path: entry.name, file: entry.file });
+                if (files.length > maxFiles) return err(refusal("the folder has too many files for one dataset; an analysis run reads it"));
+            }
+        }
         seen += page.entries.length;
         cursor = page.nextCursor;
         if (cursor !== null && seen >= MAX_FOLDER_ENTRIES) return err(refusal("the folder has too many files for one dataset; an analysis run reads it"));
@@ -254,7 +266,7 @@ function oneFile(found: FindOutcome): Result<AskedFiles, Failure> {
         case "out_of_scope":
             return err({ type: "out_of_scope" });
         case "directory":
-            return err(refusal("this is a folder, and the data reader opens one file; an analysis run reads a Zarr store"));
+            return err(refusal("this is a folder, and the data reader opens one file, a 10x matrix folder, or a Zarr store"));
         default: {
             const unhandled: never = found;
             throw new Error(`unhandled outcome: ${JSON.stringify(unhandled)}`);
@@ -267,15 +279,24 @@ export async function findOneFile({ readAccess }: DataReaderToolDeps, session: A
     return oneFile(unwrapOrThrow(await readAccess.find(session, path)));
 }
 
-/** Find the file of rows that is at `path`, or the three files of the 10x matrix in the folder there. */
+/** Find the file of rows that is at `path`, the three files of a 10x matrix folder, or the members of a Zarr store folder. */
 export async function findRows({ readAccess }: DataReaderToolDeps, session: AgentSession, path: string): Promise<Result<AskedFiles, Failure>> {
     const found = unwrapOrThrow(await readAccess.find(session, path));
     if (found.kind !== "directory" || found.target === undefined) return oneFile(found);
-    return (await filesIn(readAccess, session, found.target.canonical)).andThen((files): Result<AskedFiles, Failure> => {
-        const matrix = tenxFilesOf(files);
-        if (matrix === undefined) return oneFile(found);
+    const folder = found.target.canonical;
+    const top = await filesIn(readAccess, session, folder);
+    if (top.isErr()) return err(top.error);
+    const matrix = tenxFilesOf(top.value);
+    if (matrix !== undefined) {
         const [numbers, cells, features] = matrix;
         return ok([numbers.file, cells.file, features.file]);
+    }
+    if (!top.value.some(({ path: name }) => ZARR_ROOT_NAMES.includes(name))) return oneFile(found);
+    return (await filesIn(readAccess, session, folder, { recursive: true, maxFiles: MAX_ZARR_GRANT_FILES })).andThen((all): Result<AskedFiles, Failure> => {
+        const ordered = zarrFilesOf(all);
+        if (ordered === undefined) return oneFile(found);
+        const [root, ...rest] = ordered;
+        return ok([root.file, ...rest.map(({ file }) => file)]);
     });
 }
 

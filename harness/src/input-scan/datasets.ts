@@ -45,6 +45,22 @@ const PROBES_HELD = 256;
 
 const ZARR_METADATA: ReadonlySet<string> = new Set(["zarr.json", ".zgroup", ".zarray"]);
 
+/** Root metadata files that identify a Zarr store folder for the data reader, ordered by precedence. */
+export const ZARR_ROOT_NAMES: readonly string[] = ["zarr.json", ".zgroup", ".zmetadata"];
+
+/**
+ * Orders the files of a Zarr store so its top-level root metadata file comes first, followed by the remaining files sorted by path.
+ * Returns `undefined` when no top-level Zarr root marker (`zarr.json`, `.zgroup`, or `.zmetadata`) is present.
+ */
+export function zarrFilesOf<F extends { readonly path: string }>(files: readonly F[]): readonly [root: F, ...rest: F[]] | undefined {
+    const byPath = new Map(files.map((file) => [file.path, file]));
+    const rootName = ZARR_ROOT_NAMES.find((name) => byPath.has(name));
+    const root = rootName === undefined ? undefined : byPath.get(rootName);
+    if (root === undefined) return undefined;
+    const rest = files.filter((file) => file !== root).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    return [root, ...rest];
+}
+
 const TENX_ROLES: readonly ReadonlySet<string>[] = [
     new Set(["matrix.mtx", "matrix.mtx.gz"]),
     new Set(["barcodes.tsv", "barcodes.tsv.gz"]),
