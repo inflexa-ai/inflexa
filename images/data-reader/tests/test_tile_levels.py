@@ -2,7 +2,9 @@
 
 import io
 import itertools
-import time
+import threading
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import numpy as np
@@ -179,23 +181,43 @@ def test_a_compressed_strip_or_tile_that_is_too_large(file: File, settings: dict
     assert file.facts().refusal == (422, "too-large")
 
 
+@contextmanager
+def parallel_requests(host: Host, need: int) -> Iterator[Callable[[], int]]:
+    """Observe the peak number of concurrent file requests on `host`, waiting briefly for `need` to overlap."""
+    lock, ready, active, peak = threading.Lock(), threading.Event(), 0, 0
+
+    def observe(_: object) -> bool:
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+            if peak >= need:
+                ready.set()
+        ready.wait(0.5)
+        with lock:
+            active -= 1
+        return False
+
+    previous = host.fault
+    host.fault = observe
+    try:
+        yield lambda: peak
+    finally:
+        host.fault = previous
+
+
 def test_the_ranges_of_a_strip_band_come_at_the_same_time(file: File, host: Host) -> None:
     """A 48 MiB uncompressed strip TIFF splits into 6 ranges of 8 MiB that fetch in parallel."""
     data = np.zeros((4_096, 4_096, 3), "u1")
     data[:, :2_048] = 180
     file.write(data, photometric="rgb", rowsperstrip=1)
     assert file.facts().status == 200
-    before, host.delay = len(host.requests), 0.08
-    try:
-        started = time.monotonic()
+    before = len(host.requests)
+    with parallel_requests(host, need=4) as peak:
         answer = file.read([[0, 0]], channels=(), level=3)
-        took = time.monotonic() - started
-    finally:
-        host.delay = 0
     assert answer.status == 200
-    asked = len(host.requests) - before
-    assert asked >= 6
-    assert took < asked * 0.08 / 2
+    assert len(host.requests) - before >= 6
+    assert peak() >= 4
     drawn = np.asarray(Picture.open(io.BytesIO(answer.arrays["0/0"].tobytes())))
     assert drawn[:, :200].mean() > 170 and drawn[:, 300:].mean() < 10
 
@@ -205,15 +227,10 @@ def test_the_tiles_of_a_tiled_tiff_come_at_the_same_time(file: File, host: Host)
     data = np.arange(2_048 * 4_096, dtype="u2").reshape(2_048, 4_096)
     file.write(data, tile=(256, 256), **GRAY)
     assert file.facts().status == 200
-    before, host.delay = len(host.requests), 0.08
-    try:
-        started = time.monotonic()
+    before = len(host.requests)
+    with parallel_requests(host, need=4) as peak:
         answer = file.read([[0, 0], [0, 1], [0, 2], [0, 3]])
-        took = time.monotonic() - started
-    finally:
-        host.delay = 0
     assert answer.status == 200
-    asked = len(host.requests) - before
-    assert asked >= 8
-    assert took < asked * 0.08 / 2
+    assert len(host.requests) - before >= 8
+    assert peak() >= 4
     np.testing.assert_array_equal(answer.arrays["3/0"].reshape(512, 512), data[1_536:2_048, :512])
