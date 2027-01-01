@@ -16,6 +16,12 @@ _NEEDED = {PURPOSE, WIDTH, HEIGHT, COMPRESSION, COLORS, SAMPLES, STRIP_ROWS, PLA
 # The places of the restart marks in the one JPEG picture of a page of Hamamatsu. The library unpacks only the parts that a read needs.
 RESTARTS = 65426
 STRIPS = 273
+STRIP_COUNTS = 279
+TILE_OFFSETS = 324
+TILE_COUNTS = 325
+_NOT_COMPRESSED = 1
+_ONE_PLANE_FOR_EACH_SAMPLE = 2
+_MAX_INDEX_BYTES = 4 * MIB
 _FIRST_BYTES = (b"II*\0", b"MM\0*", b"II+\0", b"MM\0+")
 _MOST_TAGS = 4096
 # Pages can lie over each other, thus a small file can have very many tags. 50,000 pages with 20 tags fit, also in a BigTIFF.
@@ -46,6 +52,7 @@ class Pages:
         self._of_size: dict[tuple[int, int], list[int]] = {}
         # The smaller pages that each page names, and the parts of the file that the library read.
         self._smaller: dict[int, list[int]] = {}
+        self._has_smaller = False
         self._sorted: list[int] = []
         self._read: list[Range] = []
         # The count of the pages that `_sorted` knows, and of the reads that `opened` told.
@@ -63,17 +70,26 @@ class Pages:
         return self._remote.tell()
 
     def read(self, count: int = -1) -> bytes:
+        if not self._next and not self._has_smaller:
+            return self._remote.read(count)
         start = self._remote.tell()
         data = self._remote.read(count)
         end = self._remote.tell()
-        self._read.append((start, end))
+        if self._has_smaller:
+            self._read.append((start, end))
         # The last page has 0 for the place of the next one.
+        moved = False
         while self._next and start <= self._next < end and self._next not in self._entries:
             place = self._next
             self._entries[place], self._next = self._page(place)
             # The library reads this list now too, thus it costs no other request.
-            self._smaller[place] = self._smaller_of(self._entries[place])
-        self._remote.seek(end)
+            smaller = self._smaller_of(self._entries[place])
+            self._smaller[place] = smaller
+            if smaller:
+                self._has_smaller = True
+            moved = True
+        if moved:
+            self._remote.seek(end)
         return data
 
     def _page(self, place: int) -> tuple[bytes, int]:
@@ -159,3 +175,89 @@ class Pages:
         if not found.get(WIDTH) or not found.get(HEIGHT) or found.get(SAMPLES) == 0:
             raise ReadError("unsupported", "layout")
         return found
+
+    def _array_slice(self, entry: tuple[int, int, bytes], start: int, stop: int) -> list[int] | None:
+        """Read indices `[start, stop)` of an integer array tag without loading unrelated entries."""
+        form, length, value = entry
+        if form not in self._forms or start < 0 or stop > length or start >= stop:
+            return None
+        fmt = self._forms[form]
+        item_size = fmt.size
+        need = (stop - start) * item_size
+        if need > _MAX_INDEX_BYTES:
+            return None
+        total = length * item_size
+        if total <= len(value):
+            raw = value[start * item_size : stop * item_size]
+        else:
+            base = self._place.unpack(value)[0]
+            if base + total > self._remote.size:
+                return None
+            pos = self._remote.tell()
+            self._remote.seek(base + start * item_size)
+            raw = self._remote.read(need)
+            self._remote.seek(pos)
+            if len(raw) != need:
+                return None
+        return [number for (number,) in fmt.iter_unpack(raw)]
+
+    def chunk_ranges(self, place: int, x: int, y: int, end_x: int, end_y: int, pixel_bytes: int) -> list[Range]:
+        """Byte ranges in the file for the strips or tiles covering `(x, y, end_x, end_y)` of page `place`."""
+        entries = self._entries.get(place) or self._small.get(place)
+        if entries is None or x >= end_x or y >= end_y:
+            return []
+        tags = self.tags(place)
+        if tags.get(PLANAR) == _ONE_PLANE_FOR_EACH_SAMPLE and tags.get(SAMPLES, 1) > 1:
+            return []
+        arrays: dict[int, tuple[int, int, bytes]] = {}
+        for tag, form, length, value in self._entry.iter_unpack(entries):
+            if tag in (STRIPS, STRIP_COUNTS, TILE_OFFSETS, TILE_COUNTS):
+                if tag in arrays:
+                    return []
+                arrays[tag] = (form, length, value)
+        if TILE_WIDTH in tags and TILE_HEIGHT in tags:
+            tw, th = tags[TILE_WIDTH], tags[TILE_HEIGHT]
+            off_entry, cnt_entry = arrays.get(TILE_OFFSETS), arrays.get(TILE_COUNTS)
+            if tw <= 0 or th <= 0 or off_entry is None or cnt_entry is None:
+                return []
+            tiles_x = -(-tags[WIDTH] // tw)
+            tx0, tx1 = x // tw, (end_x - 1) // tw
+            ty0, ty1 = y // th, (end_y - 1) // th
+            ranges: list[Range] = []
+            for ty in range(ty0, ty1 + 1):
+                first = ty * tiles_x + tx0
+                stop = ty * tiles_x + tx1 + 1
+                offs = self._array_slice(off_entry, first, stop)
+                cnts = self._array_slice(cnt_entry, first, stop)
+                if offs is None or cnts is None:
+                    return []
+                for off, cnt in zip(offs, cnts, strict=True):
+                    if cnt <= 0 or off < 0 or off + cnt > self._remote.size:
+                        return []
+                    ranges.append((off, off + cnt))
+            return ranges
+        off_entry, cnt_entry = arrays.get(STRIPS), arrays.get(STRIP_COUNTS)
+        if off_entry is None or cnt_entry is None:
+            return []
+        height = tags[HEIGHT]
+        rps = tags.get(STRIP_ROWS) or height
+        first, last = y // rps, (end_y - 1) // rps
+        offs = self._array_slice(off_entry, first, last + 1)
+        cnts = self._array_slice(cnt_entry, first, last + 1)
+        if offs is None or cnts is None:
+            return []
+        uncompressed = tags.get(COMPRESSION, _NOT_COMPRESSED) == _NOT_COMPRESSED
+        row_stride = tags[WIDTH] * pixel_bytes
+        ranges = []
+        for idx, (off, cnt) in enumerate(zip(offs, cnts, strict=True), start=first):
+            if cnt <= 0 or off < 0 or off + cnt > self._remote.size:
+                return []
+            strip_start = idx * rps
+            strip_rows = min(rps, height - strip_start)
+            if uncompressed and cnt == strip_rows * row_stride:
+                r0 = max(y, strip_start) - strip_start
+                r1 = min(end_y, strip_start + strip_rows) - strip_start
+                ranges.append((off + r0 * row_stride, off + r1 * row_stride))
+            else:
+                ranges.append((off, off + cnt))
+        return ranges

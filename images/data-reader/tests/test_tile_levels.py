@@ -2,12 +2,14 @@
 
 import io
 import itertools
+import time
 from typing import Any
 
 import numpy as np
 import pytest
 from PIL import Image as Picture
 
+from tests.host import Host
 from tests.image_file import GRAY, Array, File, picture
 from tests.test_hostile_images import tiff
 
@@ -175,3 +177,43 @@ def test_tiles_that_are_far_apart(file: File) -> None:
 def test_a_compressed_strip_or_tile_that_is_too_large(file: File, settings: dict[str, Any]) -> None:
     file.write(np.zeros((12_000, 6_000), "u2"), compression="deflate", **settings, **GRAY)
     assert file.facts().refusal == (422, "too-large")
+
+
+def test_the_ranges_of_a_strip_band_come_at_the_same_time(file: File, host: Host) -> None:
+    """A 48 MiB uncompressed strip TIFF splits into 6 ranges of 8 MiB that fetch in parallel."""
+    data = np.zeros((4_096, 4_096, 3), "u1")
+    data[:, :2_048] = 180
+    file.write(data, photometric="rgb", rowsperstrip=1)
+    assert file.facts().status == 200
+    before, host.delay = len(host.requests), 0.08
+    try:
+        started = time.monotonic()
+        answer = file.read([[0, 0]], channels=(), level=3)
+        took = time.monotonic() - started
+    finally:
+        host.delay = 0
+    assert answer.status == 200
+    asked = len(host.requests) - before
+    assert asked >= 6
+    assert took < asked * 0.08 / 2
+    drawn = np.asarray(Picture.open(io.BytesIO(answer.arrays["0/0"].tobytes())))
+    assert drawn[:, :200].mean() > 170 and drawn[:, 300:].mean() < 10
+
+
+def test_the_tiles_of_a_tiled_tiff_come_at_the_same_time(file: File, host: Host) -> None:
+    """Scattered rows of TIFF tiles fetch in one parallel plan instead of one wait per row."""
+    data = np.arange(2_048 * 4_096, dtype="u2").reshape(2_048, 4_096)
+    file.write(data, tile=(256, 256), **GRAY)
+    assert file.facts().status == 200
+    before, host.delay = len(host.requests), 0.08
+    try:
+        started = time.monotonic()
+        answer = file.read([[0, 0], [0, 1], [0, 2], [0, 3]])
+        took = time.monotonic() - started
+    finally:
+        host.delay = 0
+    assert answer.status == 200
+    asked = len(host.requests) - before
+    assert asked >= 8
+    assert took < asked * 0.08 / 2
+    np.testing.assert_array_equal(answer.arrays["3/0"].reshape(512, 512), data[1_536:2_048, :512])

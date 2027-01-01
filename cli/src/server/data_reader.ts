@@ -27,6 +27,9 @@ const FILE_GRACE_SECONDS = 5;
 /** The most files that are open for the grants of the pages. */
 const MAX_OPEN_FILES = 64;
 
+/** Chunk size for the internal listener that streams byte ranges to the reader container (up to 8 MiB per range). */
+const READER_FILE_ROUTE_OPTS = { ...DEFAULT_FILE_ROUTE_OPTS, chunkBytes: 1024 * 1024 };
+
 /** A page asks again each second. A browser lets the timers of a hidden page run one time each minute, thus a shorter limit would end a download that a hidden page waits for. */
 const DOWNLOAD_IDLE_MS = 90_000;
 
@@ -158,7 +161,7 @@ async function openFileListener(): Promise<FileListener> {
             read: (buffer, offset, length, position) => file.handle.read(buffer, offset, length, position),
             close: () => Promise.resolve(),
         };
-        return serveHandle(c, DEFAULT_FILE_ROUTE_OPTS, shared, file.name, { download: false, headers: {}, notAFile: () => c.body(null, 404) });
+        return serveHandle(c, READER_FILE_ROUTE_OPTS, shared, file.name, { download: false, headers: {}, notAFile: () => c.body(null, 404) });
     });
     const server = Bun.serve({ hostname: LOOPBACK_HOST, port: 0, fetch: app.fetch });
 
