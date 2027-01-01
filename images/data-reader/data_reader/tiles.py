@@ -4,6 +4,7 @@ memory is short. Thus each bound comes before the call."""
 import io
 import json
 import re
+from collections import Counter
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import replace
 from functools import partial
@@ -15,11 +16,11 @@ from PIL import Image as Picture
 
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Array
-from data_reader.limits import ANSWER_BYTES, BAND_BYTES, GIB, PLANE_BYTES, STORAGE_WAITS, STRIP_BYTES, TILE, WHOLE_PLANE_BYTES
+from data_reader.limits import ANSWER_BYTES, BAND_BYTES, GIB, KIB, PLANE_BYTES, STORAGE_WAITS, STRIP_BYTES, TILE, WHOLE_PLANE_BYTES
 from data_reader.measure import measure
 from data_reader.microscopes import CZI, GEL, LIF, ND2, OneSegment, frames_of, vendor_of
 from data_reader.picture import picture
-from data_reader.remote import Range, Remote
+from data_reader.remote import Range, Remote, joined
 from data_reader.report import Report
 from data_reader.request import InImage, InPicture, Read
 from data_reader.shape import Box
@@ -75,6 +76,8 @@ _PHOTO_PURPOSE = 8
 # What the header of an answer takes for a tile and for an array, at most.
 _TOLD_BYTES = 100
 _SUM_NUMBERS = 1 << 20
+# OpenReadout reads through a 64 KiB aligned buffer; align planned ranges so band edges never miss the plan.
+_READER_PAGE = 64 * KIB
 
 
 class Level(NamedTuple):
@@ -124,6 +127,7 @@ def is_image(first: bytes) -> bool:
 class Images:
     def __init__(self, remote: Remote, report: Report, files: Sequence[tuple[str, Range]] = ()) -> None:
         """`files` has the files of a slide in a folder. Each other image is one file."""
+        self._remote = remote
         self._report = report
         remote.waits = STORAGE_WAITS
         remote.seek(0)
@@ -441,7 +445,16 @@ class Images:
         cover = Box(min(left), min(top), max(right), max(bottom))
         is_near = cover.area <= 2 * sum(box.area for box in set(boxes)) and cover.area * image.pixel_bytes <= BAND_BYTES
         if not is_near and image.layout != "planes":
-            yield from (self._pixels(image, read, channel, box) for box in boxes)
+            counts = Counter(boxes)
+            kept: dict[Box, Array] = {}
+            for box in boxes:
+                if box in kept:
+                    yield kept[box]
+                    continue
+                tile = self._pixels(image, read, channel, box)
+                if counts[box] > 1:
+                    kept[box] = tile
+                yield tile
             return
         pixels = self._pixels(image, read, channel, cover)
         parts = [pixels[box.y - cover.y : box.end_y - cover.y, box.x - cover.x : box.end_x - cover.x].copy() for box in boxes]
@@ -449,14 +462,49 @@ class Images:
         del pixels
         yield from parts
 
+    def _plan_tiff(self, image: Image, read: Read, level: int, channel: int, box: Box) -> bool:
+        """Prefetch the strip or tile byte ranges of a known TIFF page in parallel when they fit in one band."""
+        if not self._tiff or channel != 0 or read.plane != 0 or read.time != 0:
+            return False
+        page_at = image.places[level]
+        pages = self._level_pages.get(image.at, ())
+        if page_at >= len(pages):
+            return False
+        place = pages[page_at]
+        tags = self._tiff.tags(place)
+        if (tags[WIDTH], tags[HEIGHT]) != image.stored[level] or self._is_in_parts(tags):
+            return False
+        ranges = self._tiff.chunk_ranges(place, box.x, box.y, box.end_x, box.end_y, image.pixel_bytes)
+        if not ranges:
+            return False
+        size = self._remote.size
+        # Merge adjacent strips/tiles before aligning outer endpoints to OpenReadout's 64 KiB buffer page.
+        merged: list[Range] = []
+        for start, end in sorted(ranges):
+            if merged and start - merged[-1][1] <= _READER_PAGE:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            else:
+                merged.append((start, end))
+        aligned = [(start & ~(_READER_PAGE - 1), min(size, -(-end // _READER_PAGE) * _READER_PAGE)) for start, end in merged]
+        wanted = joined(aligned)
+        if sum(end - start for start, end in wanted) > BAND_BYTES + 2 * _READER_PAGE:
+            return False
+        self._remote.plan(wanted)
+        return True
+
     def _pixels(self, image: Image, read: Read, channel: int, box: Box) -> Array:
         """The pixels of a box of a level, as rows, columns, and samples."""
 
         def stored(level: int, box: Box) -> Array:
             region = (box.x, box.y, box.end_x - box.x, box.end_y - box.y)
-            pixels: Array = self._file.read_plane(
-                image=image.at, c=channel, z=read.plane, t=read.time, level=image.places[level], region=region
-            )
+            planned = self._plan_tiff(image, read, level, channel, box)
+            try:
+                pixels: Array = self._file.read_plane(
+                    image=image.at, c=channel, z=read.plane, t=read.time, level=image.places[level], region=region
+                )
+            finally:
+                if planned:
+                    self._remote.plan(())
             if self._tiff and level:
                 # Each plane can have its own page for a level, and only now the reader can know it. No pixel of a photo goes out.
                 self._opened += [self._tiff.tags(page) for page in self._tiff.opened()]
@@ -475,20 +523,29 @@ class Images:
         # The sums of a very wide row come in pieces of this width, because they take up to 8 times its memory.
         piece = max(1, _SUM_NUMBERS // (scale * image.samples)) * scale
         widths = np.diff(columns, append=end_x - x)[:, None]
+        # Keep each strip-TIFF band within BAND_BYTES of full-width rows so parallel range prefetch covers the whole band.
+        row_width = image.stored[last].width if image.layout == "strips" else end_x - x
         # One row of squares of a wide image can be larger than a band. Its squares then come in parts. The scale is a power of 2.
-        rows = BAND_BYTES // ((end_x - x) * image.pixel_bytes)
+        rows = BAND_BYTES // (row_width * image.pixel_bytes)
         part = min(scale, 1 << (rows.bit_length() - 1))
         # Each call for a whole plane reads all of it, thus there is one band.
         rows = box.area * scale * scale if image.layout == "planes" else rows // part * part
         squares: list[Array] = []
+        # Exact uint16 vertical sums for 8-bit images when `part` rows cannot overflow (256 * 255 = 65,280 <= 65,535).
+        use_u16 = dtype == np.uint8 and part <= 256
+        row_dtype: Any = np.uint16 if use_u16 else "f8"
+        sum_dtype: Any = np.uint64 if use_u16 else "f8"
         # The sums of one row of squares. The sums of all of them can need 8 times the memory of the answer.
-        sums, height = np.zeros((len(columns), image.samples)), 0
+        sums, height = np.zeros((len(columns), image.samples), dtype=sum_dtype), 0
+        cut_len = min(piece, end_x - x)
+        cuts = np.arange(0, cut_len, scale)
         for top in range(y, end_y, rows):
             pixels = stored(last, Box(x, top, end_x, min(top + rows, end_y)))
             for at in range(0, len(pixels), part):
                 for left in range(0, end_x - x, piece):
-                    summed = pixels[at : at + part, left : left + piece].sum(axis=0, dtype="f8")
-                    sums[left // scale : (left + piece) // scale] += np.add.reduceat(summed, np.arange(0, len(summed), scale), axis=0)
+                    summed = pixels[at : at + part, left : left + piece].sum(axis=0, dtype=row_dtype)
+                    row_cuts = cuts if len(summed) == cut_len else np.arange(0, len(summed), scale)
+                    sums[left // scale : (left + piece) // scale] += np.add.reduceat(summed, row_cuts, axis=0, dtype=sum_dtype)
                 height += min(part, len(pixels) - at)
                 if height == scale or top + at + part >= end_y:
                     means = sums / (height * widths)

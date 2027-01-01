@@ -76,14 +76,26 @@ class Remote:
         self._position = 0
         self._fetched = 0
         self._planned: list[tuple[int, int, bytes]] = []
+        self._plan_starts: list[int] = []
         self._blocks: dict[int, bytes] = {}
         self._ahead = 1
         self._nodes: dict[int, bytes] = {}
 
+    def _planned_covers(self, ranges: Sequence[Range]) -> bool:
+        for start, end in ranges:
+            entry = self._planned_at(start)
+            if entry is None or end > entry[1]:
+                return False
+        return True
+
     def plan(self, ranges: Iterable[Range]) -> None:
-        self._planned = []
         wanted = joined(ranges, self.files)
+        if wanted and self._planned_covers(wanted):
+            return
+        self._planned = []
+        self._plan_starts = []
         self._planned = [(start, end, data) for (start, end), data in zip(wanted, self._fetch(wanted), strict=True)]
+        self._plan_starts = [start for start, _, _ in self._planned]
 
     def _fetch(self, ranges: Sequence[Range]) -> list[bytes]:
         if not ranges:
@@ -145,14 +157,21 @@ class Remote:
             self._bring_children(bytes(view))
         return done
 
+    def _planned_at(self, position: int) -> tuple[int, int, bytes] | None:
+        at = bisect_right(self._plan_starts, position) - 1
+        if at >= 0:
+            entry = self._planned[at]
+            if position < entry[1]:
+                return entry
+        return None
+
     def _read(self, view: memoryview) -> int:
         end = min(self._position + len(view), self.size)
         done = 0
         while self._position < end:
-            for start, stop, data in self._planned:
-                if start <= self._position < stop:
-                    piece = memoryview(data)[self._position - start : end - start]
-                    break
+            if (entry := self._planned_at(self._position)) is not None:
+                start, _, data = entry
+                piece = memoryview(data)[self._position - start : end - start]
             else:
                 number, offset = divmod(self._position, BLOCK)
                 piece = memoryview(self._block(number))[offset : offset + end - self._position]
@@ -162,7 +181,22 @@ class Remote:
         return done
 
     def read(self, count: int = -1) -> bytes:
-        data = bytearray(max(0, self.size - self._position) if count < 0 else count)
+        pos = self._position
+        if not self.has_nodes and 0 <= pos < self.size:
+            end = self.size if count < 0 else min(pos + count, self.size)
+            if end <= pos:
+                return b""
+            if (entry := self._planned_at(pos)) is not None and end <= entry[1]:
+                self._position = end
+                return entry[2][pos - entry[0] : end - entry[0]]
+            if not self._planned:
+                number, offset = divmod(pos, BLOCK)
+                if offset + (end - pos) <= BLOCK:
+                    block = self._block(number)
+                    take = min(len(block) - offset, end - pos)
+                    self._position = pos + take
+                    return block[offset : offset + take]
+        data = bytearray(max(0, self.size - pos) if count < 0 else count)
         return bytes(data[: self.readinto(memoryview(data))])
 
     def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
