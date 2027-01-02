@@ -229,7 +229,7 @@ const cellColor = z.discriminatedUnion("by", [
         .strictObject({
             by: z.literal("genes"),
             genes: z.array(nonEmpty).min(1).max(MAX_SCORE_GENES),
-            average: z.boolean().default(false).describe("One color for the standardized gene score across the genes, not one color per gene."),
+            average: z.boolean().default(false).describe("One color for the gene z-score, not one per gene."),
         })
         .refine(({ genes, average }) => average || genes.length <= MAX_EACH_GENES, {
             message: `More than ${String(MAX_EACH_GENES)} genes require \`average: true\` (gene score).`,
