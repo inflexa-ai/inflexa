@@ -418,7 +418,7 @@ async function drawCells(
     const first = groups.find((name) => saysWhatCellsAre(name)) ?? groups[0];
     const color = view.color ?? (first === undefined ? null : { by: "column" as const, column: first });
     if (color?.by === "genes" && color.genes.length > 1 && !color.average)
-        return err(refusal("the picture has one gene, or the mean of the genes with `average`; look at each gene on its own"));
+        return err(refusal("the picture has one gene, or the standardized gene score with `average`; look at each gene on its own"));
     const isColumn = (name: string): boolean => name === facts.index || known.some((column) => column.name === name);
     // A color of genes is never the column of that name.
     const genes = new Map(color?.by === "genes" ? color.genes.map((name) => [isColumn(name) ? freeName(`${name} (gene)`) : name, name]) : []);
@@ -466,8 +466,8 @@ async function drawCells(
         table.set(colorName, new Array<Cell>(header.shown).fill(ALL_CELLS));
     } else if (colorNames.length === 1 && colorNames[0] !== undefined) colorName = drawnName(colorNames[0]);
     else {
-        colorName = freeName(`mean of ${colorNames.join(", ")}`);
-        table.set(colorName, meanOf(colorNames.map((name) => table.get(name) ?? [])));
+        colorName = freeName(`score of ${colorNames.join(", ")}`);
+        table.set(colorName, geneScoreOf(colorNames.map((name) => table.get(name) ?? [])));
     }
     const isGroups = color === null || (table.get(colorName) ?? []).some((value) => typeof value === "string");
 
@@ -507,10 +507,38 @@ async function drawCells(
         .mapErr(({ reason }) => refusal(reason));
 }
 
-function meanOf(columns: readonly (readonly Cell[])[]): Cell[] {
-    return (columns[0] ?? []).map((_cell, at) => {
-        const held = columns.map((values) => values[at]).filter((value) => typeof value === "number");
-        return held.length === 0 ? null : held.reduce((sum, value) => sum + value, 0) / held.length;
+/** Standardized gene signature score: z-score each gene across cells, then average across genes. */
+function geneScoreOf(columns: readonly (readonly Cell[])[]): Cell[] {
+    const count = columns[0]?.length ?? 0;
+    const standardized = columns.map((values) => {
+        let sum = 0;
+        let finite = 0;
+        for (const value of values) {
+            if (typeof value === "number" && Number.isFinite(value)) {
+                sum += value;
+                finite += 1;
+            }
+        }
+        if (finite === 0) return values.map(() => null);
+        const mean = sum / finite;
+        let sq = 0;
+        for (const value of values) {
+            if (typeof value === "number" && Number.isFinite(value)) sq += (value - mean) ** 2;
+        }
+        const std = Math.sqrt(sq / finite);
+        return values.map((value) => (typeof value === "number" && Number.isFinite(value) ? (std > 0 ? (value - mean) / std : 0) : null));
+    });
+    return Array.from({ length: count }, (_, at) => {
+        let sum = 0;
+        let held = 0;
+        for (const column of standardized) {
+            const value = column[at];
+            if (value !== null && value !== undefined) {
+                sum += value;
+                held += 1;
+            }
+        }
+        return held === 0 ? null : sum / held;
     });
 }
 

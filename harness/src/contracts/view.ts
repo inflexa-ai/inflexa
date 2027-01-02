@@ -86,6 +86,10 @@ export const MAX_VIEW_FILTERS = 32;
 const MAX_CHOSEN_ROLES = 32;
 /** The genes that the table of the cells shows as columns. */
 export const MAX_TABLE_GENES = 50;
+/** The most genes that multi-channel per-gene coloring holds. */
+export const MAX_EACH_GENES = 3;
+/** The most genes that a single-channel standardized gene score holds. */
+export const MAX_SCORE_GENES = 30;
 
 const id = nonEmpty;
 /**
@@ -219,6 +223,33 @@ const GENOME_TRACKS = ["genes", "coverage", "reads", "variants"] as const;
 
 const CELL_COLUMN = "A column of the cells, else their names (the index name in the file, or `cell`), else the gene of that name.";
 
+const cellColor = z.discriminatedUnion("by", [
+    z.strictObject({ by: z.literal("column"), column: column() }),
+    z
+        .strictObject({
+            by: z.literal("genes"),
+            genes: z.array(nonEmpty).min(1).max(MAX_SCORE_GENES),
+            average: z.boolean().default(false).describe("One color for the gene z-score, not one per gene."),
+        })
+        .refine(({ genes, average }) => average || genes.length <= MAX_EACH_GENES, {
+            message: `More than ${String(MAX_EACH_GENES)} genes require \`average: true\` (gene score).`,
+            path: ["genes"],
+        }),
+]);
+
+export const SpatialOverlaySchema = z.strictObject({
+    shown: z.boolean(),
+    table: nonEmpty.optional(),
+    color: z.union([cellColor, z.null()]).optional(),
+    opacity: z.number().min(0).max(1).optional(),
+    pointSize: z.number().positive().optional(),
+    style: z.enum(["fill", "outline"]).optional(),
+    shapes: z.array(nonEmpty).max(32).optional(),
+    labels: z.array(nonEmpty).max(32).optional(),
+    points: z.array(nonEmpty).max(32).optional(),
+});
+export type SpatialOverlay = z.infer<typeof SpatialOverlaySchema>;
+
 export const ViewSchema = z.discriminatedUnion("kind", [
     z.strictObject({
         kind: z.literal("table"),
@@ -266,17 +297,11 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         source,
         form,
         map: orNull(nonEmpty).describe("The name of the map, for example of a UMAP."),
-        color: orNull(
-            z.discriminatedUnion("by", [
-                z.strictObject({ by: z.literal("column"), column: column() }),
-                z.strictObject({
-                    by: z.literal("genes"),
-                    genes: z.array(nonEmpty).min(1).max(3),
-                    average: z.boolean().default(false).describe("One color for the mean of the genes, not one for each."),
-                }),
-            ]),
-        ),
+        color: orNull(cellColor),
         range: orNull(pair).describe("The values at the two ends of the color scale."),
+        layer: nonEmpty.optional(),
+        scaleTransform: z.enum(["linear", "log1p"]).optional(),
+        clipOutliers: z.boolean().optional(),
         split: orNull(column("One map for each value of the column.")),
         opacity,
         pointSize,
@@ -310,6 +335,8 @@ export const ViewSchema = z.discriminatedUnion("kind", [
         camera: orNull(z.strictObject({ center: pair, zoom: z.number().positive() })).describe(
             "The middle in pixels of the full image, and the screen pixels for each one. Null is the whole image.",
         ),
+        coordinateSystem: nonEmpty.optional(),
+        overlay: SpatialOverlaySchema.optional(),
         hideRegions,
         region: orNull(ImageRegionSchema).describe("The selected rectangle or free shape of the shown image, in pixels of the full image."),
     }),
@@ -389,6 +416,9 @@ export const VIEW_MEMBERS = {
         map: drawn,
         color: drawn,
         range: held,
+        layer: ofPerson,
+        scaleTransform: ofPerson,
+        clipOutliers: ofPerson,
         split: held,
         opacity: held,
         pointSize: held,
@@ -410,6 +440,8 @@ export const VIEW_MEMBERS = {
         ranges: drawn,
         colors: drawn,
         camera: held,
+        coordinateSystem: ofPerson,
+        overlay: ofPerson,
         hideRegions: held,
         region: ofPerson,
     },
