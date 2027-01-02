@@ -86,6 +86,10 @@ export const MAX_VIEW_FILTERS = 32;
 const MAX_CHOSEN_ROLES = 32;
 /** The genes that the table of the cells shows as columns. */
 export const MAX_TABLE_GENES = 50;
+/** The most genes that multi-channel per-gene coloring holds. */
+export const MAX_EACH_GENES = 3;
+/** The most genes that a single-channel standardized gene score holds. */
+export const MAX_SCORE_GENES = 30;
 
 const id = nonEmpty;
 /**
@@ -221,11 +225,16 @@ const CELL_COLUMN = "A column of the cells, else their names (the index name in 
 
 const cellColor = z.discriminatedUnion("by", [
     z.strictObject({ by: z.literal("column"), column: column() }),
-    z.strictObject({
-        by: z.literal("genes"),
-        genes: z.array(nonEmpty).min(1).max(3),
-        average: z.boolean().default(false).describe("One color for the mean of the genes, not one for each."),
-    }),
+    z
+        .strictObject({
+            by: z.literal("genes"),
+            genes: z.array(nonEmpty).min(1).max(MAX_SCORE_GENES),
+            average: z.boolean().default(false).describe("One color for the standardized gene score across the genes, not one color per gene."),
+        })
+        .refine(({ genes, average }) => average || genes.length <= MAX_EACH_GENES, {
+            message: `More than ${String(MAX_EACH_GENES)} genes require \`average: true\` (gene score).`,
+            path: ["genes"],
+        }),
 ]);
 
 export const SpatialOverlaySchema = z.strictObject({

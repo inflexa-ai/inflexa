@@ -493,6 +493,24 @@ describe("a view", () => {
         expect(refusalOf({ kind: "image", source, overlay: { shown: true, opacity: 2 } })).toContain("overlay.opacity");
         expect(refusalOf({ kind: "image", source, overlay: { shown: true, style: "glow" } })).toContain("overlay.style");
     });
+
+    it("supports up to 30 genes when scoring (average: true) while keeping multi-channel per-gene coloring at 3", () => {
+        const fourGenes = ["Fezf2", "Satb2", "Snap25", "Mbp"];
+        const thirtyGenes = Array.from({ length: 30 }, (_, at) => `G${String(at + 1)}`);
+        const thirtyOneGenes = [...thirtyGenes, "G31"];
+
+        expect(ViewSchema.parse({ kind: "cells", source, color: { by: "genes", genes: fourGenes.slice(0, 3), average: false } })).toMatchObject({
+            color: { by: "genes", genes: fourGenes.slice(0, 3), average: false },
+        });
+        expect(ViewSchema.parse({ kind: "cells", source, color: { by: "genes", genes: fourGenes, average: true } })).toMatchObject({
+            color: { by: "genes", genes: fourGenes, average: true },
+        });
+        expect(ViewSchema.parse({ kind: "cells", source, color: { by: "genes", genes: thirtyGenes, average: true } })).toMatchObject({
+            color: { by: "genes", genes: thirtyGenes, average: true },
+        });
+        expect(refusalOf({ kind: "cells", source, color: { by: "genes", genes: fourGenes, average: false } })).toContain("color.genes");
+        expect(refusalOf({ kind: "cells", source, color: { by: "genes", genes: thirtyOneGenes, average: true } })).toContain("color.genes");
+    });
 });
 
 describe("the test of a lasso", () => {
