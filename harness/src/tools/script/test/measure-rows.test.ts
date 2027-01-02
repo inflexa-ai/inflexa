@@ -95,10 +95,43 @@ describe("measure_rows", () => {
         expect((await measured("1", "2")).value.version).not.toBe(value.version);
     });
 
+    test("a Zarr store folder opens with its root metadata first and hashes nested member versions (scenario: A Zarr store folder)", async () => {
+        const folder = "runs/r1/s1/output/study.zarr";
+        const measured = async (rootMeta: string, chunkVersion: string) => {
+            const versions = {
+                [`${folder}/X/indptr/c/0`]: chunkVersion,
+                [`${folder}/obs/_index/c/0`]: "1",
+                [`${folder}/${rootMeta}`]: "1",
+            };
+            const { ask, asked } = reader(usual);
+            return { asked, value: (await run(toolOver(ask, versions), { path: folder, by: "cell_type", measures: ["GNLY"] }))._unsafeUnwrap() };
+        };
+
+        const v3 = await measured("zarr.json", "1");
+        const expectedV3 = [`${folder}/zarr.json`, `${folder}/X/indptr/c/0`, `${folder}/obs/_index/c/0`];
+        expect(v3.asked.map(({ files }) => files.map(({ path }) => path))).toEqual(v3.asked.map(() => expectedV3));
+        expect(v3.value).toMatchObject({ path: folder, exact: true, rows: 10, matching: 7 });
+        expect((await measured("zarr.json", "2")).value.version).not.toBe(v3.value.version);
+
+        const v2 = await measured(".zgroup", "1");
+        expect(v2.asked[0]?.files[0]?.path).toBe(`${folder}/.zgroup`);
+    });
+
+    test("a Zarr store folder above the reader grant file limit is refused cleanly", async () => {
+        const folder = "runs/r1/s1/output/huge.zarr";
+        const versions: Record<string, string> = { [`${folder}/zarr.json`]: "1" };
+        for (let at = 0; at < 1_000; at += 1) versions[`${folder}/X/c/${at}`] = "1";
+        const { ask, asked } = reader(usual);
+
+        const answer = await run(toolOver(ask, versions), { path: folder });
+        expect(answer._unsafeUnwrapErr().error).toContain("too many files for one dataset");
+        expect(asked).toEqual([]);
+    });
+
     test("another folder gets no answer (scenario: Another folder)", async () => {
         const { ask, asked } = reader(usual);
-        const files = { "store.zarr/.zgroup": "1", "half/matrix.mtx.gz": "1", "half/barcodes.tsv.gz": "1" };
-        for (const path of ["store.zarr", "half"]) {
+        const files = { "plain/notes.txt": "1", "half/matrix.mtx.gz": "1", "half/barcodes.tsv.gz": "1" };
+        for (const path of ["plain", "half"]) {
             const answer = await run(toolOver(ask, files), { path });
             expect(answer._unsafeUnwrapErr().error).toContain(`${path}: this is a folder`);
             expect(readsOf(answer)).toEqual([]);
