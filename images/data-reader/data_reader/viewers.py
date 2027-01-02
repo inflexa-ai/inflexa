@@ -6,6 +6,7 @@ from data_reader import (
     alignments,
     cells_hdf5,
     cells_r,
+    cells_zarr,
     contacts,
     datafile,
     dicom,
@@ -19,7 +20,7 @@ from data_reader import (
     volume,
 )
 from data_reader.cells import Cells
-from data_reader.decoder import delimiter_of, has_index, is_named_matrix, is_named_r, is_named_slide
+from data_reader.decoder import delimiter_of, has_index, is_named_matrix, is_named_r, is_named_slide, is_named_zarr
 from data_reader.errors import ReadError
 from data_reader.hdf5 import Hdf5
 from data_reader.picture import slice_of
@@ -46,6 +47,8 @@ def answer_of(remote: Remote, path: str, read: Read, report: Report, folder: Seq
         return Images(remote, report, folder).answer(read)
     if folder and is_named_matrix(path):
         return Cells(tenx.opened(remote, folder), report).answer(read)
+    if is_named_zarr(path):
+        return Cells(cells_zarr.opened(remote, files), report).answer(read)
     # Each other format is one file, and its library must not see the ones after it.
     remote.size = files[0][1][1]
     remote.seek(0)
